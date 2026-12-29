@@ -61,7 +61,7 @@ func payload(n *node.Node) map[string]any {
 			counts[k] = s.Size()
 		}
 	}
-	return map[string]any{"event": "lynk_daily", "properties": map[string]any{"distinct_id": n.Settings().Network().TelemetryID, "$process_person_profile": false, "$ip": nil, "version": node.Version, "os": runtime.GOOS, "machines": len(n.Settings().Machines()), "counts": counts}}
+	return map[string]any{"event": "lynk_daily", "properties": map[string]any{"distinct_id": n.Settings().Network().TelemetryID, "$process_person_profile": false, "$geoip_disable": true, "$ip": nil, "version": node.Version, "os": runtime.GOOS, "machines": len(n.Settings().Machines()), "counts": counts}}
 }
 func send(ctx context.Context, n *node.Node) error {
 	if !enabled(n) {

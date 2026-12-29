@@ -23,4 +23,5 @@ system, the number of computers and these counts since the last upload.
 
 Zero counts are left out. The event has no names, paths, addresses, commands
 or content. LYNK creates no person profiles. PostHog sees the connection address
-when it receives the request, and the project is set to discard it.
+when it receives the request. The project is set to discard it and not to look up
+a place for it.
