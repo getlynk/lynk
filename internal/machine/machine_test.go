@@ -148,7 +148,7 @@ func TestPlacement(t *testing.T) {
 	m := settings.Machine{Name: "a", AlwaysOn: true}
 	p := settings.Machine{Name: "b", Groups: map[string]string{"sites": "prefer"}}
 	f := Facts{MemFree: 8e9, DiskFree: 100e9, Cores: 8, Tools: map[string]Tool{"docker": {OK: true}}}
-	if networkReady([]settings.Machine{m}, "one") == nil || networkReady([]settings.Machine{p, p}, "one") == nil {
+	if networkReady([]settings.Machine{m}) != nil || networkReady([]settings.Machine{p, p}) == nil {
 		t.Fatal("network requirements")
 	}
 	if g := groups(p, f); len(g) != len(settings.Groups) || g["crons"].Use || !g["sites"].Use || g["ios"].Can {

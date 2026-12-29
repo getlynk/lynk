@@ -91,4 +91,9 @@ func TestInspect(t *testing.T) {
 	if fixes := Inspect(f, looks, now).Fixes; len(fixes) != 3 || fixes[0].Code != "hub_backup_missing" {
 		t.Fatal(fixes)
 	}
+	// One machine is a whole network: that nothing is backed up is said first, and is no fault.
+	one := settings.Files{Rev: "current", Data: map[string]string{"network.yaml": "hub: main\n", "machines/main.yaml": "always_on: true\nhost: main.example.test\n"}}
+	if r := Inspect(one, map[string]node.Look{"main": look("{}")}, now); len(r.Fixes) != 0 || len(r.Next) == 0 || !strings.HasSuffix(r.Next[0].Command, " join main.example.test") || !r.Next[0].Ask {
+		t.Fatal(r)
+	}
 }

@@ -13,11 +13,7 @@ const row = (id, title, more, end = '') =>
   `<button class="resource" data-go="${e(id)}" data-k="${e(id)}"><span><b>${e(title)}</b><small>${e(more)}</small></span><span>${e(end)}</span></button>`;
 const empty = (label, text) => nothing('list', label, text);
 const alone = what =>
-  s.machines.length < 2
-    ? `${what} start when a second machine is connected.`
-    : s.machines.some(m => m.always)
-      ? ''
-      : `${what} need a machine that is always on.`;
+  s.machines.some(m => m.always) ? '' : `${what} need a machine that is always on.`;
 const spent = t => {
   const ms = t.start && t.end ? Date.parse(t.end) - Date.parse(t.start) : NaN;
   return isNaN(ms) ? '' : ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(1) + ' s';
@@ -125,7 +121,7 @@ const needs = w => {
     .filter(Boolean)
     .join(', ');
 };
-const tasks = m => pending(m).filter(step => !['second machine', 'always-on machine'].includes(step.name));
+const tasks = m => pending(m).filter(step => step.name !== 'always-on machine');
 
 function guide(m) {
   const todo = tasks(m);
@@ -157,22 +153,31 @@ function place(command) {
   return m ? go(m.name, m.id) : '';
 }
 
+const upNext = () =>
+  s.next?.length
+    ? section('Next', join(s.next.map(n => {
+        const joins = / join \S+$/.test(n.command);
+        return line(n.why, joins ? '' : n.command, joins ? go('Add a machine', 'add') : '');
+      })))
+    : '';
+
 function home() {
-  // Only a network that can't work yet starts with setup. What is unfinished later is one line among the rest.
-  const missing = s.machines.length < 2 || !s.machines.some(m => m.always);
+  // Only a network that can't work yet, or is new, starts with setup. What is unfinished later is one line among the rest.
+  const unused = !['site', 'cron', 'hook'].some(kind => idsOf(kind).length);
+  const missing = !s.machines.some(m => m.always) || (s.machines.length < 2 && unused && s.machines.some(m => tasks(m).length));
   const issues = (s.fixes || []).map(fix => {
     const where = place(fix.command);
     // The page of a thing already says what `show` prints.
     if (where && /^lynk [a-z]+ show /.test(fix.command)) return line(fix.what, fix.about, where);
     return line(fix.what, fix.about, where + (follow(fix) || `<code>${e(fix.command)}</code>`));
   });
-  if (missing) return head('Set up ' + s.network.name) + setup(true) + join(issues);
+  if (missing) return head('Set up ' + s.network.name) + setup(true) + join(issues) + upNext();
   const arts = sorted(idsOf('art')),
     fresh = arts.filter(newsFor);
   return (
     head(issues.length ? 'Needs a look' : 'Everything is running well') +
     join(issues) +
-    (s.next?.length ? section('Next', join(s.next.map(n => line(n.why, n.command)))) : '') +
+    upNext() +
     `<div class="tiles">${join(s.machines.map(tile))}</div>` +
     section('Being worked on', asks()) +
     section(
@@ -189,25 +194,20 @@ function home() {
 const needsLink = m => !m.t3 || !m.facts.t3?.running || m.facts.problems?.some(p => p.what?.startsWith('T3 link'));
 function setup(first = false) {
   const n = s.network;
-  const single = s.machines.length < 2;
   const missing = s.machines.filter(m => m.online && needsLink(m));
   const awake = s.machines.some(m => m.always);
   const target = !awake
     ? owner(n.hub)
     : s.machines.find(m => m.online && pending(m).length) || missing[0] || s.machines.find(m => !m.t3);
-  const next = single
-    ? 'Connect a second machine to run work on either computer.'
-    : !awake
-      ? 'Choose a machine that stays awake so scheduled work can run.'
-      : 'Finish the checks below so your machines can work together.';
+  const next = !awake
+    ? 'Choose a machine that stays awake so scheduled work can run.'
+    : 'Finish the checks below.';
   return (
     (first ? '<p>' + next + '</p>' : '') +
     (first
-      ? single
-        ? '<button class="btn k" data-go="add">Add a machine</button>'
-        : target
-          ? `<button class="btn k" data-go="${e(target.id)}">${awake ? 'Check' : 'Review always-on setting on'} ${e(target.name)}</button>`
-          : ''
+      ? target
+        ? `<button class="btn k" data-go="${e(target.id)}">${awake ? 'Check' : 'Review always-on setting on'} ${e(target.name)}</button>`
+        : ''
       : line('Machines', many(s.machines.length, 'machine'), go('Add a machine', 'add'))) +
     (first ? join(s.machines.map(guide)) : '') +
     line(
@@ -256,8 +256,10 @@ function settings() {
         line('Hub', 'Runs on ' + n.hub, button('Move hub', 'hub')) +
         line(
           'Backup',
-          n.backup || 'Keep a copy on another machine.',
-          button('Back up', 'hubBackup') + run('Backup status', ['admin', 'backup', '--status'])
+          n.backup || (s.machines.length < 2 ? 'None yet. It needs a second machine.' : 'Keep a copy on another machine.'),
+          s.machines.length < 2
+            ? go('Add a machine', 'add')
+            : button('Back up', 'hubBackup') + run('Backup status', ['admin', 'backup', '--status'])
         )
     ) +
     section('Preferences', setup()) +

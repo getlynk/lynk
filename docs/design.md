@@ -181,7 +181,7 @@ The document converter is the image `ghcr.io/getlynk/lynk-convert:vX.Y.Z`, built
 
 First machine: `curl -fsSL https://github.com/getlynk/lynk/releases/latest/download/install | sh` puts the program in place and runs `lynk machine setup`, a checklist that can stop and resume.
 Next machine: the same line with `join HUB`, as shown on the page. The hub gives the network key and the vault to any device of the tailnet that asks
-(not to containers, see Network), so there is no code to type and nothing to approve. It needs two machines, one always on; until then sites and crons say what is missing.
+(not to containers, see Network), so there is no code to type and nothing to approve. Sites and crons need one always-on machine; until then they say so. With a single machine nothing backs up the hub: status says it under Next, not as a fault.
 `lynk machine doctor` checks everything setup did, repairs what it can and names the rest.
 
 Site settings record the source machine and folder or a Git repository, ref and folder. The site machine fetches the repository on each publish. Resolve ~/ on the machine that owns the path. Site show returns masked generated files and a list of backups. Env merges a file or stdin and removes keys with --rm. Domain prompts for missing choices in a terminal and returns DNS records and ports in JSON. Tokens can come from stdin. Removal reports what it kept.

@@ -129,7 +129,14 @@ func Inspect(f settings.Files, looks map[string]node.Look, now time.Time) Report
 	if len(versions) > 1 {
 		r.add("versions_apart", "warning", "LYNK", "machines run different versions", "lynk admin update --all", true)
 	}
-	if always < 2 {
+	alone := len(f.Machines()) < 2
+	if alone {
+		hub, _ := f.Machine(n.Hub)
+		r.Next = append(r.Next, cli.Next{Command: machine.Installer(hub.Host), Why: "Only this machine has your settings, keys and artifacts. Run this on another computer to keep a copy.", Ask: true})
+	}
+	if always == 0 {
+		r.suggest("lynk machine set NAME --always-on yes", "Sites and crons need a machine that stays on.")
+	} else if always < 2 && !alone {
 		r.suggest("lynk machine set NAME --always-on yes", "Add another machine that stays on.")
 	}
 	for _, name := range slices.Sorted(maps.Keys(online)) {
@@ -142,7 +149,7 @@ func Inspect(f settings.Files, looks map[string]node.Look, now time.Time) Report
 		r.machine(name, l, online)
 	}
 	if h, ok := online[n.Hub]; ok {
-		r.hub(n, h, online, now)
+		r.hub(n, h, online, now, alone)
 		r.work(h, online)
 		r.tasks(f, h, online)
 	}
@@ -165,7 +172,7 @@ func Inspect(f settings.Files, looks map[string]node.Look, now time.Time) Report
 func (r *Report) conflict() {
 	r.add("hub_conflict", "critical", "Hub", "two hubs claim the same term. Check both copies before recovering one", "lynk admin recover --force", true)
 }
-func (r *Report) hub(n settings.Network, h node.Look, online map[string]node.Look, now time.Time) {
+func (r *Report) hub(n settings.Network, h node.Look, online map[string]node.Look, now time.Time, alone bool) {
 	var move string
 	var facts machine.Facts
 	h.Part("machine", &facts)
@@ -187,6 +194,9 @@ func (r *Report) hub(n settings.Network, h node.Look, online map[string]node.Loo
 		} else if paused {
 			r.add("hub_paused", "warning", "Hub", "writes paused during a move", "lynk machine doctor "+n.Hub, false)
 		}
+	}
+	if alone { // it is under Next: nothing is broken
+		return
 	}
 	if n.Backup == "" || n.Backup == n.Hub {
 		r.add("hub_backup_missing", "error", "Hub", "no other machine keeps a backup", "lynk admin backup", false)
@@ -214,7 +224,7 @@ func (r *Report) machine(name string, l node.Look, online map[string]node.Look) 
 		case "hub conflict":
 			r.conflict()
 			continue
-		case "hub paused", "hub move", "hub backup overdue", "second machine", "always-on machine":
+		case "hub paused", "hub move", "hub backup overdue", "always-on machine":
 			continue
 		case "disk":
 			full = true

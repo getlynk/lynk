@@ -1,6 +1,8 @@
 # LYNK
 
-LYNK links your computers into one place to work with coding agents. It is one command, `lynk`, that you and your agents share, and one private page that shows and controls the same things.
+T3 Code runs your coding agents. LYNK gives them the same projects, keys and databases on every computer you own, and a place to put what they build.
+
+It is one command, `lynk`, that you and your agents share, and one private page that shows and controls the same things.
 
 - **Projects** are on every machine, with their `.env` keys, packages and a database for each worktree.
 - **Sites** get an https address: a folder, a container, a whole Compose stack or a dev server. Private by default, public on your own domain if you say so. You see every step from the address to the container.
@@ -15,7 +17,7 @@ Everything runs on your own computers. There is no LYNK account and no LYNK serv
 
 ## You need
 
-- Two computers or more, Linux or macOS. At least one stays on: a server, a Mac mini, or a laptop that you leave on.
+- A computer that stays on, Linux or macOS: a server, a Mac mini, or a laptop that you leave on. Add more whenever you like. Until there are two, nothing keeps a second copy of your settings, keys and artifacts.
 - [Tailscale](https://tailscale.com) on each, in one network. A free plan is enough.
 - [T3 Code](https://t3.codes) on each. LYNK starts agents through it, and it notifies your phone.
 - A GitHub account. Docker is needed only on machines that host containers or databases.

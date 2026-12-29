@@ -551,6 +551,9 @@ func runSetup(c *cli.Ctx, g guide) error {
 		return nil
 	}
 	c.Say("\nThe page is at %s, for every device in your Tailscale network.", page)
+	if len(n.Settings().Machines()) == 1 {
+		c.Say("\nOnly this computer has your settings, keys and artifacts. For a second copy, and more room for work, run this on another one:\n%s", Installer(first.Host))
+	}
 	if g.terminal && (runtime.GOOS == "darwin" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "") {
 		cmd := exec.CommandContext(c, node.Program(), "admin", "open")
 		cmd.Env = n.Env()
@@ -637,8 +640,6 @@ func localChecks(ctx context.Context, n *node.Node, s tailStatus, fix, serviceFi
 	if len(ms) == 0 { // no network yet
 		return l
 	}
-	hub, _ := n.Settings().Machine(n.Settings().Network().Hub)
-	l.add("second machine", len(ms) > 1, "on another computer run "+Installer(hub.Host), false)
 	l.add("always-on machine", slices.ContainsFunc(ms, func(m settings.Machine) bool { return m.AlwaysOn }), "run lynk machine set NAME --always-on yes", false)
 	return l
 }

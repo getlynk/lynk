@@ -67,9 +67,8 @@ async function walk(browser, width) {
     assert(await page.locator('#edit button.k').isDisabled());
     await page.goBack();
     await page.locator('#edit').waitFor({ state: 'hidden' });
-    await click('Back up');
-    assert(await page.locator('#edit button.k').isDisabled());
-    await close();
+    await page.getByText('None yet. It needs a second machine.').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Back up', exact: true }).count(), 0);
     await nav('Home');
     await page.locator('main').getByRole('button', { name: 'Add a machine' }).click();
     await page.locator('#joining').waitFor();
