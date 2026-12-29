@@ -45,7 +45,7 @@ func Commands() []cli.Command {
 			c.Say("Agent instructions and skills are up to date.")
 			return nil
 		}},
-		{Noun: "admin", Verb: "settings", Summary: "print settings or replace a file from standard input", Args: []cli.Arg{cli.Word("file", "FILE", "").Maybe(), cli.Yes("--write", "read replacement from standard input")}, Run: config},
+		{Noun: "admin", Verb: "settings", Summary: "print settings, replace a file from standard input or remove one", Args: []cli.Arg{cli.Word("file", "FILE", "").Maybe(), cli.Yes("--write", "read replacement from standard input"), cli.Yes("--rm", "remove this file")}, Run: config},
 		{Noun: "admin", Verb: "history", Summary: "show settings changes", Args: []cli.Arg{cli.Word("file", "FILE", "").Maybe()}, Run: history},
 		{Noun: "admin", Verb: "undo", Summary: "reverse one settings change", Args: []cli.Arg{cli.Word("rev", "REV", "")}, Run: undo},
 		{Noun: "admin", Verb: "hub", Summary: "move the hub to a reachable machine", Args: []cli.Arg{cli.Name}, Run: moveHub},

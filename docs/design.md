@@ -112,7 +112,7 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | runner | `add NAME [--repo OWNER/NAME\|ORGANISATION] [--label] [--on] [--system linux\|mac] [--arch] [--most] [--cores] [--memory] [--dockerfile FILE] [--docker on\|off] [--public yes\|no]` `set NAME …` `list` `show` `logs NAME [--id]` `stop` `start` `rm NAME [--now]` |
 | machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `clean (on) [--dry-run]` `rm NAME` |
 | phone | `send` `list` |
-| admin | `status` `open` `update [--back]` `agents` `settings [FILE]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |
+| admin | `status` `open` `update [--back]` `agents` `settings [FILE] [--write\|--rm]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |
 
 ## Releases
 

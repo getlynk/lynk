@@ -115,6 +115,14 @@ func TestNetworkSettings(t *testing.T) {
 	if d.Settings().Data["agents/AGENTS.md"] != "first\n" {
 		t.Fatal("lost newline")
 	}
+	run("", "admin", "settings", "agents/AGENTS.md", "--rm")
+	if _, ok := d.Settings().Data["agents/AGENTS.md"]; ok {
+		t.Fatal("the file is still there")
+	}
+	run("", "admin", "undo", d.Settings().Rev)
+	if code, _ := command(t, d.Node, "", "admin", "settings", "network.yaml", "--rm"); code == 0 || d.Settings().Data["agents/AGENTS.md"] != "first\n" {
+		t.Fatal("network.yaml is gone or the removal can't be undone")
+	}
 	run("local only", "admin", "settings", "agents/one.md", "--write")
 	own := filepath.Join(d.Home, ".codex/AGENTS.md")
 	if e := node.WriteFile(own, []byte("personal")); e != nil {

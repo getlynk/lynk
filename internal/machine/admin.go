@@ -21,6 +21,21 @@ func config(c *cli.Ctx) error {
 	p := c.Text("file")
 	n := c.Node
 	f := n.Settings()
+	if c.Has("--rm") {
+		if p == "" || p == "network.yaml" || c.Has("--write") {
+			return errors.New("name one settings file to remove. LYNK can't work without network.yaml")
+		}
+		if _, ok := f.Data[p]; !ok {
+			return settings.ErrNone
+		}
+		next, e := n.SaveFrom(c, settings.Change{Base: f.Rev, By: c.By, Why: "Remove " + p, Files: map[string]string{p: ""}})
+		if e != nil {
+			return e
+		}
+		c.Set("rev", next.Rev)
+		c.Say("Removed %s at %.10s. Bring it back: lynk admin undo %.10s", p, next.Rev, next.Rev)
+		return nil
+	}
 	if !c.Has("--write") {
 		if p == "" {
 			c.Set("files", f)
