@@ -1,0 +1,42 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>LYNK</title>
+<style>:root{color-scheme:light dark}*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{display:flex;flex-direction:column;font:14px/1.4 var(--font-sans,system-ui,sans-serif);color:var(--color-text-primary,CanvasText);background:var(--color-background-primary,Canvas)}
+header{display:flex;gap:.5rem .75rem;align-items:center;padding:.5rem .75rem;border-bottom:1px solid var(--color-border-primary,#8884)}
+header div{min-width:0;flex:1}b,small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}small{color:var(--color-text-secondary,inherit);opacity:.85}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--color-border-primary,#8888);border-radius:.4rem;padding:.35rem .7rem;min-height:2rem;cursor:pointer;flex:none}
+iframe{flex:1;width:100%;border:0;min-height:0}p{margin:auto;padding:1rem;text-align:center}[hidden]{display:none}</style>
+<header><div><b id=title>LYNK</b><small id=about>&nbsp;</small></div><button id=large hidden>Larger</button><button id=open hidden>Open</button></header>
+<iframe id=frame title="What was published" hidden></iframe><p id=note>Loading</p>
+<script>
+const $=id=>document.getElementById(id),waiting={};let n=0,item,mode="inline",shown,modes=[]
+const tell=m=>parent.postMessage({jsonrpc:"2.0",...m},"*")
+const ask=(method,params)=>new Promise(r=>{waiting[++n]=r;tell({id:n,method,params})})
+function look(c){if(!c)return
+ if(c.theme)document.documentElement.style.colorScheme=c.theme
+ for(const[k,v]of Object.entries(c.styles?.variables||{}))v&&document.documentElement.style.setProperty(k,v)
+ if(c.availableDisplayModes)modes=c.availableDisplayModes
+ if(c.displayMode)mode=c.displayMode
+ $("large").hidden=!modes.includes("fullscreen")||!item;$("large").textContent=mode=="fullscreen"?"Smaller":"Larger"
+ size()}
+function size(){if(mode=="inline")tell({method:"ui/notifications/size-changed",params:{height:shown===false?120:460}})}
+function show(r){let x=r.structuredContent;if(!x)try{x=JSON.parse(r.content.find(c=>c.type=="text").text)}catch{}
+ if(r.isError||!x?.link){$("note").textContent=r.isError?"This did not work. The agent knows why.":"Nothing to show.";shown=false;return size()}
+ item=x;$("title").textContent=x.title;$("about").textContent="Version "+x.version+(x.note?": "+x.note:"")
+ $("open").hidden=false;$("large").hidden=!modes.includes("fullscreen")
+ const f=$("frame");f.src=x.link.replace("/a/","/e/")+"/v/"+x.version;f.hidden=false;f.style.visibility="hidden"
+ setTimeout(()=>{if(!shown){shown=false;f.hidden=true;$("note").textContent="It can't be shown here. Is this device in the private network?";size()}},8000)}
+addEventListener("message",e=>{const m=e.data
+ if(e.source==$("frame").contentWindow){if(m?.lynk!="shown")return
+  shown=true;$("frame").hidden=false;$("frame").style.visibility="";$("note").hidden=true;size()
+  if(m.latest>item.version)$("about").textContent="Version "+item.version+". Version "+m.latest+" is newer"
+  return}
+ if(e.source!=parent||m?.jsonrpc!="2.0")return
+ if(m.id&&waiting[m.id]){waiting[m.id](m.result);delete waiting[m.id]}
+ else if(m.method=="ui/notifications/tool-result")show(m.params)
+ else if(m.method=="ui/notifications/tool-cancelled"){$("note").textContent="Stopped.";shown=false;size()}
+ else if(m.method=="ui/notifications/host-context-changed")look(m.params)
+ else if(m.id&&m.method)tell({id:m.id,result:{}})})
+$("open").onclick=()=>ask("ui/open-link",{url:item.link})
+$("large").onclick=()=>ask("ui/request-display-mode",{mode:mode=="fullscreen"?"inline":"fullscreen"}).then(r=>look({displayMode:r?.mode}))
+ask("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"lynk",version:"1"},appCapabilities:{availableDisplayModes:["inline","fullscreen"]}}).then(r=>{look(r?.hostContext);tell({method:"ui/notifications/initialized",params:{}})})
+</script>

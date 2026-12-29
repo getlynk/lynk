@@ -1,0 +1,639 @@
+package site
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/settings"
+	"golang.org/x/crypto/bcrypt"
+)
+
+func Commands() []cli.Command {
+	var all []cli.Command
+	add := func(verb, summary string, args ...cli.Arg) {
+		all = append(all, cli.Command{Noun: "site", Verb: verb, Summary: summary, Args: args, Run: func(c *cli.Ctx) error {
+			err := run(c, verb)
+			if (verb == "move" || verb == "rm") && !c.Has("--gone") && errors.Is(err, node.ErrAway) {
+				return fmt.Errorf("%w. If the machine that has the site is gone for good, add --gone", err)
+			}
+			return err
+		}})
+	}
+	name, opt, yes, num := cli.Name, cli.Option, cli.Yes, cli.Count
+	wait := opt("--wait", "DURATION", "longest startup wait, such as 45m")
+	days := num("--days", "stop after 1 to 90 days")
+	pass := yes("--password", "make a password and show it once")
+	host := opt("--host", "HOST", "own public name")
+	to := opt("--to", "MACHINE", "where to store backups")
+	backupDir := opt("--backup-dir", "DIR", "existing backup folder on the other machine")
+	keep := num("--copies", "number of backups to keep")
+	exclude := opt("--exclude", "DIR", "omit a data folder from backups").Several()
+	options := []cli.Arg{exclude, opt("--service", "NAME", "web service"), num("--port", "port inside the container"), opt("--health", "PATH", "path to check"), opt("--data", "HOST:INSIDE[:ro]", "host folder").Several(), opt("--wait-for", "MOUNT", "required disk").Several(), to, backupDir, keep, opt("--before", "SERVICE:COMMAND", "run before a backup"), opt("--when", "SCHEDULE", "five cron fields"), pass, yes("--no-password", "remove the password"), host}
+	add("publish", "give a folder or port an HTTPS address", append([]cli.Arg{name, wait, cli.Word("source", "FOLDER|PORT", "").Maybe(), opt("--on", "MACHINE", "where to run"), yes("--dry-run", "show the plan"), yes("--keep", "keep until removed"), days, yes("--public", "let anyone visit"), opt("--include", "FILE", "send an ignored file").Several(), opt("--compose", "FILE", "Compose file"), opt("--dockerfile", "FILE", "Dockerfile"), opt("--note", "TEXT", "version note")}, options...)...)
+	add("list", "show sites and their addresses")
+	add("show", "explain a site", name)
+	add("logs", "show recent logs", name, cli.Word("service", "SERVICE", "").Maybe(), num("--lines", "lines to show").Or("80"))
+	add("env", "list, set or remove keys", name, cli.Word("file", "FILE|-", "").Maybe(), opt("--on", "MACHINE", "before the first publish"), opt("--rm", "KEY", "remove a key").Several())
+	add("public", "make a site public", name, pass, host)
+	add("private", "limit a site to the tailnet", name)
+	add("keep", "keep a site or change its lifetime", name, days)
+	add("set", "change site settings", append([]cli.Arg{name, wait}, options...)...)
+	add("rollback", "run an earlier version", name, cli.Word("version", "VERSION", "").Maybe())
+	add("clean", "remove saved restore and move copies", name, opt("--on", "MACHINE", "clean old move copies here"))
+	add("move", "take a site and its data to another machine", name, cli.Word("machine", "MACHINE", ""), yes("--gone", "recover from backup without the old host"), opt("--copy", "COPY", "backup ID"), yes("--skip-damaged", "leave out damaged files"), opt("--data", "HOST:INSIDE[:ro]", "destination folder").Several(), opt("--wait-for", "MOUNT", "required destination disk").Several())
+	add("stop", "stop a site", name)
+	add("start", "start a site", name, wait)
+	add("backup", "copy site data to another machine", name, to, backupDir, keep, exclude, yes("--skip-damaged", "omit unreadable files and name them"), opt("--rm", "COPY", "delete a saved backup"))
+	add("restore", "restore site data", name, backupDir, opt("--from", "MACHINE", "backup machine"), opt("--copy", "COPY", "backup time"), yes("--undo", "undo an interrupted restore"), opt("--on", "MACHINE", "machine with an interrupted restore"), yes("--skip-damaged", "restore intact records and list damaged files"))
+	add("rm", "remove a site and keep its data by default", name, yes("--data", "also remove managed data"), yes("--gone", "forget a site on a lost machine"))
+	add("domain", "check public routing or set it up", cli.Word("base", "BASE", "").Maybe(), opt("--route", "ROUTE", "public entry").Among("port", "tunnel"), opt("--gateway", "MACHINE", "public entry machine"), opt("--token-file", "FILE", "Cloudflare tunnel token"))
+	return append(all, cli.Command{Noun: "admin", Verb: "gateway", Hidden: true, Summary: "serve sites and the page", Run: runGateway})
+}
+func active(s Site) bool {
+	return s.Stopped.IsZero() && (s.Until.IsZero() || s.Until.After(time.Now()))
+}
+func sitePort(p int) bool {
+	return p >= 1024 && p <= 65535 && !slices.Contains([]int{3773, 8443, 8444, 8445, 8940, 8941, 8942, tunnelPort, 2019}, p)
+}
+func freePort(f settings.Files, on string) int {
+	used := map[int]bool{}
+	for _, s := range All(f) {
+		if s.On == on {
+			used[s.Port] = true
+		}
+	}
+	for p := 8500; p < 65536; p++ {
+		if sitePort(p) && !used[p] {
+			return p
+		}
+	}
+	return 0
+}
+
+var domainPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
+func domainOK(v string) bool {
+	return len(v) <= 253 && domainPattern.MatchString(v) && !strings.HasSuffix(v, ".ts.net")
+}
+func resolvedPath(p string) string {
+	p = filepath.Clean(p)
+	if real, e := filepath.EvalSymlinks(p); e == nil {
+		return real
+	}
+	if !filepath.IsAbs(p) || p == "/" {
+		return p
+	}
+	return filepath.Join(resolvedPath(filepath.Dir(p)), filepath.Base(p))
+}
+
+// inside asks the system instead of comparing names: on a Mac Photos and photos are one folder.
+func inside(outer, inner string) bool {
+	there := func(p string) (string, string) { // what exists, and the rest
+		p = resolvedPath(p)
+		base := p
+		for base != "/" && !exists(base) {
+			base = filepath.Dir(base)
+		}
+		return base, strings.TrimPrefix(p[len(base):], "/")
+	}
+	same := func(a, b string) bool {
+		x, e := os.Stat(a)
+		y, err := os.Stat(b)
+		return a == b || e == nil && err == nil && os.SameFile(x, y)
+	}
+	out, outRest := there(outer)
+	in, inRest := there(inner)
+	if outRest != "" {
+		if runtime.GOOS == "darwin" {
+			outRest, inRest = strings.ToLower(outRest), strings.ToLower(inRest)
+		}
+		return same(out, in) && strings.HasPrefix(inRest+"/", outRest+"/")
+	}
+	for ; ; in = filepath.Dir(in) {
+		if same(out, in) {
+			return true
+		}
+		if in == filepath.Dir(in) {
+			return false
+		}
+	}
+}
+
+// separate refuses a folder that another site changes. A site that only reads may share it.
+func separate(f settings.Files, on, name string, paths ...string) error {
+	for _, other := range All(f) {
+		if other.Name == name || other.On != on {
+			continue
+		}
+		for _, folder := range other.Data {
+			for _, path := range paths {
+				if !folder.Read && (inside(folder.Host, path) || inside(path, folder.Host)) {
+					return fmt.Errorf("%s overlaps data for %s at %s", path, other.Name, folder.Host)
+				}
+			}
+		}
+	}
+	return nil
+}
+func validate(f settings.Files, s Site) error {
+	if err := settings.GoodName(s.Name); err != nil {
+		return err
+	}
+	if _, err := f.Machine(s.On); err != nil {
+		return err
+	}
+	if !sitePort(s.Port) {
+		return errors.New("use an unreserved site port")
+	}
+	if s.Kind == "proxy" {
+		h, p, e := net.SplitHostPort(s.To)
+		port, _ := strconv.Atoi(p)
+		if e != nil || h != "127.0.0.1" || !sitePort(port) || s.To != local(port) || port == s.Port {
+			return errors.New("choose a local app port outside the control ports")
+		}
+	} else if containerized(s) {
+		if s.Inner < 1 || s.Inner > 65535 || !serviceName.MatchString(s.Service) {
+			return errors.New("choose a service and a port between 1 and 65535")
+		}
+	} else if s.Kind != "static" {
+		return errors.New("unknown site kind")
+	}
+	if s.Wait != "" && s.startupWait() <= 0 {
+		return errors.New("use a positive duration for --wait, such as 45m")
+	}
+	if s.Health != "" && !strings.HasPrefix(s.Health, "/") {
+		return errors.New("health path must start with /")
+	}
+	for _, v := range s.Data {
+		if !validFolder(v) {
+			return errors.New("use absolute paths for data")
+		}
+		if !v.Read {
+			if e := separate(f, s.On, s.Name, v.Host); e != nil {
+				return e
+			}
+		}
+	}
+	for _, m := range s.WaitFor {
+		if !filepath.IsAbs(m) {
+			return errors.New("use an absolute mount path")
+		}
+	}
+	if b := s.Backup; b != nil {
+		if b.Dir != "" && (!filepath.IsAbs(b.Dir) || filepath.Clean(b.Dir) != b.Dir || b.Dir == "/") {
+			return errors.New("choose an absolute backup folder")
+		}
+		if b.Keep < 0 || b.To == s.On {
+			return errors.New("choose another backup machine and a positive copy count")
+		}
+		if _, err := f.Machine(b.To); err != nil {
+			return err
+		}
+		if b.When != "" {
+			if _, err := cron.Next(b.When, f.Network().Zone, time.Now(), 1); err != nil {
+				return err
+			}
+		}
+	}
+	if s.Public {
+		g := f.Network()
+		if _, err := f.Machine(g.Gateway); err != nil || !domainOK(publicName(f, s)) || !slices.Contains([]string{"port", "tunnel"}, g.Route) {
+			return errors.New("set up public addresses with lynk site domain BASE --route port|tunnel --gateway MACHINE")
+		}
+	}
+	for _, v := range All(f) {
+		if s.Kind == "proxy" && s.To == local(v.Port) {
+			return errors.New("a site cannot proxy a LYNK listener")
+		}
+		if v.Name == s.Name {
+			continue
+		}
+		if v.On == s.On && v.Port == s.Port {
+			return errors.New("that port belongs to " + v.Name)
+		}
+		if s.Public && v.Public && publicName(f, s) == publicName(f, v) {
+			return errors.New("that address belongs to " + v.Name)
+		}
+	}
+	return nil
+}
+func init() {
+	settings.Check("sites", func(f settings.Files, name string) error {
+		s, e := Get(f, name)
+		if e != nil {
+			return e
+		}
+		return validate(f, s)
+	})
+}
+
+// filled leaves out empty values: one alone clears a list.
+func filled(list []string) []string {
+	return slices.DeleteFunc(slices.Clone(list), func(v string) bool { return v == "" })
+}
+
+func change(c *cli.Ctx, verb string, s *Site) (string, error) {
+	if c.Has("--days") {
+		d := c.Int("--days")
+		if d < 1 || d > 90 || c.Has("--keep") {
+			return "", errors.New("use --keep or --days 1 to 90")
+		}
+		s.Until = time.Now().AddDate(0, 0, d)
+	} else if verb == "keep" || c.Has("--keep") {
+		s.Until = time.Time{}
+	} else if verb == "publish" && s.On == "" {
+		s.Until = time.Now().AddDate(0, 0, 7)
+	}
+	if verb == "publish" || verb == "start" || verb == "rollback" {
+		s.Stopped = time.Time{}
+		if !active(*s) {
+			s.Until = time.Now().AddDate(0, 0, 7)
+		}
+	}
+	if verb == "stop" {
+		s.Stopped = time.Now()
+	}
+	if verb == "public" || c.Has("--public") {
+		s.Public = true
+	}
+	if verb == "private" {
+		s.Public = false
+	}
+	for k, v := range map[string]*string{"--wait": &s.Wait, "--host": &s.Host, "--health": &s.Health, "--compose": &s.Compose, "--dockerfile": &s.Docker, "--service": &s.Service} {
+		if c.Has(k) {
+			*v = c.Text(k)
+		}
+	}
+	if c.Has("--port") {
+		s.Inner = c.Int("--port")
+	}
+	if c.Has("--wait-for") {
+		s.WaitFor = filled(c.All("--wait-for"))
+	}
+	if c.Has("--data") && verb != "rm" {
+		s.Data = nil
+		for _, v := range filled(c.All("--data")) {
+			parts := strings.Split(v, ":")
+			if len(parts) != 2 && (len(parts) != 3 || parts[2] != "ro") {
+				return "", errors.New("use --data HOST:INSIDE[:ro]")
+			}
+			s.Data = append(s.Data, Folder{parts[0], parts[1], len(parts) == 3})
+		}
+	}
+	if verb != "restore" && (c.Has("--exclude") || c.Has("--backup-dir") || c.Has("--to") || c.Has("--before") || c.Has("--when") || c.Has("--copies")) {
+		if s.Backup == nil {
+			s.Backup = &Backup{Keep: 7}
+		}
+		for k, v := range map[string]*string{"--backup-dir": &s.Backup.Dir, "--to": &s.Backup.To, "--before": &s.Backup.Before, "--when": &s.Backup.When} {
+			if c.Has(k) {
+				*v = c.Text(k)
+			}
+		}
+		if c.Has("--exclude") {
+			s.Backup.Exclude = filled(c.All("--exclude"))
+		}
+		if c.Has("--copies") {
+			if c.Int("--copies") < 1 {
+				return "", errors.New("keep at least one copy")
+			}
+			s.Backup.Keep = c.Int("--copies")
+		}
+	}
+	if c.Has("--no-password") {
+		s.Password = ""
+	}
+	if c.Has("--password") {
+		pw := rand.Text()
+		b, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+		s.Password = string(b)
+		return pw, err
+	}
+	return "", nil
+}
+
+type request struct {
+	Skip                                                         bool
+	Delete                                                       string
+	Remove                                                       []string
+	Dry                                                          bool
+	Space                                                        map[string]int64
+	Dir, Action, Name, By, Base, Spec, Dest, From, Copy, Service string
+	Version                                                      Version
+	Data                                                         bool
+	Lines                                                        int
+}
+type response struct {
+	Base   *snapshot `json:",omitempty"`
+	Copies []savedCopy
+	Plan   *Plan
+	Files  map[string]string
+	Site   Site
+	State  State
+	Text   string
+}
+
+func run(c *cli.Ctx, verb string) error {
+	if verb == "domain" {
+		return domain(c)
+	}
+	f, err := c.Node.Newest(c)
+	reading := verb == "list" || verb == "show"
+	if err != nil {
+		if !reading && verb != "logs" && !c.Has("--undo") {
+			return err
+		}
+		f = c.Node.Settings()
+		c.Note("Hub away. Showing saved settings.")
+	}
+	name := c.Text("name")
+	if verb != "list" {
+		if err = settings.GoodName(name); err != nil {
+			return err
+		}
+	}
+	s, err := Get(f, name)
+	if verb == "clean" || (verb == "restore" && c.Has("--undo") && (err != nil || c.Has("--on"))) {
+		on := c.Text("--on")
+		if on == "" {
+			on = s.On
+		}
+		if on == "" {
+			on = c.Node.Name
+		}
+		action := "clean"
+		if verb == "restore" {
+			action = "undo"
+		}
+		ans, e := send(c, c.Node, on, request{Action: action, Name: name, Base: f.Data["sites/"+name+".yaml"], Spec: settings.Encode(s)}, nil)
+		if e == nil {
+			c.Say("%s", ans.Text)
+		}
+		return e
+	}
+	if reading {
+		var progress *Progress
+		if verb == "show" {
+			var count int
+			count, progress = showCopies(c, f, name)
+			if count > 0 && err != nil {
+				return nil
+			}
+		}
+		looks, _ := c.Node.Looks(c)
+		var rows []object
+		for _, v := range All(f) {
+			if verb == "show" && v.Name != name {
+				continue
+			}
+			var told Told
+			l, ok := looks[v.On]
+			l.Part("sites", &told)
+			st := told[v.Name]
+			away := !ok || l.Away
+			label := st.State
+			if away {
+				label += " (away)"
+			}
+			rows = append(rows, object{"site": v, "address": Address(f, v), "state": st, "away": away})
+			c.Say("%s  %s  %s  %s", v.Name, Address(f, v), v.On, label)
+			if verb == "show" {
+				showPlan(c, describe(f, v))
+				showDetails(c, v, f.Data["sites/"+name+".yaml"], &st)
+				if progress != nil {
+					st.Progress = progress
+				}
+				c.Set("state", st)
+				c.Set("site", v)
+				c.Say("%s\n%s", settings.Encode(vForDisplay(v)), settings.Encode(st))
+			}
+		}
+		if verb == "show" {
+			return err
+		}
+		c.Set("sites", rows)
+		return nil
+	}
+	if err != nil && verb == "logs" {
+		looks, _ := c.Node.Looks(c)
+		for _, look := range looks {
+			var told Told
+			if look.Part("sites", &told) && len(told[name].Steps) > 0 {
+				c.Say("%s", stepLog(told[name]))
+				c.Set("steps", told[name].Steps)
+				return nil
+			}
+		}
+	}
+	if err != nil && verb != "publish" && verb != "env" {
+		return err
+	}
+	q := request{Skip: c.Has("--skip-damaged"), Delete: c.Text("--rm"), Dir: c.Text("--backup-dir"), Action: verb, Name: name, By: c.By, Base: f.Data["sites/"+name+".yaml"], Dest: c.Text("machine"), From: c.Text("--from"), Copy: c.Text("--copy"), Service: c.Text("service"), Lines: c.Int("--lines"), Data: c.Has("--data")}
+	pw, err := change(c, verb, &s)
+	if err != nil {
+		return err
+	}
+	if verb != "publish" && verb != "env" && verb != "move" && verb != "clean" && q.Delete == "" {
+		if err = expandFolders(c, &s); err != nil {
+			return err
+		}
+	}
+	if verb == "backup" && q.Delete != "" {
+		if s.Backup == nil {
+			return errors.New("choose a backup machine with --to")
+		}
+		var ok bool
+		if e := c.Node.JSON(c, s.Backup.To, "DELETE", "/site/copy/"+name+"?dir="+url.QueryEscape(s.Backup.Dir)+"&copy="+url.QueryEscape(q.Delete), nil, &ok); e != nil {
+			return e
+		}
+		c.Say("Deleted backup %s", q.Delete)
+		return nil
+	}
+	if verb == "move" {
+		if !c.Has("--gone") && q.Copy != "" {
+			return errors.New("--copy needs --gone")
+		}
+		s.WaitFor = filled(c.All("--wait-for"))
+		if _, e := c.Node.Find(q.Dest); e != nil {
+			return e
+		}
+	}
+	if c.Has("--gone") {
+		return gone(c, f, s, q)
+	}
+	if c.Has("--undo") {
+		q.Action = "undo"
+	} else if verb == "restore" {
+		if q.From == "" && s.Backup != nil {
+			q.From = s.Backup.To
+		}
+		if q.Dir == "" && s.Backup != nil {
+			q.Dir = s.Backup.Dir
+		}
+		list, e := listCopies(c, c.Node, s.Name, q.From, q.Dir)
+		if e != nil {
+			return e
+		}
+		found := false
+		for _, v := range list {
+			if v.Damaged {
+				c.Note("Skipping damaged backup %s", v.ID)
+				continue
+			}
+			if q.Copy == "" || q.Copy == v.ID {
+				q.Copy = v.ID
+				found = true
+				c.Note("Replacing %s data on %s from %s on %s. Previous files will be kept.", s.Name, s.On, v.Time.Format(time.RFC3339), v.Machine)
+				break
+			}
+		}
+		if !found {
+			return errors.New("no matching backup. Check site show")
+		}
+	}
+	var input io.Reader
+	switch verb {
+	case "publish":
+		if !c.Has("source") {
+			if c.Has("--on") && s.On != "" && c.Text("--on") != s.On {
+				return errors.New("use site move to change machines")
+			}
+			if s.SourceMachine == "" || s.SourceFolder == "" {
+				return errors.New("run lynk site publish " + name + " FOLDER from the source machine first")
+			}
+			q.Action = "republish"
+			q.Spec = settings.Encode(s)
+			q.Dry = c.Has("--dry-run")
+			q.Version.Note = c.Text("--note")
+			ans, e := send(c, c.Node, s.SourceMachine, q, nil)
+			if e != nil {
+				return errors.New("could not publish from " + s.SourceMachine + ". Check that machine and folder or run lynk site publish " + name + " FOLDER again. " + e.Error())
+			}
+			if ans.Plan != nil {
+				showPlan(c, *ans.Plan)
+			}
+			if ans.Site.On != "" {
+				c.Set("site", ans.Site)
+				c.Set("state", ans.State)
+				c.Set("address", Address(f, ans.Site))
+				c.Say("%s  %s", Address(f, ans.Site), ans.State.State)
+			}
+			if pw != "" && !q.Dry {
+				c.Say("User site  Password %s", pw)
+			}
+			return nil
+		}
+		p, src, err := plan(c, f, s)
+		if err != nil {
+			return err
+		}
+		showPlan(c, p)
+		if c.Has("--dry-run") {
+			return nil
+		}
+		s = p.Site
+		q.Version = src.v
+		body := src.stream()
+		defer body.Close()
+		input = body
+	case "env":
+		if s.On == "" {
+			s.On = c.Text("--on")
+			if s.On == "" {
+				s.On = c.Node.Name
+			}
+		}
+		if c.Has("--rm") {
+			q.Remove = c.All("--rm")
+			q.Action = "write-env"
+		}
+		if file := c.Text("file"); file != "" {
+			q.Action = "write-env"
+			input = c.In
+			if file != "-" {
+				in, err := os.Open(file)
+				if err != nil {
+					return err
+				}
+				defer in.Close()
+				input = in
+			}
+		}
+	case "rollback":
+		if c.Has("version") {
+			q.Version.N, err = strconv.Atoi(c.Text("version"))
+			if err != nil || q.Version.N < 1 {
+				return errors.New("choose a version number")
+			}
+		}
+	case "move":
+		old := s.On
+		s.On = q.Dest
+		err = expandFolders(c, &s)
+		s.On = old
+		if err != nil {
+			return err
+		}
+		if q.Dest == s.On {
+			return errors.New("the site is already there")
+		}
+		if _, err = c.Node.Find(q.Dest); err != nil {
+			return err
+		}
+	}
+	if _, err = f.Machine(s.On); err != nil {
+		return err
+	}
+	q.Spec = settings.Encode(s)
+	ans, err := follow(c, s.On, q, input)
+	if err != nil {
+		return err
+	}
+	if ans.Text != "" {
+		c.Say("%s", ans.Text)
+	}
+	if ans.Site.On != "" {
+		c.Set("site", ans.Site)
+		c.Set("state", ans.State)
+		c.Set("address", Address(f, ans.Site))
+		c.Say("%s  %s", Address(f, ans.Site), ans.State.State)
+		if verb == "move" {
+			c.Say("Private address  %s", origin(f, ans.Site.On, ans.Site.Port))
+		}
+	}
+	if pw != "" {
+		c.Say("User site  Password %s", pw)
+	}
+	return nil
+}
+func vForDisplay(s Site) Site { s.Password = ""; return s }
+func send(ctx context.Context, n *node.Node, to string, q request, body io.Reader) (ans response, err error) {
+	b, err := json.Marshal(q)
+	if err != nil {
+		return ans, err
+	}
+	res, err := n.Peer(ctx, to, "POST", "/site/do", http.Header{"X-Lynk-Site-Request": []string{string(b)}}, body)
+	if err != nil {
+		return ans, err
+	}
+	defer res.Body.Close()
+	err = json.NewDecoder(res.Body).Decode(&ans)
+	return
+}

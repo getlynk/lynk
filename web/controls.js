@@ -1,0 +1,1245 @@
+import { $, esc as e, toast } from './dom.js';
+import { snapshot as s, thing, bytes } from './data.js';
+const capital = text => text.replace(/^./, c => c.toUpperCase());
+export const words = when => capital(s.descriptions[when] || when);
+const modal = document.createElement('dialog');
+modal.id = 'edit';
+modal.setAttribute('aria-labelledby', 'editor-title');
+document.body.append(modal);
+const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+export const time = (date, zone = local) =>
+  date
+    ? new Date(date).toLocaleString([], {
+        timeZone: zone,
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : '';
+export const names = () => s.machines.filter(m => m.online).map(m => m.name);
+export const address = x =>
+  s.addresses[x.name] ||
+  (x.public
+    ? 'https://' + (x.host || x.name + '.' + s.network.domain)
+    : 'https://' + s.machines.find(m => m.name === x.on)?.host + ':' + x.port);
+export const group = (...actions) => `<div class="tools">${actions.join('')}</div>`;
+export const line = (title, text, actions = '') =>
+  `<div class="entry"><div><b>${e(title)}</b><small>${e(text)}</small></div>${actions ? group(actions) : ''}</div>`;
+export const button = (label, action, value) =>
+  `<button type="button" class="sb" data-action="${action}" data-value="${e(JSON.stringify(value ?? ''))}">${e(label)}</button>`;
+export const run = (label, argv, machine, project) => button(label, 'run', { argv, machine, project });
+export const files = list =>
+  (Array.isArray(list) ? list : Object.entries(list || {}).map(([name, text]) => ({ name, text })))
+    .map(f => `<details><summary>${e(f.name)}</summary><pre>${e(f.text)}</pre></details>`)
+    .join('');
+export const route = hops =>
+  `<ol class="route">${(hops || []).map(h => `<li><small>${e(h.what)}</small><b>${e(h.name)}</b><small>${e(h.text)}</small></li>`).join('')}</ol>`;
+export const markdown = text =>
+  `<div class="readme">${e(text)
+    .split('\n')
+    .map(l =>
+      l
+        .replace(/^#{1,6} (.+)/, '<h3>$1</h3>')
+        .replace(/^[-*] /, '• ')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\x60([^\x60]+)\x60/g, '<code>$1</code>')
+    )
+    .join('\n')}</div>`;
+
+const field = (label, name, value = '', attrs = '') =>
+  `<label>${e(label)}<input name="${name}" value="${e(value)}" ${attrs}></label>`;
+const area = (label, name, value = '') =>
+  `<label>${e(label)}<textarea name="${name}" rows="5">${e(value)}</textarea></label>`;
+const select = (label, name, items, value) =>
+  `<label>${e(label)}<select name="${name}">${items
+    .map(item => {
+      const [key, title] = Array.isArray(item) ? item : [item, item];
+      return `<option value="${e(key)}" ${value === key ? 'selected' : ''}>${e(title)}</option>`;
+    })
+    .join('')}</select></label>`;
+const required = 'required';
+const nameField = (value = '', fixed = false) =>
+  field('Name', 'name', value, 'required pattern="[a-z0-9][a-z0-9\\-]{0,40}" ' + (fixed ? 'readonly' : ''));
+const secret = label => field(label, 'secret', '', 'type="password" autocomplete="new-password" required');
+const flag = (k, v) => (v ? ['--' + k, v] : []);
+const quote = x => (/^[\w.:/@-]+$/.test(x) ? x : "'" + x.replaceAll("'", "'\\''") + "'");
+const command = ({ argv, machine, project }) =>
+  (machine ? 'On ' + machine + (project ? ' in ' + project : '') + '\n' : '') +
+  'lynk ' +
+  argv
+    .map((arg, i) => (['--webhook', '--ntfy'].includes(argv[i - 1]) && arg !== 'off' ? 'URL' : quote(arg)))
+    .join(' ');
+const order = (...argv) => ({ argv });
+
+export async function execute(request, report = () => {}) {
+  let out = '',
+    errors = '',
+    exit;
+  try {
+    const response = await (request.id
+      ? fetch('/api/run/' + encodeURIComponent(request.id))
+      : fetch('/api/run', {
+          method: 'POST',
+          headers: { 'X-Lynk': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify(request),
+        }));
+    if (!response.ok) throw Error(await response.text());
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let tail = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (tail + value).split('\n');
+      tail = lines.pop();
+      for (const json of lines) {
+        const f = JSON.parse(json);
+        if (f.exit != null) exit = f.exit;
+        if (f.out) out = (out + f.out).slice(-2_000_000);
+        if (f.err) errors = (errors + f.err).slice(-80_000);
+        if (f.out || f.err) report(f.out || f.err, !!f.err);
+      }
+    }
+    if (exit == null) throw Error('Connection lost. Check Commands before trying again.');
+    return { ok: exit === 0, exit, out, text: request.argv?.includes('--password') ? errors : errors + out };
+  } catch (error) {
+    return { ok: false, text: error.message };
+  }
+}
+
+function box(title, html) {
+  modal.innerHTML = `<header><h2 id="editor-title">${e(title)}</h2><button type="button" class="sb" data-dismiss>Close</button></header>${html}`;
+  $('[data-dismiss]', modal).onclick = () => modal.close();
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+  $('input:not([readonly]),textarea,select', modal)?.focus();
+}
+
+function editor(title, html, build, submit = 'Save', success) {
+  box(
+    title,
+    `<form><div class="fields">${html}</div><details><summary>Show command</summary><pre></pre></details>
+ <footer><button class="btn k">${e(submit)}</button></footer><p role="status"></p><pre class="output"></pre></form>`
+  );
+  const form = $('form', modal);
+  const values = () => Object.fromEntries(new FormData(form));
+  const preview = $('form > details pre', modal);
+  const status = $('[role=status]', form);
+  const log = $('.output', form);
+  const send = $('.k', form);
+  form.addEventListener('input', () => (form.dataset.dirty = 'yes'));
+  form.oninput = () => {
+    if (form.checkValidity() || !form.elements.settings) preview.textContent = command(build(values()));
+  };
+  form.oninput();
+  if (
+    form.querySelector('select[name=to]:empty, select[name=machine]:empty') ||
+    (title === 'Back up the hub' && names().every(n => n === s.network.hub))
+  ) {
+    send.disabled = true;
+    status.textContent = 'No other machine is online.';
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (send.disabled) return;
+    const data = values(),
+      req = build(data);
+    if (
+      req.argv[1] === 'rm' &&
+      req.argv.includes('--data') &&
+      !confirm('Permanently delete all managed data for ' + req.argv[2] + '? This cannot be undone.')
+    )
+      return;
+    send.disabled = true;
+    const update = req.argv[0] === 'admin' && req.argv[1] === 'update' && !req.argv.includes('--check');
+    const target = req.machine || s.network.hub;
+    const before = s.looks[target]?.version;
+    status.textContent = update ? 'LYNK restarts…' : 'Running…';
+    log.textContent = '';
+    const response = await execute(req, (chunk, err) => {
+      if (!req.argv.includes('--password') && (!req.argv.includes('--json') || err))
+        log.textContent = (log.textContent + chunk).slice(-80000);
+      log.scrollTop = log.scrollHeight;
+    });
+    if (!form.isConnected) return;
+    for (const input of form.querySelectorAll('[type=password]')) input.value = '';
+    send.disabled = false;
+    if (update && (response.ok || response.exit == null || response.exit === 3)) {
+      send.disabled = true;
+      const until = Date.now() + 120000;
+      while (
+        form.isConnected &&
+        modal.open &&
+        (!s.looks[target]?.version || before === s.looks[target]?.version) &&
+        Date.now() < until &&
+        !/up to date|already|· latest/i.test(response.text)
+      )
+        await new Promise(resolve => setTimeout(resolve, 500));
+      const version = s.looks[target]?.version;
+      status.textContent =
+        version && version !== before
+          ? 'LYNK restarted · ' + before + ' → ' + version
+          : 'Version unchanged · ' + before;
+      send.disabled = false;
+      return;
+    }
+    if (!response.ok && !(response.exit === 3 && req.argv[1] === 'domain')) {
+      status.textContent = response.exit == null ? 'Could not run' : 'Exit ' + response.exit;
+      log.textContent = response.text;
+      send.disabled = false;
+      return;
+    }
+    delete form.dataset.dirty;
+    status.textContent = 'Done';
+    if (success && modal.open) {
+      try {
+        success(response, data);
+      } catch (err) {
+        log.textContent = response.text;
+        status.textContent = err.message;
+        send.disabled = false;
+      }
+    } else if (
+      modal.open &&
+      ![
+        'logs',
+        'list',
+        'show',
+        'run',
+        'status',
+        'doctor',
+        'watch',
+        'ready',
+        'sync',
+        'agents',
+        'backup',
+        'clean',
+      ].includes(req.argv[1]) &&
+      !req.argv.includes('--test') &&
+      !req.argv.includes('--status')
+    ) {
+      modal.close();
+      toast('Saved');
+    }
+  };
+  return form;
+}
+
+function start(req, label) {
+  const [noun, verb, name] = req.argv;
+  if (noun === 'site' && verb === 'rm' && !req.argv.includes('--gone'))
+    return editor(
+      'Remove ' + name + '?',
+      '<p>The address, deployment and saved versions will be removed. Managed data stays unless you choose to delete it.</p>' +
+        select('Managed data', 'data', [
+          ['keep', 'Keep data'],
+          ['delete', 'Delete data too'],
+        ]),
+      v => (v.data === 'delete' ? order('site', 'rm', name, '--data') : req),
+      'Confirm'
+    );
+  const risky =
+    (['rm', 'reset', 'refresh', 'restore', 'rollback', 'undo', 'hub', 'public', 'clean', 'update'].includes(
+      req.argv[1]
+    ) ||
+      (verb === 'backup' && req.argv.includes('--rm'))) &&
+    !req.argv.includes('--dry-run');
+  const lost =
+    req.argv[1] === 'rm' &&
+    {
+      db: 'This removes the local database copy.',
+      machine: 'LYNK will forget the machine. Its files stay on disk.',
+      site: 'LYNK will forget this site. Its data stays on the machine and in the backups.',
+      project: 'LYNK will stop managing this project. Existing checkouts stay on disk.',
+      cron: 'The schedule and readme will be removed. Run history stays available.',
+    }[req.argv[0]];
+  const about = {
+    'site clean':
+      'What restores and moves kept on that machine will be deleted for good. The data of the running site stays.',
+    'site backup': 'This backup will be deleted for good.',
+    'site restore': 'The data goes back to how it was before the interrupted restore.',
+  }[noun + ' ' + verb];
+  const say = about && risky ? about : '';
+  const form = editor(
+    lost ? 'Remove ' + (req.argv[2] || 'this worktree copy') + '?' : label,
+    lost
+      ? '<p>' +
+          lost +
+          (req.argv.includes('--gone') ? ' Only continue if the original machine is gone for good.' : '') +
+          '</p>'
+      : say
+        ? '<p>' + say + '</p>'
+        : '',
+    () => req,
+    risky ? 'Confirm' : 'Run'
+  );
+  if (!risky) form.requestSubmit();
+}
+function replay(id) {
+  box('Command output', '<pre class="output"></pre><p role="status">Running…</p>');
+  const out = $('pre', modal),
+    status = $('p', modal);
+  execute({ id }, text => {
+    out.textContent += text;
+  }).then(r => {
+    status.textContent = r.ok ? 'Done' : r.exit != null ? 'Exit ' + r.exit : r.text;
+  });
+}
+
+function cron(name, duplicate = false) {
+  const x = s.crons.find(c => c.name === name) || {},
+    edit = !!name && !duplicate;
+  const presets = [
+    ['0 9 * * *', 'Every morning'],
+    ['0 9 * * 1-5', 'Weekdays'],
+    ['0 9 * * 1', 'Every Monday'],
+    ['0 * * * *', 'Hourly'],
+    ['*/15 * * * *', 'Every 15 minutes'],
+    ['', 'Custom'],
+  ];
+  const when = x.when || presets[0][0];
+  const form = editor(
+    edit ? 'Edit cron' : duplicate ? 'Duplicate cron' : 'Create a cron',
+    nameField(duplicate ? '' : name) +
+      select('Project', 'project', [['', 'No project'], ...s.projects.map(p => p.name)], x.project) +
+      field('Folder', 'dir', x.dir) +
+      field('Command', 'command', x.command, required) +
+      select(
+        'Machine',
+        'on',
+        [...(edit ? [] : [['', 'Best one']]), ...new Set([...names(), ...(x.on ? [x.on] : [])])],
+        x.on
+      ) +
+      '<p id="why"></p>' +
+      select('Schedule', 'preset', presets, presets.some(p => p[0] === when) ? when : '') +
+      field('Cron expression', 'when', when, required) +
+      field('Time zone', 'zone', x.zone || s.network.zone || local, required) +
+      '<div id="times" aria-live="polite"></div>' +
+      '<p>Describe the purpose, inputs, expected output and how to recover from a failure.</p>' +
+      group(...['Heading', 'Bold', 'List', 'Code', 'Preview'].map(k => button(k, 'format', k))) +
+      area('Readme (required) · Markdown', 'readme', x.readme) +
+      '<small id="rule" aria-live="polite"></small>' +
+      '<div id="preview" hidden></div>' +
+      '<details><summary>More options</summary>' +
+      field('Time limit', 'timeout', x.timeout || '1h', required) +
+      select(
+        'Missed runs',
+        'missed',
+        [
+          ['skip', 'Skip'],
+          ['run', 'Run once when back'],
+        ],
+        x.missed
+      ) +
+      select(
+        'On failure',
+        'failure',
+        [
+          ['tell', 'Notify me'],
+          ['fix', 'Start an agent'],
+          ['nothing', 'Do nothing'],
+        ],
+        x.on_fail
+      ) +
+      '</details>',
+    v => ({
+      argv: [
+        'cron',
+        edit ? 'set' : 'add',
+        edit ? name : v.name,
+        ...(edit && v.name !== name ? ['--name', v.name] : []),
+        '--when',
+        v.when,
+        '--zone',
+        v.zone,
+        '--readme',
+        '-',
+        ...flag('on', v.on),
+        '--project',
+        v.project,
+        '--dir',
+        v.dir,
+        '--timeout',
+        v.timeout,
+        '--missed',
+        v.missed,
+        '--on-fail',
+        v.failure,
+        edit ? '--command' : '--',
+        v.command,
+      ],
+      stdin: v.readme,
+    })
+  );
+  const f = form.elements;
+  form.classList.add('cron-form');
+  const scroll = document.createElement('div');
+  scroll.className = 'cron-scroll';
+  scroll.append($('.fields', form), $('form > details', form));
+  form.prepend(scroll);
+  f.readme.required = true;
+  f.readme.placeholder = 'What runs and why\nWhat it reads and writes\nWhat failure means and how to fix it';
+  f.readme.setAttribute('aria-describedby', 'rule');
+  f.readme.oninput = () => {
+    const words = f.readme.value.toLowerCase().match(/\S+/g) || [];
+    const distinct = new Set(words).size;
+    const rule = 'At least 15 words, including 10 different words.';
+    $('#rule', form).textContent = rule + ' ' + words.length + ' words · ' + distinct + ' different';
+    f.readme.setCustomValidity(words.length >= 15 && distinct >= 10 ? '' : rule);
+    $('#preview').innerHTML = markdown(f.readme.value);
+  };
+  f.readme.oninput();
+  let timer;
+  let turn = 0;
+  const show = async () => {
+    const mine = ++turn;
+    const zone = f.zone.value;
+    try {
+      const r = await fetch('/api/state?' + new URLSearchParams({ when: f.when.value, zone }));
+      const { description, runs, error, field, local: cronTimes } = await r.json();
+      if (turn !== mine) return;
+      if (error) {
+        f[field || 'when'].setCustomValidity(error);
+        $('#times', form).textContent = error;
+        return;
+      }
+      f.when.setCustomValidity('');
+      let canonical;
+      try {
+        canonical = new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
+      } catch {}
+      const zones = canonical === local ? [local] : [local, zone];
+      $('#times', form).innerHTML =
+        `<b>${e(capital(description))}</b><small>Next five runs</small><table><thead><tr>` +
+        zones.map(z => `<th scope="col">${e(z)}</th>`).join('') +
+        '</tr></thead><tbody>' +
+        runs
+          .map(
+            (t, i) =>
+              '<tr>' +
+              zones.map(z => `<td>${e(z === local || canonical ? time(t, z) : cronTimes[i])}</td>`).join('') +
+              '</tr>'
+          )
+          .join('') +
+        '</tbody></table>';
+    } catch (err) {
+      if (turn !== mine || !form.isConnected) return;
+      $('#times', form).textContent = err.message;
+      (f.preset.value ? f.zone : f.when).setCustomValidity(err.message);
+    }
+  };
+  function schedule() {
+    clearTimeout(timer);
+    turn++;
+    f.when.setCustomValidity('');
+    f.zone.setCustomValidity('');
+    timer = setTimeout(show, 150);
+  }
+  f.preset.onchange = () => {
+    f.when.closest('label').hidden = !!f.preset.value;
+    if (f.preset.value) f.when.value = f.preset.value;
+    else if (document.activeElement === f.preset) f.when.focus();
+    schedule();
+    form.oninput();
+  };
+  f.when.oninput = f.zone.oninput = schedule;
+  f.preset.onchange();
+  function reason() {
+    const fit = s.machines.find(m => m.name === f.on.value)?.facts.groups?.crons;
+    $('#why', form).textContent =
+      fit?.why || s.choice?.why || 'Choose the available machine with the most room. Prefer breaks close ties.';
+  }
+  f.on.onchange = reason;
+  reason();
+  fetch('/api/state?place=crons')
+    .then(r => r.json())
+    .then(v => {
+      if (v.choice && form.isConnected) {
+        s.choice = v.choice;
+        reason();
+      }
+    })
+    .catch(() => {});
+}
+function format(kind) {
+  const field = $('[name=readme]', modal);
+  if (kind === 'Preview') {
+    $('#preview').hidden = !$('#preview').hidden;
+    field.oninput();
+    return;
+  }
+  const mark = { Heading: '# ', Bold: '**', List: '- ', Code: String.fromCharCode(96) }[kind];
+  const selection = field.value.slice(field.selectionStart, field.selectionEnd) || 'Text';
+  field.setRangeText(
+    mark + selection + (mark.endsWith(' ') ? '' : mark),
+    field.selectionStart,
+    field.selectionEnd,
+    'select'
+  );
+  field.oninput();
+  field.focus();
+}
+
+function history() {
+  const req = order('admin', 'history', '--json');
+  const form = editor(
+    'Change history',
+    '',
+    () => req,
+    'Load history',
+    r => {
+      const data = JSON.parse(r.out);
+      const rows = data.history || data.changes;
+      if (!rows) throw Error('History');
+      box(
+        'Change history',
+        rows
+          .map(p =>
+            line(
+              p.why || p.Why,
+              (p.by || p.By) + ' · ' + time(p.at || p.At),
+              run('Undo', ['admin', 'undo', p.rev || p.Rev])
+            )
+          )
+          .join('') || 'No changes yet.'
+      );
+    }
+  );
+  form.requestSubmit();
+}
+
+function site() {
+  const servers = Object.values(s.resources)
+    .filter(t => t.type === 'server' && !t.stopped)
+    .flatMap(t => (t.ports || []).map(port => [t.machine + ':' + port, t.name + ' · ' + t.machine + ':' + port]));
+  function publish(v) {
+    const server = v.server?.split(':');
+    const machine = v.source === 'Server' ? server?.[0] : v.from;
+    const src =
+      v.source === 'Project'
+        ? s.looks[machine]?.parts.projects?.[v.project]?.dir
+        : v.source === 'Folder'
+          ? v.folder
+          : server[1];
+    return {
+      machine,
+      argv: [
+        'site',
+        'publish',
+        v.name,
+        src || '',
+        ...flag('on', v.source === 'Server' ? machine : v.on),
+        ...(v.access === 'Public' ? ['--public'] : []),
+      ],
+    };
+  }
+  const form = editor(
+    'Create a site',
+    nameField() +
+      select('Source', 'source', [
+        'Folder',
+        ...(s.projects.length ? ['Project'] : []),
+        ...(servers.length ? ['Server'] : []),
+      ]) +
+      select('Source machine', 'from', names(), s.network.hub) +
+      field('Folder', 'folder', '', required) +
+      select(
+        'Project',
+        'project',
+        s.projects.map(p => p.name)
+      ) +
+      select('Running server', 'server', servers) +
+      select('Publish on', 'on', [['', 'Best one'], ...names()]) +
+      select('Access', 'access', ['Private', 'Public']),
+    v => {
+      const req = publish(v);
+      req.argv.push('--dry-run', '--json');
+      return req;
+    },
+    'Show plan',
+    (r, v) => {
+      const data = JSON.parse(r.out),
+        p = data.plan || data;
+      const markup =
+        line('Found', (p.found || []).join(' · ')) +
+        line(p.machine, p.why) +
+        line(p.address, p.who) +
+        route(p.route) +
+        line('Upload', bytes(p.upload || 0)) +
+        files(p.files) +
+        (p.warnings || []).map(w => `<p class="warn">${e(w)}</p>`).join('');
+      editor('Publish ' + v.name, markup + '<div id="progress"></div>', () => publish(v), 'Publish');
+      $('#progress').dataset.site = v.name;
+    }
+  );
+  const f = form.elements;
+  f.source.onchange = () => {
+    for (const k of ['folder', 'project', 'server', 'on', 'from']) {
+      const hidden = k === 'on' || k === 'from' ? f.source.value === 'Server' : k !== f.source.value.toLowerCase();
+      f[k].closest('label').hidden = hidden;
+      f[k].required = !hidden && k !== 'on';
+    }
+    const missing = f.source.value === 'Project' && !s.looks[f.from.value]?.parts.projects?.[f.project.value];
+    f.project.setCustomValidity(missing ? 'Choose a machine that has this project.' : '');
+    form.oninput();
+  };
+  f.from.onchange = f.project.onchange = f.source.onchange;
+  f.source.onchange();
+}
+function domain() {
+  const n = s.network;
+  const form = editor(
+    'Public domain',
+    field('Base domain', 'base', n.domain, required) +
+      select(
+        'Route',
+        'route',
+        [
+          ['port', 'Open port 443'],
+          ['tunnel', 'Cloudflare tunnel'],
+        ],
+        n.route
+      ) +
+      select('Gateway', 'gateway', names(), n.gateway) +
+      field('Tunnel token (optional)', 'file', '', 'type="password" autocomplete="new-password"') +
+      '<p>Use a port if the gateway accepts inbound HTTPS. A tunnel works behind a router. Copy the DNS record into your provider and check again.</p>',
+    v => ({
+      stdin: v.route === 'tunnel' ? v.file : '',
+      argv: [
+        'site',
+        'domain',
+        v.base,
+        '--route',
+        v.route,
+        '--gateway',
+        v.gateway,
+        ...(v.route === 'tunnel' && v.file ? ['--token-file', '-'] : []),
+        '--json',
+      ],
+    }),
+    'Check domain',
+    (r, v) => {
+      const data = JSON.parse(r.out),
+        d = data.domain || data;
+      const record = d.record;
+      const text =
+        typeof record === 'string'
+          ? record
+          : [record?.type, record?.name, record?.value].filter(Boolean).join(' ');
+      box(
+        'Domain checks',
+        (d.dns?.length
+          ? d.dns
+              .map(row =>
+                line(
+                  'DNS record',
+                  row.type + ' · ' + row.name + ' · ' + row.value,
+                  '<button class="sb" data-copy="' + e(row.value) + '">Copy value</button>'
+                )
+              )
+              .join('')
+          : line(
+              'DNS record',
+              text || data.text?.join('\n'),
+              text ? `<button class="sb" data-copy="${e(text)}">Copy</button>` : ''
+            )) +
+          (d.text || [])
+            .filter(t => t !== text)
+            .map(t => line(t, ''))
+            .join('') +
+          (d.checks || [])
+            .map(c => line(c.name, (c.ok ? 'Passed · ' : 'Check · ') + (c.text || c.why || '')))
+            .join('') +
+          button('Check again', 'domain')
+      );
+    }
+  );
+  const f = form.elements;
+  f.route.onchange = () => {
+    f.file.closest('label').hidden = f.route.value !== 'tunnel';
+  };
+  f.route.onchange();
+}
+function keys([machine, name]) {
+  const form = editor(
+    'Keys for ' + name,
+    field('Environment file', 'file', '.env', required) +
+      select(
+        'Action',
+        'verb',
+        thing('project:' + name).live
+          ? [['list', 'List keys']]
+          : [
+              ['list', 'List keys'],
+              ['set', 'Set value'],
+              ['share', 'Share key'],
+              ['take', 'Use shared value'],
+              ['keep', 'Keep my value'],
+              ['local', 'Keep local'],
+              ['rm', 'Stop sharing'],
+              ['pull', 'Apply shared values'],
+            ]
+      ) +
+      select('Conflict', 'replace', [
+        ['', 'Keep both changes'],
+        ['yes', 'Replace shared value'],
+      ]) +
+      field('Key name', 'key') +
+      secret('Value'),
+    v => ({
+      machine,
+      project: name,
+      argv: [
+        'env',
+        v.verb,
+        ...(v.key ? [v.key] : []),
+        ...(v.verb === 'share' && v.replace ? ['--replace'] : []),
+        '--file',
+        v.file,
+      ],
+      stdin: v.verb === 'set' ? v.secret : '',
+    }),
+    'Apply'
+  );
+  const f = form.elements;
+  f.verb.onchange = () => {
+    f.replace.closest('label').hidden = f.verb.value !== 'share';
+    f.secret.closest('label').hidden = f.secret.disabled = f.verb.value !== 'set';
+    f.key.closest('label').hidden = f.key.disabled = ['list', 'pull'].includes(f.verb.value);
+    f.key.required = !f.key.disabled;
+    form.oninput();
+  };
+  f.verb.onchange();
+}
+
+async function output([name, id]) {
+  const req = order('cron', 'logs', name, '--id', id);
+  box('Run output', '<pre>' + e(command(req)) + '</pre><pre class="output" role="log">Loading…</pre>');
+  const log = $('.output', modal);
+  for (;;) {
+    const live = thing('cron:' + name)?.state.running?.id === id;
+    const result = await execute(req);
+    if (!modal.open || !log.isConnected) return;
+    log.textContent = result.text;
+    if (!live || !result.ok) return;
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    if (!modal.open || !log.isConnected) return;
+  }
+}
+function siteKey(name) {
+  const keys = thing('site:' + name).state.env || [];
+  const pair = i =>
+    field('Key name', 'key' + i, '', 'required pattern="[a-zA-Z_][a-zA-Z_0-9]*"') +
+    field('Value', 'val' + i, '', 'type="password" autocomplete="new-password" required');
+  const form = editor(
+    'Set keys',
+    '<p>Other keys stay unchanged.</p>' +
+      keys.map(k => line(k, '', run('Remove ' + k, ['site', 'env', name, '--rm', k]))).join('') +
+      '<div id="pairs">' +
+      pair(0) +
+      '</div><button type="button" class="sb" id="another">Add another key</button>',
+    v => ({
+      argv: ['site', 'env', name, '-'],
+      stdin: Object.keys(v)
+        .filter(k => k.startsWith('key'))
+        .map(k => v[k] + '=' + v['val' + k.slice(3)] + '\n')
+        .join(''),
+    })
+  );
+  let index = 1;
+  $('#another', form).onclick = () => $('#pairs', form).insertAdjacentHTML('beforeend', pair(index++));
+}
+function password(name) {
+  editor(
+    'Generate a password',
+    '<p>Replace the password for user site. Copy it once before closing this window.</p>',
+    () => order('site', 'set', name, '--password'),
+    'Generate',
+    r => {
+      const value = /Password (\S+)/.exec(r.out)?.[1];
+      if (!value) throw Error('The command returned no password.');
+      box(
+        'Site password',
+        '<p>Use the name site. Copy the new password before closing.</p><button class="btn k">Copy password</button>'
+      );
+      const copy = $('.k', modal);
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          copy.textContent = 'Copied';
+        } catch {
+          copy.textContent = 'Allow clipboard access and try again';
+        }
+      };
+      modal.addEventListener(
+        'close',
+        () => {
+          copy.onclick = null;
+        },
+        { once: true }
+      );
+    }
+  );
+}
+const lines = (key, text = '') =>
+  text
+    .split('\n')
+    .map(x => x.trim())
+    .filter(Boolean)
+    .flatMap(x => ['--' + key, x]);
+// An emptied list must reach the command too.
+const list = (key, text, before) => (text.trim() ? lines(key, text) : before?.length ? ['--' + key, ''] : []);
+const more = html => '<details><summary>More</summary>' + html + '</details>';
+const damaged = select('Damaged files', 'skip', [
+  ['', 'Stop and name them'],
+  ['yes', 'Leave them out and take the rest'],
+]);
+async function chooseBackup(form, name) {
+  const status = form.querySelector('[role=status]');
+  status.textContent = 'Looking for backups…';
+  const result = await execute(order('site', 'show', name, '--json'));
+  if (!form.isConnected) return;
+  const copies = (result.ok && JSON.parse(result.out).backups) || [];
+  for (const copy of copies) {
+    const label = [time(copy.time), copy.damaged ? 'damaged' : bytes(copy.size), copy.machine].join(' · ');
+    const option = new Option(label, copy.id);
+    option.disabled = !!copy.damaged;
+    form.elements.copy.add(option);
+  }
+  if (copies.some(copy => !copy.damaged)) {
+    form.elements.copy.remove(0);
+    form.elements.copy.value = copies.find(copy => !copy.damaged).id;
+  }
+  form.oninput();
+  status.textContent = !result.ok ? result.text : copies.length ? '' : 'No backup yet.';
+}
+export function renameArtifact(item) {
+  editor('Rename artifact', field('Title', 'title', item.title || item.name, required), v =>
+    order('artifact', 'rename', item.key, v.title)
+  );
+}
+const actions = {
+  machineSettings: m => {
+    const groups = Object.entries(m.watch || {});
+    const now = {
+      watch: groups.map(([name, x]) => name + '=' + (x.services || [])),
+      'watch-project': groups.filter(([, x]) => x.project).map(([name, x]) => name + '=' + x.project),
+      'watch-report': groups.filter(([, x]) => x.report).map(([name, x]) => name + '=' + x.report),
+      check: Object.entries(m.checks || {}).map(x => x.join('=')),
+      label: Object.entries(m.labels || {}).map(x => x.join('=')),
+      keep: m.keep || [],
+    };
+    const titles = {
+      watch: 'Watch · name=service,service',
+      'watch-project': 'Project that repairs a watched group · name=project',
+      'watch-report': 'Command that reports what is wrong · name=command',
+      check: 'Check · mark=hours',
+      label: 'Label · name=pattern',
+      keep: 'Keep during cleanup · one item per line',
+    };
+    const nameOf = x => x.split('=')[0];
+    editor(
+      'Machine settings',
+      field('Address', 'address', m.address, required) +
+        more(
+          Object.keys(now)
+            .map(k => area(titles[k], k, now[k].join('\n')))
+            .join('')
+        ),
+      v => {
+        const kept = v.watch.split('\n').map(nameOf);
+        return order(
+          'machine',
+          'set',
+          m.name,
+          ...flag('address', v.address !== m.address ? v.address : ''),
+          ...Object.keys(now)
+            .filter(k => k !== 'keep')
+            .flatMap(k => [
+              ...lines(k, v[k]),
+              ...now[k]
+                .map(nameOf)
+                .filter(name => !v[k].split('\n').some(l => l.startsWith(name + '=')))
+                .filter(name => !k.startsWith('watch-') || kept.includes(name))
+                .flatMap(name => ['--' + k, name + '=']),
+            ]),
+          ...(v.keep.trim() ? lines('keep', v.keep) : ['--keep', ''])
+        );
+      }
+    );
+  },
+  siteSettings: x =>
+    editor(
+      'Site settings',
+      field('Health path', 'health', x.health) +
+        more(
+          field('Service', 'service', x.service) +
+            field('Container port', 'port', x.inner_port) +
+            field('Public host', 'host', x.host) +
+            area(
+              'Data folders · host:inside[:ro]',
+              'data',
+              (x.data || []).map(d => d.host + ':' + d.inside + (d.read_only ? ':ro' : '')).join('\n')
+            ) +
+            area('Required mounts', 'wait', (x.wait_for || []).join('\n')) +
+            field('Longest startup wait', 'limit', x.wait || '10m')
+        ),
+      v =>
+        order(
+          'site',
+          'set',
+          x.name,
+          '--health',
+          v.health,
+          '--service',
+          v.service,
+          ...flag('port', v.port),
+          '--host',
+          v.host,
+          ...list('data', v.data, x.data),
+          ...list('wait-for', v.wait, x.wait_for),
+          ...(v.limit.trim() !== (x.wait || '10m') ? flag('wait', v.limit.trim()) : [])
+        )
+    ),
+  restore: async x => {
+    const form = editor(
+      'Restore ' + x.name,
+      '<p>The site goes back to the chosen copy. What is there now is kept next to it until you remove it.</p>' +
+        select('Copy', 'copy', [['', 'Latest']]) +
+        more(damaged),
+      v => order('site', 'restore', x.name, ...flag('copy', v.copy), ...(v.skip ? ['--skip-damaged'] : [])),
+      'Restore'
+    );
+    await chooseBackup(form, x.name);
+    $('.k', form).disabled = !form.elements.copy.value;
+  },
+  saved: async name => {
+    box('Backups and saved copies', '<p role="status">Looking on every machine…</p>');
+    const result = await execute(order('site', 'show', name, '--json'));
+    const status = $('p[role=status]', modal);
+    if (!status) return;
+    if (!result.ok) return void (status.textContent = result.text);
+    const { backups, copies } = JSON.parse(result.out);
+    const kept = 'original data (kept)';
+    const why = {
+      restore: 'Replaced by a restore',
+      move: 'Replaced by a move',
+      upload: 'From a move that did not finish',
+      download: 'From a recovery that did not finish',
+      'failed-moves': 'From a move that did not finish',
+      'moved-sites': 'Left here when the site moved away',
+      [kept]: 'Your own folder. The site was recovered elsewhere, and LYNK leaves this alone',
+    };
+    const size = n => (n < 0 ? 'size not known' : bytes(n));
+    const places = [...new Set((copies || []).map(c => c.machine))];
+    status.outerHTML =
+      '<h3>Backups</h3>' +
+      ((backups || [])
+        .map(c =>
+          line(
+            time(c.time),
+            [c.machine, c.damaged ? 'Damaged' : size(c.size), c.files && c.files.toLocaleString() + ' files']
+              .filter(Boolean)
+              .join(' · '),
+            `<button type="button" class="sb" data-forget="${e(c.id)}">Delete</button>`
+          )
+        )
+        .join('') || '<p>No backup yet.</p>') +
+      '<h3>Saved copies</h3>' +
+      (places
+        .map(
+          on =>
+            copies
+              .filter(c => c.machine === on)
+              .map(c => line(why[c.why] || c.why, [on, c.why !== kept && time(c.at), size(c.size), c.path].filter(Boolean).join(' · ')))
+              .join('') +
+            (copies.some(c => c.machine === on && c.why !== kept)
+              ? `<button type="button" class="sb" data-clean="${e(on)}">Delete all of these on ${e(on)}</button>`
+              : '')
+        )
+        .join('') || '<p>None. Restores and moves keep what they replace here.</p>');
+    modal.querySelectorAll('[data-forget]').forEach(
+      b => (b.onclick = () => start(order('site', 'backup', name, '--rm', b.dataset.forget), 'Delete this backup?'))
+    );
+    modal
+      .querySelectorAll('[data-clean]')
+      .forEach(b => (b.onclick = () => start(order('site', 'clean', name, '--on', b.dataset.clean), 'Delete these copies?')));
+  },
+
+  output,
+  password,
+  siteKey,
+  expiry: name =>
+    editor('Set expiry', field('Days', 'days', 7, 'required type="number" min="1" max="90"'), v =>
+      order('site', 'keep', name, '--days', v.days)
+    ),
+  backup: name => {
+    const x = thing('site:' + name),
+      b = x.backup || {};
+    return editor(
+      'Back up ' + name,
+      select(
+        'Destination',
+        'to',
+        names().filter(m => m !== x.on),
+        b.to
+      ) +
+        field('Copies', 'copies', b.keep || 7, 'required type="number" min="1"') +
+        field('Schedule', 'when', b.when || '0 3 * * *', required) +
+        more(
+          field('Backup folder', 'dir', b.dir) +
+            field('Before backup', 'before', b.before) +
+            area('Exclude folders', 'exclude', (b.exclude || []).join('\n'))
+        ),
+      v =>
+        order(
+          'site',
+          'set',
+          name,
+          '--to',
+          v.to,
+          '--copies',
+          v.copies,
+          '--when',
+          v.when,
+          '--backup-dir',
+          v.dir,
+          '--before',
+          v.before,
+          ...list('exclude', v.exclude, b.exclude)
+        )
+    );
+  },
+  agent: () =>
+    editor(
+      'Failure agent',
+      field('Provider/model', 'model', s.network.agents.diagnose, 'placeholder="Default model"') +
+        field('Repair model', 'repair', s.network.agents.repair) +
+        field('Notification model', 'notice', s.network.agents.notice),
+      v =>
+        order(
+          'admin',
+          'notify',
+          '--agent',
+          v.model || 'default',
+          ...flag('repair', v.repair),
+          ...flag('notice', v.notice)
+        )
+    ),
+  run: start,
+  format,
+  history,
+  replay,
+  cron: name => cron(name),
+  duplicate: name => cron(name, true),
+  site,
+  domain,
+  keys,
+  hub: () =>
+    editor(
+      'Move hub',
+      select(
+        'New hub',
+        'machine',
+        names().filter(m => m !== s.network.hub)
+      ),
+      v => order('admin', 'hub', v.machine),
+      'Move'
+    ),
+  hubBackup: () =>
+    editor(
+      'Back up the hub',
+      select('Destination', 'to', [
+        ['', s.network.backup || 'Best machine'],
+        ...names().filter(m => m !== s.network.hub && m !== s.network.backup),
+      ]),
+      v => order('admin', 'backup', ...flag('to', v.to)),
+      'Back up'
+    ),
+  notify: () =>
+    editor(
+      'Notifications',
+      select('T3 Code', 't3', ['on', 'off'], s.network.notify.t3 === false ? 'off' : 'on') +
+        '<p>Enter an address without credentials, type off to disconnect, or leave blank to keep the current setting.</p>' +
+        field('ntfy topic URL', 'ntfy', '', 'type="password" autocomplete="new-password"') +
+        field('Webhook URL', 'webhook', '', 'type="password" autocomplete="new-password"'),
+      v => order('admin', 'notify', '--t3', v.t3, ...flag('ntfy', v.ntfy), ...flag('webhook', v.webhook))
+    ),
+  note: name =>
+    editor('Note for agents', area('Note', 'note', s.machines.find(m => m.name === name).about), v =>
+      order('machine', 'set', name, '--about', v.note)
+    ),
+  move: x => {
+    const away = !names().includes(x.machine);
+    const site = x.type === 'site';
+    if (site) x = { ...thing('site:' + x.name), ...x };
+    // A machine that still reads the data refuses to be passed over.
+    const lost = site && !away && (x.state.disk_error || x.state.state !== 'live');
+    const form = editor(
+      'Move ' + x.name,
+      (['cron', 'site'].includes(x.type) && away
+        ? '<p>' +
+          e(x.machine) +
+          ' does not answer. Only continue if it is gone for good.' +
+          (site ? ' The site starts from its last backup.' : '') +
+          '</p>'
+        : '') +
+        select(
+          'Destination',
+          'to',
+          names().filter(n => n !== x.machine)
+        ) +
+        (lost
+          ? select('Take the data from', 'gone', [
+              ['', x.machine],
+              ['yes', 'A backup, because the disk there is lost'],
+            ])
+          : '') +
+        (site
+          ? '<div data-backup hidden>' +
+            select('Backup', 'copy', [['', 'Latest']]) +
+            '</div>' +
+            more(
+              damaged +
+                area('Data folders there · host:inside', 'data', (x.data || []).map(d => d.host + ':' + d.inside).join('\n')) +
+                area('Disks that must be mounted there', 'wait', (x.wait_for || []).join('\n'))
+            )
+          : ''),
+      v => {
+        const gone = away || v.gone;
+        const same = (text, list) => text.trim() === list.join('\n');
+        return {
+          argv: [
+            x.type,
+            'move',
+            x.name,
+            v.to,
+            ...(['cron', 'site'].includes(x.type) && gone ? ['--gone'] : []),
+            ...(site && gone ? flag('copy', v.copy) : []),
+            ...(site && v.skip ? ['--skip-damaged'] : []),
+            ...(site && !same(v.data, (x.data || []).map(d => d.host + ':' + d.inside)) ? lines('data', v.data) : []),
+            ...(site && !same(v.wait, x.wait_for || []) ? lines('wait-for', v.wait) : []),
+          ],
+          machine: x.type === 'server' ? x.machine : undefined,
+        };
+      },
+      'Move'
+    );
+    const part = $('[data-backup]', form);
+    if (!part) return;
+    const show = () => {
+      if (!away && !form.elements.gone?.value) return void (part.hidden = true);
+      if (part.hidden) chooseBackup(form, x.name);
+      part.hidden = false;
+    };
+    form.elements.gone?.addEventListener('change', show);
+    show();
+  },
+
+  files: name => {
+    const form = editor(
+      'Generated files',
+      '',
+      () => order('site', 'show', name, '--json'),
+      'Show files',
+      r => {
+        const data = JSON.parse(r.out);
+        box(
+          'Generated files',
+          files(data.files) || 'No generated files.'
+        );
+      }
+    );
+    form.requestSubmit();
+  },
+  editProject: name => {
+    const { name: ignored, repo, dir, ...rest } = s.projects.find(p => p.name === name);
+    const form = editor(
+      'Edit project',
+      field('Git repository', 'repo', repo, required) +
+        field('Folder', 'dir', dir || 'code/' + name, required) +
+        more(area('Remaining settings (JSON)', 'settings', JSON.stringify(rest, null, 2))),
+      v => ({
+        argv: ['project', 'set', name, '--file', '-'],
+        stdin: JSON.stringify({ ...JSON.parse(v.settings), repo: v.repo, dir: v.dir }),
+      })
+    );
+    const input = form.elements.settings;
+    input.oninput = () => {
+      try {
+        const data = JSON.parse(input.value);
+        if (!data || Array.isArray(data) || typeof data !== 'object') throw Error('Use a JSON object.');
+        input.setCustomValidity('');
+      } catch (err) {
+        input.setCustomValidity(err.message);
+      }
+    };
+  },
+  project: () =>
+    editor(
+      'Add a project',
+      field('Git repository', 'repo', '', required) + field('Name', 'name') + field('Folder', 'dir'),
+      v => order('project', 'add', v.repo, ...flag('name', v.name), ...flag('dir', v.dir)),
+      'Add'
+    ),
+  db: ([machine, name]) =>
+    editor(
+      'Database for ' + name,
+      field('Copy name', 'name', name, required) +
+        field('Days to keep', 'days', '7', 'type="number" min="1" required'),
+      v => ({ machine, project: name, argv: ['db', 'add', v.name, '--days', v.days] }),
+      'Add'
+    ),
+};
+
+document.addEventListener('click', event => {
+  const b = event.target.closest('button[data-action]');
+  if (!b) return;
+  const action = b.dataset.action,
+    value = JSON.parse(b.dataset.value);
+  actions[action](
+    action === 'machineSettings'
+      ? s.machines.find(m => m.name === value)
+      : ['siteSettings', 'restore'].includes(action)
+        ? thing('site:' + value)
+        : value,
+    b.textContent
+  );
+});
+document.addEventListener('change', async event => {
+  const b = event.target;
+  if (!b.matches('select[data-group]')) return;
+  const { machine, group } = b.dataset;
+  b.disabled = true;
+  const req = order('machine', 'set', machine, '--group', group + '=' + b.value);
+  const result = await execute(req);
+  b.disabled = false;
+  if (!result.ok) {
+    b.value = s.machines.find(m => m.name === machine).groups?.[group] || 'auto';
+    box('Could not change ' + group, `<pre>${e(result.text)}</pre>`);
+  } else toast('Saved', 'Command', () => box('Command', `<pre>${e(command(req))}</pre>`));
+});
+
+let previous, joinedName;
+export function refreshJoin() {
+  const joining = $('#joining');
+  if (joining) {
+    joinedName = s.machines.find(m => previous && !previous.includes(m.name))?.name || joinedName;
+    const added = s.machines.find(m => m.name === joinedName);
+    if (added) {
+      $('#join-steps').innerHTML = (added.facts.steps || [])
+        .map(step =>
+          line(step.name, step.done ? 'Done' : [step.why, step.command || step.do].filter(Boolean).join(' '))
+        )
+        .join('');
+      joining.textContent =
+        added.name + (added.online ? ' is connected.' : ' joined. Waiting for its first report.');
+    }
+  } else joinedName = undefined;
+  previous = s.machines.map(m => m.name);
+  const progress = $('#progress', modal);
+  if (progress)
+    progress.innerHTML = (thing('site:' + progress.dataset.site)?.state.steps || [])
+      .map(t => line(t.name, t.state + ' ' + (t.text || '')))
+      .join('');
+}

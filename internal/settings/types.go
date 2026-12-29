@@ -1,0 +1,83 @@
+// Package settings has what a person or agent decided about this network. It lives in a Git repository on the hub, and
+// every machine keeps a copy. See docs/design.md.
+package settings
+
+// Network is network.yaml.
+type Network struct {
+	Term        uint64            `yaml:"term,omitempty" json:"term,omitempty"`
+	Name        string            `yaml:"name" json:"name"`
+	Hub         string            `yaml:"hub" json:"hub"`                             // the machine with the page, the artifacts and these files
+	Backup      string            `yaml:"backup,omitempty" json:"backup,omitempty"`   // machine with the second copy
+	Owner       string            `yaml:"owner,omitempty" json:"owner,omitempty"`     // Tailscale login
+	Zone        string            `yaml:"zone,omitempty" json:"zone,omitempty"`       // time zone for people, such as America/New_York
+	Domain      string            `yaml:"domain,omitempty" json:"domain,omitempty"`   // public sites are NAME.<domain>
+	Gateway     string            `yaml:"gateway,omitempty" json:"gateway,omitempty"` // the machine that takes public traffic
+	Route       string            `yaml:"route,omitempty" json:"route,omitempty"`     // port or tunnel
+	Email       string            `yaml:"email,omitempty" json:"email,omitempty"`     // for the certificate authority
+	Notify      Notify            `yaml:"notify,omitempty" json:"notify"`
+	Agents      Agents            `yaml:"agents,omitempty" json:"agents"`
+	Telemetry   *bool             `yaml:"telemetry,omitempty" json:"telemetry,omitempty"`
+	TelemetryID string            `yaml:"telemetry_id,omitempty" json:"telemetry_id,omitempty"`
+	Extensions  map[string]string `yaml:"extensions,omitempty" json:"extensions,omitempty"` // name: Git address
+}
+
+// Notify says how a message reaches a person. Every channel that is set gets it.
+type Notify struct {
+	T3      *bool  `yaml:"t3,omitempty" json:"t3,omitempty"`     // a short thread; on unless switched off
+	Ntfy    string `yaml:"ntfy,omitempty" json:"ntfy,omitempty"` // topic address
+	Webhook string `yaml:"webhook,omitempty" json:"webhook,omitempty"`
+}
+
+// Agents says who looks into failures, as PROVIDER/MODEL.
+type Agents struct {
+	Off      bool   `yaml:"off,omitempty" json:"off,omitempty"`
+	Diagnose string `yaml:"diagnose,omitempty" json:"diagnose,omitempty"`
+	Repair   string `yaml:"repair,omitempty" json:"repair,omitempty"`
+	Notice   string `yaml:"notice,omitempty" json:"notice,omitempty"`
+}
+
+// Machine is machines/NAME.yaml.
+type Machine struct {
+	Name      string            `yaml:"-" json:"name"`
+	Address   string            `yaml:"address" json:"address"` // in the tailnet
+	TailID    string            `yaml:"tail_id,omitempty" json:"tail_id,omitempty"`
+	Host      string            `yaml:"host" json:"host"`               // its full tailnet name
+	T3        string            `yaml:"t3,omitempty" json:"t3"`         // environment id
+	Person    string            `yaml:"person,omitempty" json:"person"` // whose it is
+	AlwaysOn  bool              `yaml:"always_on" json:"always_on"`
+	About     string            `yaml:"about,omitempty" json:"about"` // a note that agents get
+	Groups    map[string]string `yaml:"groups,omitempty" json:"groups"`
+	Watch     map[string]Watch  `yaml:"watch,omitempty" json:"watch,omitempty"`
+	Checks    map[string]int    `yaml:"checks,omitempty" json:"checks,omitempty"` // a mark must be younger than so many hours
+	Labels    map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"` // name of a process group: pattern
+	AllImages bool              `yaml:"all_images,omitempty" json:"all_images,omitempty"`
+	Keep      []string          `yaml:"keep,omitempty" json:"keep,omitempty"`     // what cleaning up leaves alone, such as images
+	Docker    string            `yaml:"docker,omitempty" json:"docker,omitempty"` // DOCKER_HOST for sites, if not the user's own
+}
+
+// Watch is a group of services that LYNK looks after without having made them.
+type Watch struct {
+	Services  []string `yaml:"services" json:"services"`                       // patterns of systemd units or launchd labels
+	Project   string   `yaml:"project,omitempty" json:"project,omitempty"`     // where an agent can repair them
+	Report    string   `yaml:"report,omitempty" json:"report,omitempty"`       // a command in that project that says what else is wrong
+	Protected bool     `yaml:"protected,omitempty" json:"protected,omitempty"` // `lynk server` leaves them alone
+}
+
+// Cron is crons/NAME.yaml.
+type Cron struct {
+	Name    string `yaml:"-" json:"name"`
+	On      string `yaml:"on" json:"on"`
+	When    string `yaml:"when" json:"when"` // five fields, as in crontab
+	Zone    string `yaml:"zone,omitempty" json:"zone"`
+	Project string `yaml:"project,omitempty" json:"project,omitempty"`
+	Dir     string `yaml:"dir,omitempty" json:"dir"` // in the project, or from the home folder
+	Command string `yaml:"command" json:"command"`
+	Timeout string `yaml:"timeout,omitempty" json:"timeout"`
+	OnFail  string `yaml:"on_fail,omitempty" json:"on_fail"`         // tell, fix or nothing
+	Missed  string `yaml:"missed,omitempty" json:"missed,omitempty"` // run (once, when the machine is back) or skip
+	Paused  bool   `yaml:"paused,omitempty" json:"paused"`
+	Readme  string `yaml:"-" json:"readme"` // crons/NAME.md
+}
+
+// Groups of machines, in the order people see them.
+var Groups = []string{"sites", "crons", "databases", "heavy", "ios", "android", "backup"}

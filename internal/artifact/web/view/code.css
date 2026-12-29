@@ -1,0 +1,10 @@
+/* The colours of code, also in Markdown. */
+.code .c,.code .ch,.code .cm,.code .c1,.code .cs,.code .cp,.code .cpf,.code .gu{color:light-dark(#8a8a8a,#8a8a8a)}
+.code .k,.code .kc,.code .kd,.code .kn,.code .kp,.code .kr,.code .ow,.code .nt{color:light-dark(#8b3fb5,#c792ea)}
+.code .s,.code .s1,.code .s2,.code .sa,.code .sb,.code .sc,.code .dl,.code .sd,.code .se,.code .sh,.code .si,.code .sx,.code .sr,.code .ss,.code .ld{color:light-dark(#2d7d46,#8fce9b)}
+.code .m,.code .mf,.code .mh,.code .mi,.code .mo,.code .mb,.code .il,.code .kt{color:light-dark(#b25a00,#e8a45c)}
+.code .nf,.code .nc,.code .fm,.code .nx.nf,.code .nn{color:light-dark(#0a66d6,#8ab4ff)}
+.code .na,.code .nb,.code .bp,.code .nd,.code .nv,.code .vi{color:light-dark(#0b7285,#7cc7d8)}
+.code .gi{color:light-dark(#1a7f37,#7ee2a0);background:rgba(46,160,67,.12)}
+.code .gd{color:light-dark(#c9343b,#ff9a9e);background:rgba(229,72,77,.1)}
+.code .gh{font-weight:600}

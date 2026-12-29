@@ -1,0 +1,47 @@
+# Running LYNK
+
+| | |
+|---|---|
+| How is everything? | `lynk admin status`, and the first page |
+| Update | `lynk admin update --all`. `--check` only looks, `--back` returns to the version before. A machine that is publishing or moving a site finishes that first, for at most ten minutes |
+| What changed in the settings? | `lynk admin history`, then `lynk admin undo REV` |
+| Second copy | `lynk admin backup --status` |
+| Take over from a lost hub | `lynk admin recover` |
+| Move the hub | `lynk admin hub MACHINE` |
+| Remove a machine | `lynk machine rm NAME`, and `lynk admin uninstall` on it |
+
+**Updates** are signed. A program that does not start properly is put back by itself. Sites stay up, and crons that run go on. All machines should have the same version. The page says so when they don't.
+
+**Backups** of what the hub has (settings, keys, artifacts) go to a second always-on machine every fifteen minutes, are checked, and are restored once a week as a test. The data of your sites is separate: see [sites](sites.md). [Artifacts and recovery](store.md) has the details.
+
+**A lost hub** loses no key, because every machine has it. `recover` on any machine starts a new hub from the last copy, and the other machines follow. When the old one comes back, it steps down and puts its data aside.
+
+**Cleaning.** Run `lynk machine clean --dry-run` to preview the nightly cleanup. It skips active work and keeps worktrees unless T3 says they are finished and Git confirms their work is pushed. An ignored environment file stays unless the vault has every value. Files hidden from Git with skip-worktree or assume-unchanged keep the worktree too.
+
+Generated dependencies in main checkouts have a 60-day grace period. In worktrees, old dependencies and build folders have 14 days. Claude session folders and Xcode build data have seven days. What stopped Go builds left in the temporary folder has one day. LYNK clears unused uv cache entries, unused pnpm packages on Linux and unavailable simulators on Mac. Docker build cache has three days. At less than 15% free space the ages are a third as long, except for main checkouts and Claude sessions.
+
+Docker images older than 14 days are eligible only if dangling or labelled by LYNK. Use `lynk machine set NAME --all-images yes` to include other unused images, or `--all-images no` for the default. The current converter stays. `--keep images` skips all images, `--keep docker` also skips its build cache, and `--keep all` switches cleaning off. Repeat `--keep` for paths or tools, for example `--keep code/big --keep uv`.
+
+**Watching.** The page and your phone tell when a disk fills up, a service stops, a certificate runs out, a cron fails or a machine that should be on is gone. 
+
+To have LYNK watch services it did not start: `lynk machine set NAME --watch "shop=shop-*"`. A message comes when something was down for over an hour, at most one a day for each group, and it names everything. The page shows each failure with its log. From there you can run it again, start an agent in the project (`--watch-project shop=PROJECT`) or hide it until something else fails. `--watch-protect shop=yes` keeps LYNK from ever stopping these services.
+
+**A project can say itself what is wrong**, where the system sees nothing: `--watch-report "shop=./scripts/wrong.sh"`. LYNK runs the command in the project every ten minutes. It prints a JSON list, empty when all is well:
+
+```json
+[{"name": "Weekly import", "what": "stopped by its own check", "detail": "two sources differ", "since": "2026-12-01T10:00:00Z"}]
+```
+
+`name` and `what` are required. The rest works as for a service that is down.
+
+## Where things are
+
+| Folder | Has |
+|---|---|
+| `~/.config/lynk` | who this machine is, and the network's keys. Keep it private |
+| `~/.local/share/lynk` | settings, vault, artifacts, sites, copies |
+| `~/.local/state/lynk` | logs and history of runs |
+| `~/.local/bin/lynk` | the program |
+
+Services: `lynk` and `lynk-gateway`, as systemd user units on Linux (`systemctl --user status lynk`) and LaunchAgents on macOS.
+Ports: 8443 to 8445 and one per private site, on the Tailscale address. 80 and 443 only on the gateway machine for public sites. 8940 between the machines.

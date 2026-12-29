@@ -1,0 +1,12 @@
+#!/bin/sh
+# Build both platforms from the Linux executables of this release.
+set -eu
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cp internal/artifact/convert/fonts.conf "$dir/"
+awk '/^COPY lynk / {print "ARG TARGETARCH"; sub(/^COPY lynk /, "COPY lynk-$TARGETARCH ")} {print}' internal/artifact/convert/Dockerfile > "$dir/Dockerfile"
+for arch in amd64 arm64; do
+ gzip -dc "dist/lynk-linux-$arch.gz" > "$dir/lynk-$arch"
+ chmod 755 "$dir/lynk-$arch"
+done
+docker buildx build --platform linux/amd64,linux/arm64 -t "ghcr.io/getlynk/lynk-convert:$1" --push "$dir"

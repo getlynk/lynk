@@ -1,0 +1,1330 @@
+package site
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/docker"
+	"github.com/getlynk/lynk/internal/machine"
+	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/notify"
+	"github.com/getlynk/lynk/internal/service"
+	"github.com/getlynk/lynk/internal/settings"
+)
+
+type deployment struct {
+	Disks                    disks
+	ID                       string
+	Port                     int
+	Images                   []string
+	Profiles                 []string `json:"profiles,omitempty"`
+	Version                  int
+	Root, Target, File, Slot string
+}
+type release struct {
+	Version
+	Kind, To, Compose, Docker, Service, Health string
+	Inner                                      int
+}
+
+func read(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+type manager struct {
+	afterSwap func(int) error
+	*node.Daemon
+	starting sync.Map
+	busy     sync.Map
+	mu       sync.Mutex
+	told     Told
+}
+type job struct {
+	omit    map[string]bool
+	skipped []string
+	*manager
+	name, dir string
+	st        State
+	live      deployment
+	receiving bool
+	priming   bool
+	resumed   bool
+	prev      snapshot
+}
+
+func (m *manager) lock(name string) *job {
+	if _, loaded := m.busy.LoadOrStore(name, true); loaded {
+		return nil
+	}
+	j := &job{manager: m, name: name, dir: m.Data("sites", name)}
+	read(j.path("state.json"), &j.st)
+	read(j.path("live.json"), &j.live)
+	return j
+}
+func (j *job) unlock()                     { j.busy.Delete(j.name) }
+func (j *job) path(parts ...string) string { return filepath.Join(j.dir, filepath.Join(parts...)) }
+func (j *job) version(v int) string        { return j.path("versions", strconv.Itoa(v)) }
+func (j *job) tell() {
+	j.st.Env, _ = envNames(fileBytes(j.path("env")))
+	node.WriteJSON(j.path("state.json"), j.st)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp := j.st
+	cp.Progress = j.told[j.name].Progress
+	cp.Steps = slices.Clone(j.st.Steps)
+	cp.Versions = slices.Clone(j.st.Versions)
+	j.told[j.name] = cp
+	j.Tell("sites", j.told)
+}
+func fileBytes(path string) []byte { b, _ := os.ReadFile(path); return b }
+func (j *job) forget() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	delete(j.told, j.name)
+	j.Tell("sites", j.told)
+}
+func (j *job) step(name string, do func() error) error {
+	j.st.Steps = append(j.st.Steps, Step{Name: name, Start: time.Now(), State: "running"})
+	j.tell()
+	err := do()
+	p := &j.st.Steps[len(j.st.Steps)-1]
+	p.End = time.Now()
+	p.State = "done"
+	if p.Text != "" {
+		p.Text += "\n"
+	}
+	p.Text += "Completed in " + p.End.Sub(p.Start).Round(time.Millisecond).String()
+	if err != nil {
+		p.State = "failed"
+		p.Text = err.Error()
+	}
+	j.tell()
+	return err
+}
+func (j *job) save(ctx context.Context, q request, s Site) error {
+	_, err := j.Save(ctx, q.By, "site "+q.Action+" "+j.name, func(f settings.Files) (map[string]string, error) {
+		path := "sites/" + j.name + ".yaml"
+		if f.Data[path] != q.Base {
+			return nil, errors.New("this site has changed. Check site show and try again")
+		}
+		if q.Action == "rm" {
+			return map[string]string{path: ""}, nil
+		}
+		if err := validate(f, s); err != nil {
+			return nil, err
+		}
+		return map[string]string{path: settings.Encode(s)}, nil
+	})
+	return err
+}
+
+type startingApp struct {
+	cancel context.CancelFunc
+	slot   deployment
+}
+
+func (m *manager) tail(ctx context.Context, name string, d deployment) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	text, _ := compose(ctx, m.Node, name, d, "logs", "--no-color", "--tail", "40")
+	text = redact(m.Node, name, text)
+	return text[max(0, len(text)-8192):]
+}
+func (m *manager) handle(w http.ResponseWriter, r *http.Request) {
+	var q request
+	if json.Unmarshal([]byte(r.Header.Get("X-Lynk-Site-Request")), &q) != nil || settings.GoodName(q.Name) != nil {
+		http.Error(w, "invalid site request", 400)
+		return
+	}
+	if q.Action == "progress" || q.Action == "copies" {
+		m.mu.Lock()
+		st := m.told[q.Name]
+		m.mu.Unlock()
+		if q.Action == "progress" || st.Progress != nil {
+			node.Reply(w, response{State: st})
+			return
+		}
+	}
+	if q.Action == "home" {
+		node.Reply(w, response{Text: m.Home})
+		return
+	}
+	if q.Action == "republish" {
+		ans, err := m.republish(r.Context(), q)
+		if err != nil {
+			http.Error(w, err.Error(), 422)
+			return
+		}
+		node.Reply(w, ans)
+		return
+	}
+	if v, ok := m.starting.Load(q.Name); ok {
+		app := v.(startingApp)
+		switch q.Action {
+		case "logs":
+			m.mu.Lock()
+			st := m.told[q.Name]
+			m.mu.Unlock()
+			node.Reply(w, response{Text: stepLog(st) + m.tail(r.Context(), q.Name, app.slot)})
+			return
+		case "stop":
+			app.cancel()
+			for {
+				if _, busy := m.busy.Load(q.Name); !busy {
+					break
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		}
+	}
+	if q.Action == "logs" {
+		m.mu.Lock()
+		st, ok := m.told[q.Name]
+		m.mu.Unlock()
+		if ok && len(st.Steps) > 0 && st.Steps[len(st.Steps)-1].State == "running" {
+			node.Reply(w, response{Text: stepLog(st)})
+			return
+		}
+	}
+	if _, busy := m.busy.Load("warm/" + q.Name); busy && q.Action != "logs" {
+		http.Error(w, "backup in progress", 409)
+		return
+	}
+	j := m.lock(q.Name)
+	// A failed upload may return to the sender before its receiver has
+	// finished unwinding. Give that receiver time to release the site.
+	for i := 0; j == nil && q.Action == "preflight" && i < 30; i++ {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+			j = m.lock(q.Name)
+		}
+	}
+	if j == nil {
+		http.Error(w, "this site is busy. Try again when it finishes", 409)
+		return
+	}
+	defer j.unlock()
+	end, e := operation(j.Node)
+	if e != nil {
+		http.Error(w, e.Error(), 500)
+		return
+	}
+	defer end()
+	ans, err := j.run(r.Context(), q, r.Body)
+	if err != nil && r.Context().Err() != nil {
+		err = fmt.Errorf("stopped, because the command that started it ended first. Let a long one run in the background. %w", err)
+	}
+	if err != nil {
+		if !exists(j.path(journal)) && (q.Action == "publish" || q.Action == "rollback" || q.Action == "start") {
+			j.st.Text = err.Error()
+			j.st.State = "failed"
+			j.tell()
+			j.report(r.Context(), "publish", err)
+		}
+		http.Error(w, err.Error(), 422)
+		return
+	}
+	node.Reply(w, ans)
+}
+
+var reportTrouble = notify.Report
+
+func (j *job) report(ctx context.Context, kind string, err error) {
+	key := "site/" + j.name + "/" + kind
+	if err == nil {
+		notify.Solved(ctx, j.Node, key)
+		return
+	}
+	reportTrouble(ctx, j.Node, notify.Trouble{Key: key, Title: j.name + " " + kind, Log: err.Error(), Do: "tell"})
+}
+func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, err error) {
+	if q.Action == "copies" {
+		ans.Copies, err = j.saved(ctx, true)
+		return
+	}
+	if e := j.quarantine(); e != nil {
+		return ans, e
+	}
+	f, err := j.Newest(ctx)
+	if err != nil {
+		if q.Action != "files" && q.Action != "logs" && q.Action != "undo" {
+			return ans, err
+		}
+		f = j.Settings()
+	}
+	if q.Base != f.Data["sites/"+j.name+".yaml"] {
+		return ans, errors.New("this site changed. Check site show and try again")
+	}
+	var s Site
+	if err = settings.Decode(q.Spec, &s); err != nil {
+		return ans, errors.New("invalid site settings")
+	}
+	s.Name = j.name
+	old, _ := Get(f, s.Name)
+	// Retry an uncommitted receive only after the hub confirms its source.
+	if q.Action == "preflight" && old.On != "" && old.On != j.Name && j.record().Move {
+		j.failedMove(ctx, s)
+	}
+	if exists(j.path(journal)) && !slices.Contains([]string{"logs", "files", "undo", "lost", "stop"}, q.Action) {
+		return ans, errors.New("unfinished site operation. Check site show before continuing")
+	}
+	if slices.Contains([]string{"set", "publish", "rollback", "backup"}, q.Action) && old.On == j.Name {
+		if e := j.checkReplacement(ctx, old); e != nil {
+			return ans, e
+		}
+	}
+	if exists(j.path("check-data")) && slices.Contains([]string{"set", "publish", "rollback", "backup", "move"}, q.Action) {
+		return ans, errors.New("check the data before using site start or restore")
+	}
+	if q.Action == "clean" {
+		return response{Text: "Removed saved restore and move copies on " + j.Name}, j.cleanSaved(ctx)
+	}
+	if q.Action == "undo" && old.On != j.Name {
+		rec := j.record()
+		if rec.Next != nil || rec.Step == "live" {
+			return ans, errors.New("cannot reverse a committed switch")
+		}
+		return response{Text: "Recovered interrupted swap on " + j.Name}, j.undoRestore(ctx, Site{})
+	}
+	if s.On != j.Name || old.On != "" && old.On != j.Name && q.Action != "receive" && q.Action != "prime" && q.Action != "preflight" && q.Action != "recover" {
+		return ans, errors.New("wrong site machine")
+	}
+	if (q.Action == "publish" || q.Action == "write-env") && old.On == "" && exists(j.path("state.json")) && (exists(j.path("returned")) || j.live.Version != 0) {
+		if j.live.Version != 0 {
+			if err = j.stop(ctx); err != nil {
+				return ans, err
+			}
+		}
+		if err = j.archive("moved-sites"); err != nil {
+			return ans, err
+		}
+	}
+	if q.Action == "files" {
+		r := j.record()
+		j.st.Undo = r.Stage != "" && r.Next == nil && r.Step != "live" && !r.Move
+		return response{Files: j.files(old), State: j.st}, nil
+	}
+	if q.Action == "env" || q.Action == "write-env" {
+		if q.Action == "write-env" {
+			b, e := io.ReadAll(io.LimitReader(r, 1<<20))
+			if e != nil || len(b) >= 1<<20 {
+				return ans, errors.New("send less than 1 MB of env values")
+			}
+			if b, e = mergeEnv(j.path("env"), b, q.Remove); e != nil {
+				return ans, e
+			}
+			if e = node.WriteFile(j.path("env"), b); e != nil {
+				return ans, e
+			}
+		}
+		j.tell()
+		ans.Text = strings.Join(j.st.Env, " ")
+		ans.State = j.st
+		return ans, nil
+	}
+	if q.Action == "lost" {
+		if mounted(old) == nil && !j.st.DiskError && !j.unusable(ctx, old) {
+			return ans, fmt.Errorf("%s is still answering. Use move without --gone or move --skip-damaged. For recovery, unmount the disk or turn off the machine", j.Name)
+		}
+		if e := node.WriteJSON(j.originalPath(), originalData{Folders: old.Data}); e != nil {
+			return ans, e
+		}
+		old.Stopped = time.Now()
+		if err = j.save(ctx, q, old); err != nil {
+			return ans, err
+		}
+		return ans, j.stop(context.WithoutCancel(ctx))
+	}
+	if q.Action == "preflight" || q.Action == "receive" || q.Action == "recover" || q.Action == "prime" {
+		if err = mounts(&s); err != nil {
+			return ans, err
+		}
+	}
+	if err = validate(f, s); err != nil {
+		return ans, err
+	}
+	for _, v := range s.Data {
+		if err = safeMount(j.Node, v.Host); err != nil {
+			return ans, err
+		}
+	}
+	if slices.Contains([]string{"publish", "preflight", "restore", "start", "set", "rollback"}, q.Action) {
+		if err = j.access(ctx, s); err != nil {
+			return ans, err
+		}
+	}
+	if q.Action == "publish" || q.Action == "start" {
+		if err = j.alone(ctx, s); err != nil {
+			return ans, err
+		}
+	}
+	if q.Action == "backup" || q.Action == "move" {
+		defer func() { j.diskError(err) }()
+		source := s
+		if q.Action == "move" {
+			source = old
+			from := old // it is only read, which a disk that went read-only after an error still allows
+			from.Data = slices.Clone(old.Data)
+			for i := range from.Data {
+				from.Data[i].Read = true
+			}
+			if err = j.access(ctx, from); err != nil {
+				return ans, err
+			}
+			source.Backup = nil
+		}
+		if q.Skip {
+			j.omit = make(map[string]bool)
+			j.omit, err = j.scan(ctx, source)
+			if err != nil {
+				return ans, err
+			}
+
+		}
+	}
+	switch q.Action {
+	case "preflight":
+		if q.Copy == "" {
+			base := j.base(ctx, s, true)
+			ans.Base = &base
+		}
+		if caches, _ := filepath.Glob(j.path(".gone-*")); len(caches) > 0 && !exists(j.path(".gone-"+q.Copy)) {
+			if err = j.archive("failed-moves"); err != nil {
+				return ans, err
+			}
+		}
+		if old.On != j.Name && exists(j.path("state.json")) && !exists(j.path(".gone-"+q.Copy)) {
+			if j.live.Version != 0 {
+				if err = j.stop(ctx); err != nil {
+					return ans, err
+				}
+			}
+			if err = j.archive("moved-sites"); err != nil {
+				return ans, err
+			}
+		}
+		if _, e := time.Parse(stamp, q.Copy); e == nil && exists(j.path(".gone-"+q.Copy)) {
+			return ans, mounted(s)
+		}
+		if err = mounted(s); err != nil {
+			return ans, err
+		}
+		for key, path := range j.folders(s, true) {
+			if containerized(s) && (key == "data" || strings.HasPrefix(key, "host")) {
+				if key != "data" && !exists(path) {
+					return ans, errors.New("create the destination data folder first")
+				}
+				if q.Space[key] > 0 && (ans.Base == nil || ans.Base.ID == "") {
+					if e := j.space(ctx, path, q.Space[key]); e != nil {
+						return ans, e
+					}
+				}
+				if e := j.emptyVolume(ctx, path, j.folders(s, false)); e != nil && !j.returning(ctx, path) {
+					return ans, e
+				}
+				continue
+			}
+			if !exists(path) {
+				continue
+			}
+			entries, e := os.ReadDir(path)
+			if e != nil || len(entries) > 0 {
+				return ans, fmt.Errorf("%s already has data. Choose an empty destination", path)
+			}
+		}
+		return ans, nil
+	case "prime":
+		if err = node.WriteJSON(filepath.Join(j.moveCache(), "from"), old.On); err != nil {
+			return ans, err
+		}
+		j.priming = true
+		j.receiving = true
+		j.prev = j.base(ctx, s, false)
+		if e := os.MkdirAll(j.dir, 0700); e != nil {
+			return ans, e
+		}
+		tmp, e := os.MkdirTemp(j.dir, ".move-")
+		if e != nil {
+			return ans, e
+		}
+		defer os.RemoveAll(tmp)
+		if e = j.receiveData(ctx, s, r, tmp, true); e != nil {
+			return ans, e
+		}
+		if err = os.MkdirAll(j.moveCache(), 0700); err != nil {
+			return ans, err
+		}
+		if src := filepath.Join(tmp, "site", "versions"); exists(src) {
+			dir := filepath.Join(j.moveCache(), "versions")
+			if err = os.RemoveAll(dir); err != nil {
+				return ans, err
+			}
+			if err = os.Rename(src, dir); err != nil {
+				return ans, err
+			}
+		}
+		if !containerized(s) {
+			dir := filepath.Join(j.moveCache(), "static")
+			if err = os.RemoveAll(dir); err != nil {
+				return ans, err
+			}
+			if err = os.Rename(tmp, dir); err != nil {
+				return ans, err
+			}
+		}
+		base := j.base(ctx, s, false)
+		ans.Base = &base
+		return ans, nil
+	case "recover":
+		err = j.recoverBackup(ctx, &s, q)
+		if len(j.skipped) > 0 {
+			ans.Text = "Skipped " + strings.Join(j.skipped, ", ")
+		}
+	case "logs":
+		ans.Text = stepLog(j.st)
+		if j.live.File != "" {
+			args := []string{"logs", "--no-color", "--tail", strconv.Itoa(max(1, min(q.Lines, 1000)))}
+			if q.Service != "" {
+				if !serviceName.MatchString(q.Service) {
+					return ans, errors.New("invalid service")
+				}
+				args = append(args, q.Service+"-"+j.live.Slot)
+			}
+			out, e := compose(ctx, j.Node, j.name, j.live, args...)
+			if e != nil {
+				return ans, e
+			}
+			ans.Text += redact(j.Node, j.name, out)
+		}
+		return ans, nil
+	case "publish", "rollback", "start", "set", "receive":
+
+		if q.Action == "receive" {
+			j.receiving = true
+			j.prev = j.base(ctx, s, false)
+			before, _ := os.ReadDir(j.dir)
+			for _, v := range before {
+				if v.Name() != "data" {
+					return ans, errors.New("destination changed. Check site show")
+				}
+			}
+			defer func() {
+				if err != nil {
+					j.failedMove(ctx, s)
+				} else {
+					if exists(j.path(journal)) {
+						err = j.commit(j.record())
+					}
+					if err == nil {
+						j.finishUploads(ctx, j.record().Stage)
+						os.RemoveAll(j.moveCache())
+					}
+				}
+			}()
+			ctx = context.WithoutCancel(ctx)
+			if err = j.receive(ctx, r, s); err != nil {
+				return ans, err
+			}
+		}
+		if q.Action == "rollback" {
+			n := q.Version.N
+			if n == 0 {
+				for _, v := range j.st.Versions {
+					if v.N != s.Version && v.N > n {
+						n = v.N
+					}
+				}
+			}
+			var v release
+			if n < 1 || read(filepath.Join(j.version(n), "version.json"), &v) != nil {
+				return ans, errors.New("choose a saved version from site show")
+			}
+			s.Version = n
+			s.Kind = v.Kind
+			s.To = v.To
+			s.Compose = v.Compose
+			s.Docker = v.Docker
+			s.Service = v.Service
+			s.Inner = v.Inner
+			s.Health = v.Health
+		}
+		if !active(s) {
+			err = j.save(ctx, q, s)
+		} else {
+			err = j.deploy(ctx, q, &s, r)
+		}
+	case "stop", "rm":
+		mark := q
+		mark.Action = "stop"
+		if s.Stopped.IsZero() {
+			s.Stopped = time.Now()
+		}
+		if err = j.save(ctx, mark, s); err != nil {
+			return ans, err
+		}
+		if err = j.stop(ctx); err != nil {
+			if q.Action == "rm" {
+				j.report(ctx, "cleanup", err)
+			}
+			return ans, err
+		}
+		if q.Action == "rm" {
+			q.Base = settings.Encode(s)
+			if err = j.save(ctx, q, s); err != nil {
+				return ans, err
+			}
+			err = j.remove(ctx, s, q.Data)
+			if err != nil {
+				j.report(ctx, "cleanup", err)
+			}
+			text := "Removed " + j.name + ". Kept its data."
+			if q.Data {
+				text = "Removed " + j.name + ", its versions, keys and managed data. Kept owner folders and backups."
+			}
+			return response{Text: text}, err
+		}
+	case "keep", "private", "public":
+		err = j.save(ctx, q, s)
+	case "backup":
+		ans.Text, err = j.confirmedBackup(ctx, s)
+		if err == nil && old.Backup == nil && s.Backup != nil {
+			err = j.save(ctx, q, s)
+		}
+	case "restore":
+		err = j.restore(ctx, s, q)
+		ans.Text = "Previous data kept in " + strings.Join(j.st.Before, ", ")
+		if len(j.skipped) > 0 {
+			ans.Text += "\nSkipped " + strings.Join(j.skipped, ", ")
+		}
+	case "undo":
+		if rec := j.record(); rec.Move || rec.Next != nil || rec.Step == "live" {
+			j.resolve(ctx, s)
+			return ans, errors.New("no interrupted restore to undo")
+		}
+		err = j.undoRestore(ctx, s)
+	case "move":
+		return j.move(ctx, q, old)
+	default:
+		return ans, errors.New("unknown site action")
+	}
+	if err == nil && (q.Action == "start" || q.Action == "restore") && exists(j.path("check-data")) {
+		if err = os.Remove(j.path("check-data")); err != nil {
+			return ans, err
+		}
+		if j.live.File == "" {
+			_ = os.Remove(j.path("last-disks.json"))
+		}
+		j.report(ctx, "journal", nil)
+	}
+	if j.resumed {
+		ans.Text += "\nResumed a previous transfer."
+	}
+	ans.Site = s
+	ans.State = j.st
+	return
+}
+
+func (j *job) stop(ctx context.Context) error {
+	if len(j.live.Disks.Paths) > 0 {
+		if err := node.WriteJSON(j.path("last-disks.json"), j.live.Disks); err != nil {
+			return err
+		}
+	}
+	if err := j.retire(ctx, j.live); err != nil {
+		return err
+	}
+	os.Remove(j.path("live.json"))
+	j.live = deployment{}
+	j.st.State = "stopped"
+	j.st.Containers = nil
+	j.tell()
+	return nil
+}
+func (j *job) remove(ctx context.Context, s Site, data bool) error {
+	j.forget()
+	if data {
+		if containerized(s) && exists(j.path("data")) {
+			if err := j.clearManaged(ctx); err != nil {
+				return err
+			}
+		}
+		return os.RemoveAll(j.dir)
+	}
+	for _, part := range []string{"versions", "runs", "state.json"} {
+		if err := os.RemoveAll(j.path(part)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err error) {
+	if exists(j.path(journal)) && !(j.record().Step == "swapped" && (q.Action == "restore" || q.Action == "receive" || q.Action == "recover")) {
+		return errors.New("unfinished switch. Verify the data and hub before deploying")
+	}
+	if err = mounted(*s); err != nil {
+		return err
+	}
+	j.st.State = "building"
+	j.st.Text = ""
+	j.st.Steps = nil
+	ctx = context.WithValue(ctx, logKey{}, func(text string) {
+		if len(j.st.Steps) == 0 {
+			return
+		}
+		if strings.HasPrefix(text, "Waiting for ") {
+			j.st.Text = text
+		}
+		step := &j.st.Steps[len(j.st.Steps)-1]
+		step.Text = text[max(0, len(text)-8192):]
+		j.tell()
+	})
+	if q.Action == "publish" {
+		n := s.Version + 1
+		for _, v := range j.st.Versions {
+			n = max(n, v.N+1)
+		}
+		for {
+			_, e := os.Stat(j.version(n))
+			if errors.Is(e, os.ErrNotExist) {
+				break
+			}
+			if e != nil {
+				return e
+			}
+			n++
+		}
+		s.Version = n
+		q.Version.N = n
+		err = j.step("Upload", func() error {
+			if e := extract(r, filepath.Join(j.version(n), "source"), false); e != nil {
+				return e
+			}
+			return node.WriteJSON(filepath.Join(j.version(n), "version.json"), release{q.Version, s.Kind, s.To, s.Compose, s.Docker, s.Service, s.Health, s.Inner})
+		})
+		if err != nil {
+			os.RemoveAll(j.version(n))
+			return err
+		}
+		defer func() {
+			if err != nil && j.live.Version != n && j.record().Next == nil {
+				os.RemoveAll(j.version(n))
+			}
+		}()
+	}
+	src := filepath.Join(j.version(s.Version), "source")
+	old := j.live
+	d := deployment{Version: s.Version, Slot: "v" + strings.ToLower(rand.Text()[:10])}
+	switch s.Kind {
+	case "static":
+		d.Root = src
+	case "proxy":
+		d.Target = "http://" + s.To
+	default:
+		d.File = j.path("runs", d.Slot, "compose.json")
+		if err = j.step("Build", func() error { return build(ctx, j.Node, s, src, &d) }); err != nil {
+			os.RemoveAll(filepath.Dir(d.File))
+			return err
+		}
+	}
+	j.st.State = "starting"
+	shared := old.File != ""
+	paused := false
+	defer func() {
+		if err == nil || j.record().Next != nil {
+			return
+		}
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.startupWait()+time.Minute)
+		defer cancel()
+		if d.File != "" {
+			clean = context.WithValue(clean, logKey{}, false)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("%s did not become ready within %s. Check site logs or allow more time with --wait", s.Service, s.startupWait())
+			}
+			if logs := j.tail(clean, j.name, d); logs != "" {
+				err = fmt.Errorf("%w\n%s", err, logs)
+				j.st.Steps = append(j.st.Steps, Step{Name: "Container logs", State: "failed", Start: time.Now(), End: time.Now(), Text: logs})
+				j.tell()
+			}
+		}
+		j.retire(clean, d)
+		if paused {
+			prev, _ := Get(j.Settings(), j.name)
+			if e := up(clean, j.Node, prev, &old); e != nil {
+				err = errors.Join(err, e)
+			} else {
+				j.live = old
+				node.WriteJSON(j.path("live.json"), old)
+			}
+		}
+	}()
+	if d.File != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.startupWait())
+		j.starting.Store(j.name, startingApp{cancel, d})
+		defer j.starting.Delete(j.name)
+		defer cancel()
+		err = j.step("Start", func() error {
+			if shared {
+				if e := down(ctx, j.Node, j.name, old); e != nil {
+					return e
+				}
+				paused = true
+			}
+			return up(ctx, j.Node, *s, &d)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if err = j.step("Check", func() error {
+		return j.ready(ctx, *s, d)
+	}); err != nil {
+		return err
+	}
+	err = j.step("Switch", func() error {
+		if e := mounted(*s); e != nil {
+			return e
+		}
+		// If the daemon exits between saving settings and renaming this file,
+		// the gateway and the next daemon can finish the same switch.
+		if !s.matches(d) {
+			return errors.New("data disk changed during startup")
+		}
+		if q.Action == "reconcile" && q.Base == j.Settings().Data["sites/"+j.name+".yaml"] && q.Base == settings.Encode(*s) {
+			return node.WriteJSON(j.path("live.json"), d)
+		}
+		ctx = context.WithoutCancel(ctx)
+		rec := j.record()
+		rec.Next = &d
+		rec.Spec = settings.Encode(*s)
+		rec.Move = q.Action == "receive" || rec.Move
+		if e := j.mark(rec, "swapped"); e != nil {
+			return e
+		}
+		if e := j.save(ctx, q, *s); e != nil {
+			recheck, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			now, lookup := j.Newest(recheck)
+			if lookup != nil {
+				return e
+			}
+			if now.Data["sites/"+s.Name+".yaml"] != settings.Encode(*s) {
+				if rec.Stage == "" {
+					os.Remove(j.path(journal))
+				} else {
+					rec.Next = nil
+					_ = j.mark(rec, "swapped")
+				}
+				return e
+			}
+		}
+		return j.commit(rec)
+	})
+	if err != nil {
+		return err
+	}
+	j.live = d
+	if len(s.Data) > 0 {
+		if e := node.WriteJSON(j.path("folders.json"), s.Data); e != nil {
+			j.report(ctx, "original data", e)
+		}
+	}
+	if q.Action == "publish" {
+		j.st.Versions = append(j.st.Versions, q.Version)
+	}
+	j.prune(ctx, d)
+	j.st.State = "live"
+	j.st.Checked = time.Now()
+	j.tell()
+	j.routed(context.WithoutCancel(ctx), d.Slot)
+	if !paused && old.File != "" {
+		if e := j.retire(context.WithoutCancel(ctx), old); e != nil {
+			j.report(ctx, "retire", e)
+		}
+	} else if paused {
+		os.RemoveAll(filepath.Dir(old.File))
+	}
+	j.report(ctx, "publish", nil)
+	return nil
+}
+func (j *job) retire(ctx context.Context, d deployment) error {
+	if d.File == "" {
+		return nil
+	}
+	if err := down(ctx, j.Node, j.name, d); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Dir(d.File))
+}
+
+// Reconcile only directories made by this site, never unrelated projects.
+func (j *job) recover(ctx context.Context, s Site) {
+	if exists(j.path(journal)) {
+		j.resolve(ctx, s)
+		if exists(j.path(journal)) {
+			return
+		}
+	}
+	entries, _ := os.ReadDir(j.path("runs"))
+	for _, entry := range entries {
+		slot := entry.Name()
+		if !entry.IsDir() || slot == j.live.Slot {
+			continue
+		}
+		d := deployment{File: j.path("runs", slot, "compose.json"), Slot: slot}
+		if exists(d.File) {
+			if e := j.retire(ctx, d); e != nil {
+				j.report(ctx, "retire", e)
+			}
+		}
+	}
+}
+func exists(path string) bool { _, e := os.Stat(path); return e == nil }
+
+// check also returns the HTTP answer, 0 when there was none.
+func check(ctx context.Context, s Site, d deployment) (int, error) {
+	if err := mounted(s); err != nil {
+		return 0, err
+	}
+	if d.Version != s.Version {
+		return 0, errors.New("no route for this version")
+	}
+	if d.Root != "" {
+		p := strings.TrimPrefix(s.Health, "/")
+		if p == "" {
+			p = "index.html"
+		}
+		f, err := os.OpenInRoot(d.Root, p)
+		if err != nil {
+			return 0, err
+		}
+		return 0, f.Close()
+	}
+	path := s.Health
+	if path == "" {
+		path = "/"
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", d.Target+path, nil)
+	if err != nil {
+		return 0, err
+	}
+	if s.Host != "" {
+		req.Host = s.Host
+	}
+	resp, err := probe.Do(req)
+	if err != nil {
+		return 0, errors.New("the app did not answer on " + d.Target)
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return resp.StatusCode, fmt.Errorf("health check got HTTP %d. Set --health to a working path", resp.StatusCode)
+	}
+	return resp.StatusCode, nil
+}
+
+var probe = http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+var startupLimit = 10 * time.Minute
+
+func (s Site) startupWait() time.Duration {
+	if s.Wait == "" {
+		return startupLimit
+	}
+	d, _ := time.ParseDuration(s.Wait)
+	return d
+}
+func (s Site) deadline(ctx context.Context) time.Time {
+	if end, ok := ctx.Deadline(); ok {
+		return end
+	}
+	return time.Now().Add(s.startupWait())
+}
+func (s Site) waiting(end time.Time, err error) string {
+	return fmt.Sprintf("Waiting for %s (%s left). %s", s.Service, max(time.Duration(0), time.Until(end).Round(time.Second)), err)
+}
+
+func (j *job) ready(ctx context.Context, s Site, d deployment) error {
+	end := s.deadline(ctx)
+	for attempt := 0; ; attempt++ {
+		var err error
+		if d.File != "" {
+			err = servicesReady(ctx, j.Node, s, d)
+			if err != nil && !errors.Is(err, errStarting) {
+				return err
+			}
+		}
+		if err == nil && containerized(s) && !owns(ctx, j.Node, d.ID, d.Target) {
+			err = errors.New("waiting for the web container port")
+		}
+		if err == nil {
+			_, err = check(ctx, s, d)
+		}
+		if err != nil && attempt%10 == 0 && d.File != "" {
+			j.st.Text = s.waiting(end, err)
+			j.tell()
+		}
+		if err == nil || d.File == "" || time.Now().After(end) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+var install = service.Install
+
+func Start(d *node.Daemon) {
+	m := &manager{Daemon: d, told: Told{}}
+	m.cleanInBackground()
+	d.Mux.HandleFunc("POST /site/do", m.handle)
+	d.Mux.HandleFunc("GET /site/listeners", func(w http.ResponseWriter, _ *http.Request) { node.Reply(w, gatewayErrors(d.Node)) })
+	d.Mux.HandleFunc("/site/copy/{name}", m.copy)
+	d.Mux.HandleFunc("POST /site/domain", m.setup)
+	d.Every("site gateway", 5*time.Second, func(ctx context.Context) error {
+		if net.ParseIP(hostIP(d.Me().Address)).IsLoopback() {
+			return nil
+		}
+		if err := tunnelCleanup(ctx, d.Node); err != nil {
+			d.Log.Error("Tunnel cleanup", "error", err)
+		}
+		if d.IsHub() || d.Settings().Network().Gateway == d.Name || slices.ContainsFunc(All(d.Settings()), func(s Site) bool { return s.On == d.Name }) {
+			if state, e := service.Look(ctx, "lynk-gateway"); e == nil && state.Running {
+				return nil
+			}
+			return install(ctx, machine.Unit(d.Node, "lynk-gateway"))
+		}
+		return nil
+	})
+	d.Go(func(ctx context.Context) {
+		var tasks sync.WaitGroup
+		defer tasks.Wait()
+		for ctx.Err() == nil {
+			m.stopMoved(ctx)
+			for _, s := range All(d.Settings()) {
+				if s.On != d.Name {
+					continue
+				}
+				if j := m.lock(s.Name); j != nil {
+					tasks.Go(func() { defer j.unlock(); j.inspect(ctx, s) })
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(15 * time.Second):
+			}
+		}
+	})
+}
+func (j *job) inspect(ctx context.Context, s Site) {
+	current, err := Get(j.Settings(), j.name)
+	if err != nil || current.On != j.Name {
+		return
+	}
+	s = current
+	if exists(j.path("check-data")) {
+		j.st.State = "waiting"
+		j.st.Text = string(fileBytes(j.path("check-data")))
+		if j.st.Text == "" {
+			j.st.Text = "Data needs checking. Backups are paused. Check the files and use site start or restore"
+		}
+		j.tell()
+		j.report(ctx, "journal", errors.New(j.st.Text))
+		return
+	}
+	j.recover(ctx, s)
+	r := j.record()
+	j.st.Undo = r.Stage != "" && r.Next == nil && r.Step != "live" && !r.Move
+	if exists(j.path(journal)) {
+		j.st.State = "waiting"
+		j.st.Text = "Waiting for the hub to finish a switch"
+		if j.st.Undo {
+			j.st.Text = "A restore was interrupted. Go back with lynk site restore " + s.Name + " --undo"
+		}
+		j.tell()
+		return
+	}
+	now := time.Now()
+	if !active(s) {
+		if s.Stopped.IsZero() || j.live.Version != 0 {
+			if s.Stopped.IsZero() {
+				s.Stopped = s.Until
+				if err := j.save(ctx, request{Base: j.Settings().Data["sites/"+s.Name+".yaml"], Action: "expire"}, s); err != nil {
+					j.report(ctx, "expire", err)
+				}
+			}
+			if err := j.stop(ctx); err != nil {
+				j.report(ctx, "stop", err)
+				return
+			}
+			return
+		}
+		if len(s.Data) == 0 && s.Backup == nil && len(j.st.Before) == 0 && !s.Until.IsZero() && now.After(s.Until.AddDate(0, 0, 11)) {
+			if !now.After(s.Until.AddDate(0, 0, 14)) {
+				j.report(ctx, "expiry", errors.New("managed data will be removed on "+s.Until.AddDate(0, 0, 14).Format(time.DateOnly)))
+				return
+			}
+			if err := j.save(ctx, request{Action: "rm", Base: j.Settings().Data["sites/"+s.Name+".yaml"]}, s); err == nil {
+				if e := j.remove(ctx, s, true); e != nil {
+					j.report(ctx, "cleanup", e)
+				}
+				return
+			}
+		}
+		j.st.State = "stopped"
+		j.tell()
+		return
+	}
+	if err := mounts(&s); err != nil {
+		j.diskError(err)
+		if j.live.File != "" {
+			j.stop(ctx)
+		}
+		j.st.State = "waiting"
+		j.st.Text = err.Error()
+		j.tell()
+		j.report(ctx, "disk", err)
+		return
+	}
+	if err := j.checkReplacement(ctx, s); err != nil {
+		j.st.State = "waiting"
+		j.st.Text = err.Error()
+		j.tell()
+		j.report(ctx, "journal", err)
+		return
+	}
+	if j.live.File != "" && !s.matches(j.live) {
+		if e := j.stop(ctx); e != nil {
+			j.health(ctx, e)
+			j.tell()
+			return
+		}
+	}
+	needs := j.live.Version != s.Version
+	if containerized(s) && !needs {
+		ok, known := ownership(ctx, j.Node, j.live.ID, j.live.Target)
+		if !known {
+			return
+		}
+		needs = !ok
+		if ok {
+			if e := servicesReady(ctx, j.Node, s, j.live); e != nil {
+				j.st.SideFailures++
+				if j.st.SideFailures < 3 {
+					j.health(ctx, e)
+					j.tell()
+					return
+				}
+				needs = true
+			} else {
+				j.st.SideFailures = 0
+			}
+		}
+	}
+	if needs {
+		if now.Before(j.st.Retry) {
+			return
+		}
+		if err = j.deploy(ctx, request{Action: "reconcile", Base: j.Settings().Data["sites/"+s.Name+".yaml"]}, &s, nil); err != nil {
+			j.st.Attempts++
+			j.st.Retry = now.Add(time.Second * 15 << min(6, j.st.Attempts-1))
+			j.health(ctx, err)
+			j.tell()
+			return
+		}
+	}
+	j.st.Retry = time.Time{}
+	j.st.Attempts = 0
+	begin := time.Now()
+	j.st.Answer, err = check(ctx, s, j.live)
+	j.st.Took = int(time.Since(begin).Milliseconds())
+	if err == nil {
+		err = j.listener(ctx, s)
+	}
+	j.st.Checked = now
+	j.health(ctx, err)
+	if j.live.File != "" {
+		j.st.Containers = containers(ctx, j.Node, j.name, j.live)
+
+	}
+
+	_, warming := j.busy.Load("warm/" + j.name)
+	due := j.st.NextBackup
+	if !warming && j.st.due(s.Backup, j.Settings().Network().Zone, now) {
+		_, e := j.confirmedBackup(ctx, s)
+		key := "owner/" + j.name
+		if errors.Is(e, errBackupOwner) {
+			if due.IsZero() {
+				due = now
+			}
+			j.st.NextBackup = due
+			since, _ := j.busy.LoadOrStore(key, now)
+			if now.Sub(since.(time.Time)) >= 5*time.Minute {
+				j.st.Text = e.Error()
+			}
+		} else {
+			j.busy.Delete(key)
+			j.report(ctx, "backup", e)
+		}
+	}
+	if j.st.Cert.IsZero() || j.st.Cert.Before(now.Add(14*24*time.Hour)) {
+		if until, e := certificate(ctx, Address(j.Settings(), s)); e == nil {
+			j.st.Cert = until
+			if until.Before(now.Add(10 * 24 * time.Hour)) {
+				e = fmt.Errorf("certificate expires %s", until.Format(time.DateOnly))
+			}
+			j.report(ctx, "certificate", e)
+		}
+	}
+	j.tell()
+}
+func certificate(ctx context.Context, address string) (time.Time, error) {
+	addr := strings.TrimPrefix(address, "https://")
+	if !strings.Contains(addr, ":") {
+		addr += ":443"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := (&tls.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer conn.Close()
+	return conn.(*tls.Conn).ConnectionState().PeerCertificates[0].NotAfter, nil
+}
+
+func stepLog(st State) string {
+	var b strings.Builder
+	for _, step := range st.Steps {
+		fmt.Fprintf(&b, "%s  %s  %s  %s\n", step.Start.Format(time.RFC3339), step.Name, step.State, step.Text)
+	}
+	return b.String()
+}
+func (j *job) diskError(err error) {
+	if !j.st.DiskError && errors.Is(err, syscall.EIO) {
+		j.st.DiskError = true
+		j.tell()
+	}
+}
+func (j *job) health(ctx context.Context, err error) {
+	j.diskError(err)
+	if err != nil {
+		j.st.Failures++
+		j.st.State = "unhealthy"
+		j.st.Text = err.Error()
+		if j.st.Failures == 3 {
+			j.report(ctx, "health", err)
+		}
+		return
+	}
+	if j.st.Failures > 0 {
+		j.report(ctx, "health", nil)
+	}
+	j.st.Failures = 0
+	j.st.State = "live"
+	j.st.Text = ""
+}
+func (st *State) due(b *Backup, zone string, now time.Time) bool {
+	if b == nil || b.When == "" {
+		st.Schedule = ""
+		st.NextBackup = time.Time{}
+		return false
+	}
+	key := zone + " " + b.When
+	if st.Schedule != key || st.NextBackup.IsZero() {
+		start := now.Truncate(time.Minute).Add(-time.Second)
+		if st.Schedule == "" && !st.LastBackup.IsZero() {
+			start = st.LastBackup
+		}
+		next, e := cron.Next(b.When, zone, start, 1)
+		if e != nil || len(next) == 0 {
+			return false
+		}
+		st.NextBackup = next[0]
+		st.Schedule = key
+	}
+	if st.NextBackup.After(now) {
+		return false
+	}
+	due := st.NextBackup.After(st.LastBackup)
+	next, e := cron.Next(b.When, zone, now, 1)
+	if e == nil && len(next) > 0 {
+		st.NextBackup = next[0]
+	}
+	return due
+}
+
+var lookUnit = service.Look
+var removeUnit = service.Remove
+
+func tunnelCleanup(ctx context.Context, n *node.Node) error {
+	g := n.Settings().Network()
+	if g.Gateway == n.Name && g.Route == "tunnel" {
+		return nil
+	}
+	if st, e := lookUnit(ctx, "lynk-tunnel"); e == nil && st.Exists {
+		return removeUnit(ctx, "lynk-tunnel")
+	}
+	return nil
+}
+func (j *job) dropImages(ctx context.Context, tags, keep []string) {
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, "lynk-"+j.name+"-") && !slices.Contains(keep, tag) {
+			if err := docker.Command(ctx, j.Node, "image", "rm", "--no-prune", tag).Run(); err != nil {
+				j.report(ctx, "cleanup", err)
+			}
+		}
+	}
+}
+func (j *job) prune(ctx context.Context, d deployment) {
+	file := filepath.Join(j.version(d.Version), "images.json")
+	var old []string
+	read(file, &old)
+	if e := node.WriteJSON(file, d.Images); e != nil {
+		j.report(ctx, "cleanup", e)
+		return
+	}
+	j.dropImages(ctx, old, d.Images)
+	for len(j.st.Versions) > 3 {
+		v := j.st.Versions[0]
+		var tags []string
+		read(filepath.Join(j.version(v.N), "images.json"), &tags)
+		j.dropImages(ctx, tags, d.Images)
+		if err := os.RemoveAll(j.version(v.N)); err != nil {
+			j.report(ctx, "cleanup", err)
+			return
+		}
+		j.st.Versions = j.st.Versions[1:]
+	}
+}
+
+func (m *manager) cleanInBackground() { m.Go(func(context.Context) { m.cleanPartials() }) }

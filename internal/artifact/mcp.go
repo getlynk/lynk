@@ -1,0 +1,285 @@
+package artifact
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/node"
+)
+
+//go:embed card.html
+var card string
+
+const cardURI = "ui://lynk/card"
+const mimeCard = "text/html;profile=mcp-app"
+const prefix = "io.modelcontextprotocol/"
+
+var versions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+
+func tool(cmd *cli.Command) fields {
+	props := fields{}
+	required := []string{}
+	for _, a := range cmd.Args {
+		k := strings.TrimPrefix(a.Name, "--")
+		if slices.Contains([]string{"allow-secrets", "hidden", "entry"}, k) {
+			continue
+		}
+		t := fields{"type": []string{"string", "integer", "boolean"}[a.Is], "description": a.Help}
+		if a.Many {
+			t = fields{"type": "array", "items": t}
+		}
+		props[k] = t
+	}
+	if cmd.Verb == "publish" {
+		props["text"] = fields{"type": "string", "description": "short content instead of path, with as to name it"}
+	} else {
+		required = append(required, "link")
+	}
+	return fields{"name": cmd.Verb, "description": cmd.Summary, "inputSchema": fields{"type": "object", "properties": props, "required": required, "additionalProperties": false}, "annotations": fields{"readOnlyHint": cmd.Verb == "show", "destructiveHint": false, "openWorldHint": false}, "_meta": fields{"ui": fields{"resourceUri": cardURI}}}
+}
+func invoke(c *cli.Ctx, info map[string]string, name string, args fields) (fields, error) {
+	cmds := cli.Commands(Commands())
+	if name != "publish" && name != "show" {
+		return nil, errors.New("unknown tool")
+	}
+	cmd := cmds.Find("artifact", name)
+	props := tool(cmd)["inputSchema"].(fields)["properties"].(fields)
+	line := []string{"artifact", name, "--json"}
+	text, _ := args["text"].(string)
+	for k, v := range args {
+		t, ok := props[k].(fields)
+		if !ok {
+			return nil, fmt.Errorf("unknown option %s", k)
+		}
+		bad := fmt.Errorf("invalid %s", k)
+		switch t["type"] {
+		case "integer":
+			n, ok := v.(float64)
+			if !ok || float64(int(n)) != n {
+				return nil, bad
+			}
+			line = append(line, fmt.Sprintf("--%s=%d", k, int(n)))
+		case "boolean":
+			yes, ok := v.(bool)
+			if !ok {
+				return nil, bad
+			}
+			if yes {
+				line = append(line, "--"+k)
+			}
+		case "array":
+			a, ok := v.([]any)
+			if !ok {
+				return nil, bad
+			}
+			for _, e := range a {
+				s, ok := e.(string)
+				if !ok {
+					return nil, bad
+				}
+				line = append(line, "--"+k+"="+s)
+			}
+		case "string":
+			s, ok := v.(string)
+			if !ok {
+				return nil, bad
+			}
+			if k != "text" && k != "path" && k != "link" {
+				line = append(line, "--"+k+"="+s)
+			}
+		}
+	}
+	word, _ := args["link"].(string)
+	if name == "publish" {
+		word, _ = args["path"].(string)
+		if (args["text"] != nil) == (args["path"] != nil) || word == "-" {
+			return nil, errors.New("give a path or text")
+		}
+	}
+	if word == "" && text != "" {
+		word = "-"
+	} else if word == "" || strings.HasPrefix(word, "-") {
+		return nil, errors.New("give a file path or link")
+	}
+	var out bytes.Buffer
+	code := cmds.Main(context.WithValue(c, metadataKey{}, info), append(line, word), strings.NewReader(text), &out, io.Discard)
+	var m fields
+	if err := json.Unmarshal(out.Bytes(), &m); err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("%v", m["error"])
+	}
+	if name == "show" {
+		m["latest"] = m["version"]
+		m["version"] = m["shown_version"]
+		list, _ := m["versions"].([]any)
+		for _, raw := range list {
+			v := raw.(fields)
+			if v["version"] == m["version"] {
+				for _, k := range []string{"note", "by", "recipe", "size", "changes", "sources"} {
+					m[k] = v[k]
+				}
+				var files []string
+				fs, _ := v["files"].([]any)
+				for _, f := range fs[:min(len(fs), 50)] {
+					files = append(files, f.(fields)["path"].(string))
+				}
+				m["files"] = files
+			}
+			delete(v, "files")
+			delete(v, "made_with")
+			delete(v, "sources")
+			delete(v, "recipe")
+		}
+		m["versions"] = list[:min(50, len(list))]
+		asks, _ := m["asks"].([]any)
+		waiting := 0
+		for _, a := range asks {
+			state := a.(fields)["state"]
+			if state == "open" || state == "taken" {
+				waiting++
+			}
+		}
+		m["asks_waiting"] = waiting
+		delete(m, "asks")
+	}
+	for _, k := range []string{"text", "ok", "exit", "shown_version"} {
+		delete(m, k)
+	}
+	return m, nil
+}
+func mcp(c *cli.Ctx) error {
+	lines := bufio.NewScanner(c.In)
+	lines.Buffer(nil, 16<<20)
+	wire := json.NewEncoder(c.Out)
+	hub, _ := c.Node.Settings().Machine(c.Node.Settings().Network().Hub)
+	origin := "https://" + hub.Host + ":8445"
+	cmds := cli.Commands(Commands())
+	info := map[string]string{}
+	cards := false
+	for lines.Scan() {
+		var req struct {
+			ID     json.RawMessage
+			Method string
+			Params fields
+		}
+		if json.Unmarshal(lines.Bytes(), &req) != nil {
+			if err := wire.Encode(fields{"jsonrpc": "2.0", "id": nil, "error": fields{"code": -32700, "message": "invalid JSON"}}); err != nil {
+				return err
+			}
+			continue
+		}
+		if req.ID == nil {
+			continue
+		}
+		p := req.Params
+		meta, _ := p["_meta"].(fields)
+		for _, o := range []any{p["clientInfo"], meta[prefix+"clientInfo"]} {
+			if v, ok := o.(fields); ok {
+				if tool, ok := v["name"].(string); ok {
+					info["tool"] = tool
+				}
+			}
+		}
+		for _, o := range []any{p["capabilities"], meta[prefix+"clientCapabilities"]} {
+			if v, ok := o.(fields); ok {
+				ext, _ := v["extensions"].(fields)
+				_, cards = ext[prefix+"ui"]
+			}
+		}
+		turn, _ := meta["x-codex-turn-metadata"].(fields)
+		if model, ok := turn["model"].(string); ok {
+			info["model"] = model
+		}
+		res := fields{}
+		msg := fields{"id": req.ID, "jsonrpc": "2.0", "result": res}
+		fail := func(code int, text string) {
+			delete(msg, "result")
+			msg["error"] = fields{"code": code, "message": text}
+		}
+		uri, _ := p["uri"].(string)
+		if v, ok := meta[prefix+"protocolVersion"].(string); ok && !slices.Contains(versions, v) {
+			fail(-32022, "unsupported protocol version")
+			msg["error"].(fields)["data"] = fields{"supported": versions, "requested": v}
+		} else {
+			switch req.Method {
+			case "initialize", "server/discover":
+				me := fields{"name": "lynk", "version": node.Version}
+				res["capabilities"] = fields{"tools": fields{}, "resources": fields{}, "extensions": fields{prefix + "ui": fields{}}}
+				res["instructions"] = "Publish gives a person a private link. For other commands use lynk artifact."
+				if req.Method == "initialize" {
+					v, _ := p["protocolVersion"].(string)
+					if !slices.Contains(versions[1:], v) {
+						v = versions[1]
+					}
+					res["protocolVersion"] = v
+					res["serverInfo"] = me
+				} else {
+					res["supportedVersions"] = versions
+					res["_meta"] = fields{prefix + "serverInfo": me}
+				}
+			case "tools/list":
+				res["tools"] = []fields{tool(cmds.Find("artifact", "publish")), tool(cmds.Find("artifact", "show"))}
+			case "tools/call":
+				name, _ := p["name"].(string)
+				args, _ := p["arguments"].(fields)
+				data, err := invoke(c, info, name, args)
+				var text string
+				if err != nil {
+					res["isError"] = true
+					text = err.Error()
+				} else {
+					if !cards {
+						data["next"] = "give the person the link"
+					}
+					res["structuredContent"] = data
+					b, _ := json.Marshal(data)
+					text = string(b)
+				}
+				res["content"] = []fields{{"type": "text", "text": text}}
+			case "resources/list":
+				res["resources"] = []fields{{"uri": cardURI, "name": "card", "title": "Preview", "mimeType": mimeCard}}
+			case "resources/templates/list":
+				res["resourceTemplates"] = []fields{{"uriTemplate": origin + "/a/{id}", "name": "published", "mimeType": "text/markdown"}}
+			case "resources/read":
+				if uri == cardURI {
+					res["contents"] = []fields{{"uri": uri, "mimeType": mimeCard, "text": card, "_meta": fields{"ui": fields{"prefersBorder": true, "csp": fields{"frameDomains": []string{origin}}}}}}
+				} else if strings.HasPrefix(uri, origin+"/a/") {
+					id, n, e := parse(uri)
+					var b bytes.Buffer
+					if e == nil {
+						path := "a/" + id
+						if n != 0 {
+							path += fmt.Sprintf("/v/%d", n)
+						}
+						e = client{c, c.Node}.fetch(path+"?as=markdown", &b)
+					}
+					if e != nil {
+						fail(-32002, "resource unavailable")
+					} else {
+						res["contents"] = []fields{{"uri": uri, "mimeType": "text/markdown", "text": b.String()}}
+					}
+				} else {
+					fail(-32002, "unknown resource")
+				}
+			case "ping":
+			default:
+				fail(-32601, "unknown method")
+			}
+		}
+		if err := wire.Encode(msg); err != nil {
+			return err
+		}
+	}
+	return lines.Err()
+}

@@ -1,0 +1,28 @@
+name: release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write, packages: write }
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release # has the signing key; a person approves
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: go vet ./... && go test ./...
+      - run: test -n "$LYNK_PUBLIC_KEY" && go run ./cmd/release "$GITHUB_REF_NAME"
+        env:
+          LYNK_SIGNING_KEY: ${{ secrets.LYNK_SIGNING_KEY }}
+          LYNK_PUBLIC_KEY: ${{ vars.LYNK_PUBLIC_KEY }}
+          LYNK_POSTHOG_KEY: ${{ vars.LYNK_POSTHOG_KEY }}
+      # The document converter, for both kinds of Linux. Before the release, which refers to it.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ github.token }}" }
+      - run: convert/build "$GITHUB_REF_NAME"
+      # v1.2.3-rc.1 must not become the version that everyone installs.
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes $(case $GITHUB_REF_NAME in *-*) echo --prerelease ;; esac)
+        env: { GH_TOKEN: "${{ github.token }}" }

@@ -1,0 +1,178 @@
+package t3
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/getlynk/lynk/internal/node"
+	_ "modernc.org/sqlite"
+)
+
+const threads = "orchestration_v2_projection_threads"
+const runs = "orchestration_v2_projection_runs"
+
+func data(n *node.Node, file string) string { return filepath.Join(n.Home, ".t3/userdata", file) }
+func environment(n *node.Node) string {
+	b, _ := os.ReadFile(data(n, "environment-id"))
+	return strings.TrimSpace(string(b))
+}
+
+// Use the same read transaction for the schema check and the query.
+func read(ctx context.Context, n *node.Node, need map[string]string, q string, each func(*sql.Rows) error) error {
+	path := data(n, "statev2.sqlite")
+	if _, err := os.Stat(path); err != nil {
+		return ErrNone
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(2500)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for table, cols := range need {
+		r, err := tx.QueryContext(ctx, "SELECT "+cols+" FROM "+table+" LIMIT 0")
+		if err != nil {
+			return ErrChanged
+		}
+		r.Close()
+	}
+	r, err := tx.QueryContext(ctx, q)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	for r.Next() {
+		if err := each(r); err != nil {
+			return ErrChanged
+		}
+	}
+	if r.Err() != nil {
+		return ErrChanged
+	}
+	return nil
+}
+
+type script = map[string]any
+
+func projects(ctx context.Context, n *node.Node) ([]Project, map[string][]script, error) {
+	var out []Project
+	scripts := map[string][]script{}
+	cols := "project_id,title,workspace_root,scripts_json,auto_pull"
+	err := read(ctx, n, map[string]string{"projection_projects": cols + ",deleted_at"}, "SELECT "+cols+" FROM projection_projects WHERE deleted_at IS NULL", func(r *sql.Rows) error {
+		var p Project
+		var raw string
+		var list []script
+		if r.Scan(&p.ID, &p.Title, &p.Dir, &raw, &p.AutoPull) != nil || json.Unmarshal([]byte(raw), &list) != nil {
+			return ErrChanged
+		}
+		for _, s := range list {
+			if s["runOnWorktreeCreate"] == true {
+				p.Setup, _ = s["command"].(string)
+				break
+			}
+		}
+		scripts[p.ID] = list
+		out = append(out, p)
+		return nil
+	})
+	return out, scripts, err
+}
+
+func Projects(ctx context.Context, n *node.Node) ([]Project, error) {
+	p, _, e := projects(ctx, n)
+	return p, e
+}
+
+func Threads(ctx context.Context, n *node.Node) ([]Running, error) {
+	var out []Running
+	env := environment(n)
+	err := read(ctx, n, map[string]string{threads: "thread_id,title,payload_json,project_id,deleted_at", runs: "thread_id,status,requested_at", "projection_projects": "project_id,workspace_root"}, `SELECT t.thread_id,t.title,r.requested_at,coalesce(json_extract(t.payload_json,'$.worktreePath'),p.workspace_root,'')
+FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+LEFT JOIN projection_projects p ON t.project_id=p.project_id
+WHERE r.status IN ('preparing','queued','starting','running','waiting') AND t.deleted_at IS NULL
+AND coalesce(json_extract(t.payload_json,'$.lineage.relationshipToParent'),'')!='subagent' ORDER BY r.requested_at DESC`, func(r *sql.Rows) error {
+		var x Running
+		var at string
+		if r.Scan(&x.ID, &x.Title, &at, &x.Dir) != nil {
+			return ErrChanged
+		}
+		var err error
+		x.Since, err = time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return err
+		}
+		x.Link = threadLink(env, x.ID)
+		out = append(out, x)
+		return nil
+	})
+	return out, err
+}
+
+func Worktrees(ctx context.Context, n *node.Node) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := read(ctx, n, map[string]string{threads: "payload_json,archived_at,deleted_at"}, "SELECT payload_json,archived_at IS NULL AND deleted_at IS NULL FROM "+threads, func(r *sql.Rows) error {
+		var raw string
+		var open bool
+		var x struct {
+			WorktreePath               *string
+			SettledOverride, SettledAt string
+		}
+		if r.Scan(&raw, &open) != nil || json.Unmarshal([]byte(raw), &x) != nil || !strings.Contains(raw, `"worktreePath"`) {
+			return ErrChanged
+		}
+		if x.WorktreePath != nil && *x.WorktreePath != "" {
+			path := *x.WorktreePath
+			out[path] = out[path] || open && (x.SettledOverride != "settled" || x.SettledAt == "")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func Linked(ctx context.Context, n *node.Node) (map[string]bool, error) {
+	out := map[string]bool{}
+	ms := n.Settings().Machines()
+	err := read(ctx, n, map[string]string{"peer_environment_links": "environment_id,expires_at"}, "SELECT environment_id FROM peer_environment_links WHERE expires_at IS NULL OR julianday(expires_at)>julianday('now')", func(r *sql.Rows) error {
+		var id string
+		if r.Scan(&id) != nil || id == "" {
+			return errors.New("missing environment")
+		}
+		for _, m := range ms {
+			if m.T3 == id {
+				out[m.Name] = true
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func removedProject(ctx context.Context, n *node.Node, dir string) (bool, error) {
+	removed := false
+	err := read(ctx, n, map[string]string{"projection_projects": "workspace_root,deleted_at"}, "SELECT workspace_root FROM projection_projects WHERE deleted_at IS NOT NULL", func(r *sql.Rows) error {
+		var root sql.NullString
+		if r.Scan(&root) != nil {
+			return ErrChanged
+		}
+		if root.Valid && filepath.Clean(root.String) == filepath.Clean(dir) {
+			removed = true
+		}
+		return nil
+	})
+	return removed, err
+}

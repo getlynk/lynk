@@ -1,0 +1,625 @@
+package site
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"os"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	_ "github.com/caddyserver/caddy/v2/modules/filestorage"
+	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/settings"
+	"github.com/getlynk/lynk/internal/t3"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const PagePort, ContentPort = 8941, 8942
+const tunnelPort = 8943
+
+func local(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }
+func origin(f settings.Files, name string, port int) string {
+	m, _ := f.Machine(name)
+	return fmt.Sprintf("https://%s:%d", strings.TrimSuffix(m.Host, "."), port)
+}
+func PageAddress(f settings.Files) string    { return origin(f, f.Network().Hub, 8445) }
+func ContentAddress(f settings.Files) string { return origin(f, f.Network().Hub, 8444) }
+func publicName(f settings.Files, s Site) string {
+	if s.Host != "" {
+		return s.Host
+	}
+	return s.Name + "." + f.Network().Domain
+}
+func Address(f settings.Files, s Site) string {
+	if s.Public {
+		return "https://" + publicName(f, s)
+	}
+	return origin(f, s.On, s.Port)
+}
+
+func hostIP(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
+}
+func tail(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	return err == nil && (netip.MustParsePrefix("100.64.0.0/10").Contains(a) || netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(a))
+}
+
+// PageToken authenticates the gateway on the private loopback hop.
+func PageToken(key string) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte("lynk/page/gateway/v1"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func Asker(n *node.Node, r *http.Request) (ip string, hosts bool, err error) {
+	from := net.ParseIP(hostIP(r.RemoteAddr))
+	proof := r.Header.Get("X-Lynk-Gateway")
+	r.Header.Del("X-Lynk-Gateway")
+	if !from.IsLoopback() || n.Key == "" || !hmac.Equal([]byte(proof), []byte(PageToken(n.Key))) {
+		return "", false, errors.New("use the page through the gateway")
+	}
+	ip = r.Header.Get("X-Forwarded-For")
+	if !tail(ip) {
+		return "", false, errors.New("no tailnet address from the gateway")
+	}
+	f := n.Settings()
+	for _, s := range All(f) {
+		m, _ := f.Machine(s.On)
+		if hostIP(m.Address) == ip {
+			return ip, true, nil
+		}
+	}
+	// A machine's second tailnet address must not bypass the page check.
+	if strings.Contains(ip, ":") {
+		_, device, e := Who(r.Context(), ip)
+		if e != nil {
+			return ip, true, nil
+		}
+		for _, s := range All(f) {
+			m, _ := f.Machine(s.On)
+			if device == s.On || device == strings.Split(m.Host, ".")[0] {
+				return ip, true, nil
+			}
+		}
+	}
+	return ip, false, nil
+}
+
+type identity struct {
+	login, device string
+	until         time.Time
+}
+
+var people sync.Map
+
+func Who(ctx context.Context, ip string) (login, device string, err error) {
+	if !tail(ip) {
+		return "", "", errors.New("expected a tailnet address")
+	}
+	if v, ok := people.Load(ip); ok && time.Now().Before(v.(identity).until) {
+		id := v.(identity)
+		return id.login, id.device, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	b, err := node.Tailscale(ctx, "whois", "--json", ip).Output()
+	if err != nil {
+		return "", "", err
+	}
+	var w struct {
+		UserProfile struct{ LoginName string }
+		Node        struct {
+			Name     string
+			Hostinfo struct{ Hostname string }
+		}
+	}
+	if err = json.Unmarshal(b, &w); err != nil {
+		return "", "", err
+	}
+	login, device = w.UserProfile.LoginName, strings.Split(w.Node.Name, ".")[0]
+	if device == "" {
+		device = w.Node.Hostinfo.Hostname
+	}
+	people.Store(ip, identity{login, device, time.Now().Add(2 * time.Minute)})
+	return
+}
+
+// Only the host chooses a local upstream. A public gateway can send traffic
+// only to the private HTTPS listener of that exact site.
+type route struct {
+	Disks                                       *disks `json:",omitempty"`
+	ID, Home                                    string
+	Root, Target, Password, PublicName, Gateway string
+	Forward, Tunnel, Control                    bool
+	Dial, PageToken                             string
+	transport                                   *http.Transport
+}
+
+// Dial the registered IP while verifying the certificate against the name.
+// The gateway must not send a site request through a system HTTP proxy.
+func (h *route) Provision(caddy.Context) error {
+	h.transport = &http.Transport{IdleConnTimeout: 90 * time.Second}
+	if h.Dial != "" {
+		h.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, h.Dial)
+		}
+	}
+	return nil
+}
+func (h *route) Cleanup() error {
+	if h.transport != nil {
+		h.transport.CloseIdleConnections()
+	}
+	return nil
+}
+func init() { caddy.RegisterModule(route{}) }
+func (route) CaddyModule() caddy.ModuleInfo {
+	return caddy.ModuleInfo{ID: "http.handlers.lynk", New: func() caddy.Module { return new(route) }}
+}
+
+type confirmation struct {
+	sync.Mutex
+	until time.Time
+	ok    bool
+}
+
+var confirmed sync.Map
+
+func (h route) confirm(ctx context.Context) bool {
+	key := h.Home + "|" + h.ID + "|" + h.Target
+	raw, _ := confirmed.LoadOrStore(key, &confirmation{})
+	v := raw.(*confirmation)
+	v.Lock()
+	defer v.Unlock()
+	if time.Now().After(v.until) {
+		n, e := node.OpenAt(h.Home)
+		if e == nil {
+			// The answer counts for others too: neither a visitor who leaves nor a slow Docker may change it.
+			if ok, known := ownership(context.WithoutCancel(ctx), n, h.ID, h.Target); known {
+				v.ok = ok
+			}
+		}
+		v.until = time.Now().Add(2 * time.Second)
+		time.AfterFunc(3*time.Second, func() {
+			v.Lock()
+			defer v.Unlock()
+			if time.Now().After(v.until) {
+				confirmed.CompareAndDelete(key, v)
+			}
+		})
+	}
+	return v.ok
+}
+func (h route) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Handler) error {
+	ip := hostIP(r.RemoteAddr)
+	forwarded := r.Header.Get("X-Lynk-Site")
+	if h.Forward {
+		if h.Tunnel {
+			ip = r.Header.Get("CF-Connecting-IP")
+			if net.ParseIP(ip) == nil {
+				ip = hostIP(r.RemoteAddr)
+			}
+		}
+	} else if forwarded != "" {
+		if h.Control || h.PublicName == "" || forwarded != h.PublicName || ip != h.Gateway {
+			http.NotFound(w, r)
+			return nil
+		}
+		ip = r.Header.Get("X-Forwarded-For")
+		r.Host = h.PublicName
+	}
+	if h.Password != "" {
+		user, pw, ok := r.BasicAuth()
+		if !ok || user != "site" || bcrypt.CompareHashAndPassword([]byte(h.Password), []byte(pw)) != nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="site"`)
+			w.WriteHeader(401)
+			return nil
+		}
+		r.Header.Del("Authorization")
+	}
+	if h.ID != "" {
+		if h.Disks != nil && !h.Disks.current() || !h.confirm(r.Context()) {
+			w.WriteHeader(503)
+			return nil
+		}
+	}
+	if h.Root != "" {
+		if hidden(r.URL.Path) {
+			http.NotFound(w, r)
+			return nil
+		}
+		file := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if file == "" {
+			file = "."
+		}
+		f, e := os.OpenInRoot(h.Root, file)
+		if e != nil {
+			http.NotFound(w, r)
+			return nil
+		}
+		defer f.Close()
+		info, e := f.Stat()
+		if e == nil && info.IsDir() {
+			if !strings.HasSuffix(r.URL.Path, "/") {
+				http.Redirect(w, r, path.Base(r.URL.Path)+"/", http.StatusMovedPermanently)
+				return nil
+			}
+			f, e = os.OpenInRoot(h.Root, path.Join(file, "index.html"))
+			if e == nil {
+				defer f.Close()
+				info, e = f.Stat()
+			}
+		}
+		if e != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return nil
+		}
+		http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+		return nil
+	}
+	if h.Target == "" {
+		http.NotFound(w, r)
+		return nil
+	}
+	target, err := url.Parse(h.Target)
+	if err != nil {
+		return err
+	}
+	p := httputil.ReverseProxy{FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(target)
+		out := pr.Out
+		out.Header.Del("X-Lynk-Gateway")
+		if h.PageToken != "" {
+			out.Header.Set("X-Lynk-Gateway", h.PageToken)
+		}
+		out.Header.Del("X-Lynk-Site")
+		out.Header.Del("Forwarded")
+		out.Header.Del("CF-Connecting-IP")
+		out.Header.Set("X-Real-IP", ip)
+		out.Header.Set("X-Forwarded-For", ip)
+		out.Header.Set("X-Forwarded-Proto", "https")
+		out.Header.Set("X-Forwarded-Host", r.Host)
+		if h.Forward {
+			out.Header.Set("X-Lynk-Site", h.PublicName)
+		} else {
+			out.Host = r.Host
+		}
+		if !h.Control {
+			var keep []string
+			for c := range strings.SplitSeq(strings.Join(out.Header.Values("Cookie"), ";"), ";") {
+				c = strings.TrimSpace(c)
+				if name, _, _ := strings.Cut(c, "="); c != "" && !controlCookie(name) {
+					keep = append(keep, c)
+				}
+			}
+			if out.Header.Del("Cookie"); len(keep) > 0 {
+				out.Header.Set("Cookie", strings.Join(keep, "; "))
+			}
+		}
+	}}
+	if !h.Control {
+		p.ModifyResponse = func(r *http.Response) error {
+			set := r.Header.Values("Set-Cookie")
+			r.Header.Del("Set-Cookie")
+			for _, line := range set {
+				if name, _, _ := strings.Cut(line, "="); !controlCookie(strings.TrimSpace(name)) {
+					r.Header.Add("Set-Cookie", line)
+				}
+			}
+			return nil
+		}
+	}
+	if h.transport != nil {
+		p.Transport = h.transport
+	}
+	p.ServeHTTP(w, r)
+	return nil
+}
+
+// A browser sends the cookies of a machine to every port of it, so a site would get the sign-ins of the page and of T3 Code.
+func controlCookie(name string) bool {
+	return name == "__Host-lynk" || strings.HasPrefix(name, "t3_session")
+}
+
+type object = map[string]any
+
+func rule(host string, h route) object {
+	return object{"match": []object{{"host": []string{host}}}, "handle": []any{struct {
+		Handler string `json:"handler"`
+		route
+	}{"lynk", h}}, "terminal": true}
+}
+func publicRule(f settings.Files, s Site, m settings.Machine) object {
+	name := publicName(f, s)
+	return rule(name, route{Forward: true, Tunnel: f.Network().Route == "tunnel", PublicName: name, Target: origin(f, s.On, s.Port), Dial: net.JoinHostPort(hostIP(m.Address), fmt.Sprint(s.Port))})
+}
+func config(n *node.Node) ([]byte, error) {
+	f := n.Settings()
+	network := f.Network()
+	gateway, _ := f.Machine(network.Gateway)
+	servers := object{}
+	host := strings.TrimSuffix(n.Me().Host, ".")
+	ip := hostIP(n.Me().Address)
+	addresses := []string{ip}
+	if tail(ip) {
+		interfaces, _ := net.Interfaces()
+		for _, iface := range interfaces {
+			addrs, _ := iface.Addrs()
+			var local []string
+			ours := false
+			for _, a := range addrs {
+				v, _, _ := strings.Cut(a.String(), "/")
+				if v == ip {
+					ours = true
+				} else if tail(v) {
+					local = append(local, v)
+				}
+			}
+			if ours {
+				addresses = append(addresses, local...)
+			}
+		}
+	}
+	private := func(port int, h route) {
+		if !tail(ip) && !net.ParseIP(ip).IsLoopback() {
+			return
+		}
+		var listen []string
+		for _, address := range addresses {
+			listen = append(listen, net.JoinHostPort(address, fmt.Sprint(port)))
+		}
+		servers[fmt.Sprintf("private%d", port)] = object{"listen": listen, "routes": []object{rule(host, h)}, "automatic_https": object{"disable_redirects": true}}
+	}
+	if n.IsHub() {
+		private(8445, route{Control: true, PageToken: PageToken(n.Key), Target: "http://" + local(PagePort)})
+		private(8444, route{Control: true, Target: "http://" + local(ContentPort)})
+	}
+	if port := t3.Port(n); port > 0 {
+		private(8443, route{Control: true, Target: "http://" + local(port)}) // T3 Code in the browser; it asks for its own pairing
+	}
+	var public []object
+	for _, s := range All(f) {
+		if !active(s) || !sitePort(s.Port) {
+			continue
+		}
+		if s.On == n.Name {
+			var live deployment
+			if mounted(s) != nil {
+				continue
+			}
+			if read(n.Data("sites", s.Name, "live.json"), &live) != nil || live.Version != s.Version || !s.matches(live) || exists(n.Data("sites", s.Name, "check-data")) {
+				continue
+			}
+			if s.Kind == "proxy" && (validate(f, s) != nil || live.Target != "http://"+s.To) {
+				continue
+			}
+			h := route{Root: live.Root, Target: live.Target, Password: s.Password}
+			if containerized(s) {
+				if live.ID == "" {
+					continue
+				}
+				if s.guarded() {
+					h.Disks = &live.Disks
+				}
+				h.ID = live.ID
+				h.Home = n.Home
+			}
+			if s.Public {
+				h.PublicName = publicName(f, s)
+				h.Gateway = hostIP(gateway.Address)
+			}
+			private(s.Port, h)
+		}
+		if network.Gateway == n.Name && s.Public && domainOK(publicName(f, s)) {
+			m, err := f.Machine(s.On)
+			if err != nil || !tail(hostIP(m.Address)) && !net.ParseIP(hostIP(m.Address)).IsLoopback() {
+				continue
+			}
+			public = append(public, publicRule(f, s, m))
+		}
+	}
+	if len(public) > 0 {
+		addr := ":443"
+		server := object{"routes": public}
+		if network.Route == "tunnel" {
+			addr = local(tunnelPort)
+			server["automatic_https"] = object{"disable": true}
+		}
+		server["listen"] = []string{addr}
+		servers["public"] = server
+	}
+	return json.Marshal(object{"admin": object{"disabled": true, "config": object{"persist": false}}, "storage": object{"module": "file_system", "root": n.Data("certificates")}, "apps": object{"http": object{"servers": servers}}})
+}
+
+// A bad new listener must not prevent other servers from starting. Keep
+// listeners that already work and retry only the missing ones with backoff.
+type gateway struct {
+	before string
+	failed map[string]string
+	retry  time.Time
+	delay  time.Duration
+}
+
+func (g *gateway) load(b []byte) error {
+	if string(b) == g.before && (len(g.failed) == 0 || time.Now().Before(g.retry)) {
+		return nil
+	}
+	if len(g.failed) == 0 && caddy.Load(b, false) == nil {
+		g.before = string(b)
+		g.failed = nil
+		return nil
+	}
+	var cfg object
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return err
+	}
+	app := cfg["apps"].(object)["http"].(object)
+	servers := app["servers"].(object)
+	working := object{}
+	app["servers"] = working
+	keys := slices.Sorted(maps.Keys(servers))
+	// Start with everything that loaded on the previous attempt.
+	retry := []string{}
+	for _, key := range keys {
+		if len(g.failed) > 0 && g.failed[key] == "" {
+			working[key] = servers[key]
+		} else {
+			retry = append(retry, key)
+		}
+	}
+	if len(working) > 0 {
+		base, _ := json.Marshal(cfg)
+		if caddy.Load(base, false) != nil {
+			retry = keys
+			working = object{}
+			app["servers"] = working
+		}
+	}
+	failed := map[string]string{}
+	for _, key := range retry {
+		working[key] = servers[key]
+		data, err := json.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		if err = caddy.Load(data, false); err != nil {
+			delete(working, key)
+			failed[key] = fmt.Sprintf("%s could not listen. %v", key, err)
+		}
+	}
+	g.before = string(b)
+	g.failed = failed
+	if len(failed) > 0 {
+		g.delay = min(time.Minute, max(time.Second, 2*g.delay))
+		g.retry = time.Now().Add(g.delay)
+	} else {
+		g.delay = 0
+	}
+	return nil
+}
+func gatewayErrors(n *node.Node) map[string]string {
+	var failures map[string]string
+	read(n.State("listeners.json"), &failures)
+	return failures
+}
+func (j *job) listener(ctx context.Context, s Site) error {
+	problems := gatewayErrors(j.Node)
+	if msg := problems["private"+strconv.Itoa(s.Port)]; msg != "" {
+		return errors.New(msg)
+	}
+	if !s.Public {
+		return nil
+	}
+	if gateway := j.Settings().Network().Gateway; gateway != j.Name {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if err := j.JSON(ctx, gateway, "GET", "/site/listeners", nil, &problems); err != nil {
+			return err
+		}
+	}
+	if msg := problems["public"]; msg != "" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// serving is which deployment of each site the gateway shows, in routes.json for whoever waits for a switch.
+func serving(n *node.Node) map[string]string {
+	out := map[string]string{}
+	f := n.Settings()
+	for _, s := range All(f) {
+		var live deployment
+		if s.On == n.Name && active(s) && read(n.Data("sites", s.Name, "live.json"), &live) == nil && live.Version == s.Version {
+			out[s.Name] = live.Slot
+		}
+	}
+	return out
+}
+
+// routed waits until the gateway shows this deployment, so that an address works as soon as it is given to somebody.
+func (j *job) routed(ctx context.Context, slot string) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	for {
+		var routes map[string]string
+		if err := read(j.State("routes.json"), &routes); err != nil || routes[j.name] == slot {
+			return // without a gateway there is nothing to wait for
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+func runGateway(c *cli.Ctx) error {
+	_ = node.WriteFile(c.Node.State("gateway-version"), []byte(node.Version))
+	defer caddy.Stop()
+	var g gateway
+	var last string
+	pending := true
+	var routes map[string]string
+	for {
+		n, err := node.OpenAt(c.Node.Home)
+		if err == nil {
+			next := serving(n)
+			var b []byte
+			b, err = config(n)
+			if err == nil {
+				old := g.failed
+				err = g.load(b)
+				if pending || !maps.Equal(old, g.failed) {
+					for k, v := range g.failed {
+						if old[k] != v {
+							c.Note("%s", v)
+						}
+					}
+					if e := node.WriteJSON(n.State("listeners.json"), g.failed); e != nil {
+						err = fmt.Errorf("cannot write gateway status. %w", e)
+						pending = true
+					} else {
+						pending = false
+					}
+				}
+				if err == nil && (routes == nil || !maps.Equal(routes, next)) {
+					if err = node.WriteJSON(n.State("routes.json"), next); err == nil {
+						routes = next
+					}
+				}
+			}
+		}
+		if err != nil && err.Error() != last {
+			last = err.Error()
+			c.Note("Gateway could not reload. %v", err)
+		}
+		select {
+		case <-c.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
+	}
+}

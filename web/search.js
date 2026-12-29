@@ -1,0 +1,118 @@
+import { $, app, esc } from './dom.js';
+import { closeMenu, symbol } from './parts.js';
+import { icon } from './icons.js';
+import { machine, snapshot, storeRequest, thing, typeOf, ui } from './data.js';
+import { openItem, showPage } from './viewer.js';
+
+export const searchDialog = $('#search');
+let hits = [];
+let selected = 0;
+
+export function openSearch() {
+  closeMenu();
+  app.classList.remove('drawer');
+  searchDialog.innerHTML = `<label>
+      ${icon('search')}
+      <input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="results" placeholder="Search names, and words inside artifacts" aria-label="Search" autocomplete="off">
+    </label>
+    <ul id="results" role="listbox" aria-label="Search results"></ul>`;
+  searchDialog.showModal();
+  const input = $('input', searchDialog);
+  input.focus();
+  input.oninput = () => {
+    selected = 0;
+    results();
+    searchContents(input.value.trim());
+  };
+  contentMatches = [];
+  results();
+}
+let contentMatches = [];
+let searchTimer;
+
+const searchContents = query => {
+  clearTimeout(searchTimer);
+  contentMatches = [];
+  if (query.length > 1)
+    searchTimer = setTimeout(
+      () =>
+        storeRequest(`/artifacts?limit=8&find=${encodeURIComponent(query)}`).then(
+          x => {
+            if (searchDialog.open && $('input', searchDialog).value.trim() === query && !x.only_some_words) {
+              contentMatches = x.artifacts;
+              results();
+            }
+          },
+          () => {}
+        ),
+      180
+    );
+}; // words inside artifacts
+
+function results() {
+  const query = $('input', searchDialog).value.trim().toLowerCase();
+  const labels = { site: 'Site', art: 'Artifact', cron: 'Cron', server: 'Server', project: 'Project' };
+  const all = [
+    ...snapshot.machines.map(host => [host.id, host.always ? 'server' : 'laptop', 'Machine']),
+    ...Object.keys(snapshot.resources)
+      .filter(id => !snapshot.resources[id].inside)
+      .map(id => [
+        id,
+        typeOf(id) === 'cron' ? 'calendar-clock' : symbol(id) || 'app-window',
+        labels[typeOf(id)] + (thing(id).stopped || thing(id).down ? ' · Stopped' : ''),
+      ]),
+  ];
+  hits = (
+    query
+      ? all.filter(([id]) =>
+          query
+            .split(/\s+/)
+            .every(w =>
+              `${thing(id).name} ${thing(id).machine || ''} ${thing(id).key || ''} ${thing(id).title || ''}`
+                .toLowerCase()
+                .includes(w)
+            )
+        )
+      : [...ui.recent.map(id => all.find(a => a[0] === id)).filter(Boolean), ...all.slice(0, 3)]
+  ).slice(0, 8);
+  for (const x of contentMatches) {
+    const id = 'art:' + x.id;
+    const h = hits.find(a => a[0] === id);
+    if (h) h[3] ||= x.found;
+    else if (snapshot.resources[id] && hits.length < 10) hits.push([id, 'file-text', 'Artifact', x.found]);
+  }
+  const input = $('input', searchDialog);
+  if (hits.length) input.setAttribute('aria-activedescendant', 'hit-' + selected);
+  else input.removeAttribute('aria-activedescendant');
+  $('ul', searchDialog).innerHTML =
+    hits
+      .map(
+        ([id, i, l, f], n) =>
+          `<li id="hit-${n}" role="option" data-h="${n}" aria-selected="${n === selected}">
+              ${icon(i)}
+              <span class="cut">
+                ${esc(thing(id).name)}
+                ${f ? `<em>${esc(f)}</em>` : ''}
+              </span>
+              <small>${l}</small>
+            </li>`
+      )
+      .join('') || `<li class="no">Nothing found</li>`;
+}
+
+export function selectResult(n) {
+  const hit = hits[n];
+  searchDialog.close();
+  if (hit) machine(hit[0]) ? showPage(hit[0]) : openItem(hit[0]);
+}
+searchDialog.onkeydown = event => {
+  if (hits.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault();
+    selected = (selected + (event.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length;
+    results();
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    selectResult(selected);
+  }
+};

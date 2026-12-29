@@ -1,0 +1,150 @@
+# How LYNK is built
+
+One Go program, `lynk`, on every machine.
+
+## Rules
+
+- **Complete.** Everything here is part of the product. Nothing is left "for later", no stubs, no half features.
+- **Linux and macOS alike.** Hub, crons and sites work on both. Use the standard library before a per-system tool. Put what differs in `_linux.go` and `_darwin.go`.
+- **Every device on the tailnet may do everything.** No roles, approvals or locks between machines. What we do keep out is the internet:
+  a published page, a public site and its containers must not reach the controls (see Network).
+- **One pool.** No machine has a fixed job. Work goes to a machine that can do it and has the most room. No fixed orders.
+- **Every button runs a command.** The page calls the same command an agent would, through `POST /api/run`. There is no second API for actions.
+- **Nothing hidden.** What LYNK detects, decides and generates can be shown: why this machine, which route, which container, which file.
+- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
+- No Python. The page is plain JavaScript without a build step. No owner names, addresses or projects in the code; tests use made-up ones.
+- Simple code. Few packages, few dependencies, comments only for what is surprising. Plain English in every message, and say what to do next.
+
+## Processes
+
+| Process | Where | Does |
+|---|---|---|
+| `lynk admin serve` | every machine | the daemon: peers, reports, crons, upkeep, keys, projects, watching. On the hub also the page, the artifact store and the settings |
+| `lynk admin gateway` | every machine that shows something | Caddy, built in: HTTPS for the page and for sites. Separate, so that an update of the daemon does not cut traffic |
+
+Both are user services: systemd user units with lingering, LaunchAgents on macOS. Cron jobs outlive a restart of the daemon.
+
+## Network
+
+- **Peers.** The daemon listens on the machine's tailnet address and on loopback, port 8940, plain HTTP inside Tailscale's encryption.
+  Every request carries the **network key**, which a machine gets when it joins. There is no SSH between machines.
+  `POST /run` runs a command there and streams what it prints. `GET /look?follow` streams what the machine looks like, `GET /settings?after=REV` waits for newer settings. Modules add their own paths to `Daemon.Mux`.
+- **The page** is on the hub at `https://HOST:8445`, published content on `:8444`, another origin. Any device on the tailnet may use it, without signing in.
+  One exception keeps containers out: a request that comes from a machine which hosts sites needs the network key or the cookie that `lynk admin open` sets.
+  Writes need the header `X-Lynk: 1` and an Origin of the page itself.
+- **T3 Code** of each machine is on `https://HOST:8443`, tailnet only, with its own pairing. Browsers send cookies to every port of a machine, so the gateway keeps
+  the sign-ins of the page and of T3 away from sites.
+- **Private sites** get `https://HOST:PORT` with the certificate Tailscale gives. **Public sites** get `https://NAME.BASE` through the one gateway machine,
+  by an open port (Caddy gets the certificate) or a Cloudflare tunnel. The gateway passes on to the machine that has the site.
+
+## Settings
+
+A Git repository on the hub without a working folder, `~/.local/share/lynk/settings`: read from its newest commit, changed by one new commit. Every machine keeps a copy and works from it when the hub is away.
+All writes go through `PUT /settings` with the revision they started from; an outdated one is refused with the difference.
+
+```
+network.yaml          name, hub, term, backup, owner, public domain, gateway, notifications, agents, telemetry, extensions
+machines/NAME.yaml    address, always on, groups, watched services, backup checks, process labels, note for agents
+projects/NAME.yaml    repositories, install, services, database
+sites/NAME.yaml       a permanent or temporary site and where it runs
+crons/NAME.yaml       and crons/NAME.md, its readme
+agents/AGENTS.md      the owner's own rules for agents, added after the short part LYNK writes
+agents/MACHINE.md     more of them, for one machine
+skills/  bin/         the owner's own skills and scripts
+```
+
+The owner's scripts, skills and the files beside a project (such as `projects/NAME.sql`) are also written to `~/.local/share/lynk/own/` on every machine.
+
+Secrets never go there. Shared `.env` keys are in the **vault** on the hub, encrypted with the network's age key, which every machine has. So losing the hub loses no key.
+
+Whatever changes something that only the hub has (settings, vault, artifacts) is wrapped in `Daemon.BeginWrite`, so that the hub can stop changes while it moves to another machine.
+
+Every machine reports its hub, term and settings revision. Moving or recovering raises the term. Machines with the network key follow the highest term they see. Two different hubs at the same term stop writes and report the conflict. A retiring hub archives its data for 30 days.
+
+The old daemon owns the move and its write pause. Before it records a commit it may undo the move. After that it retries the same target and move ID. Explicit recovery on the waiting hub skips the term promised to the lost target. The target installs the checked folders on restart. See [recovery](store.md#losing-the-hub).
+The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.local/share/lynk/artifacts`.
+
+## Packages
+
+| Package | Has |
+|---|---|
+| `cmd/lynk` | main: puts the modules together |
+| `internal/cli` | the command table, parser, help, `--json`, `--on` |
+| `internal/settings` | the files above as Go types, the repository on the hub, the copy elsewhere |
+| `internal/node` | who this machine is, paths, peers, the daemon and what modules hook into |
+| `internal/machine` | facts, groups, placement, join, doctor, services, update, watching, cleanup |
+| `internal/cron` | schedules, runs, history, notifications |
+| `internal/site` | detection, plan, deploy, versions, gateway, domain setup, site data and its backup |
+| `internal/project` | projects, vault and `.env` files, databases, dev servers |
+| `internal/artifact` | store, viewers, converter, commands, MCP, delivery of asks, backup and recovery |
+| `internal/page` | the page's HTTP side; `web/` is embedded |
+| `internal/t3` | the only place that knows T3 Code |
+| `internal/service` | background services on systemd and launchd |
+| `internal/docker` | the one way to Docker |
+| `internal/notify` | messages to a person, and agents that look into failures |
+| `internal/telemetry` | counting use, unless switched off |
+| `internal/testnet` | a network of several daemons on one computer, for tests |
+
+A module exports `Commands() []cli.Command` and `Start(*node.Daemon)`; `cmd/lynk` puts them together. Modules use each other only through exported functions.
+What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, nothing else.
+
+## Machine groups
+
+`sites crons ios android databases heavy backup`, each `auto`, `allow`, `prefer` or `deny` per machine. Facts are detected and never edited.
+Eligible = the tools are there, and (`allow` or `prefer`, or `auto` and the default says yes). Defaults: sites, crons, databases, heavy, backup on always-on machines; ios and android where the tools are.
+Among eligible and reachable machines the one with the most free room wins; `prefer` breaks near ties. Placed work stays.
+
+## Commands
+
+Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading commands work while other machines are away and say so.
+
+| Noun | Verbs |
+|---|---|
+| project (on) | `ready [--fresh]` `list [--here]` `show [NAME]` `add REPO [--name] [--dir]` `set NAME …` `sync [--dry-run]` `rm NAME` (only from LYNK, never the files) |
+| env (on) | `list` `set KEY` `share KEY…` `take KEY…` `keep KEY…` `local KEY…` `rm KEY…` `pull`, all with `--file` |
+| db (on) | `list` `add [NAME] [--days]` `reset [NAME]` `start` `rm [NAME]` `refresh [--from] [--to]` |
+| server (on) | `list` `show` `logs` `stop` `start` `move NAME MACHINE [--copy]` `rm` |
+| site | `publish NAME [FOLDER\|PORT] [--on] [--dry-run] …` `list` `show` `logs` `env` `public` `private` `keep` `set` `rollback NAME [VERSION]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
+| artifact | `publish list show read diff get rollback rename keep asks answer rm restore` |
+| cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |
+| machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `clean (on) [--dry-run]` `rm NAME` |
+| phone | `send` `list` |
+| admin | `status` `open` `update [--back]` `agents` `settings [FILE]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |
+
+## Releases
+
+`cmd/release VERSION` builds a release into `dist/`, and `.github/workflows/release.yml` runs it for a tag `vX.Y.Z`. Assets, all at `https://github.com/getlynk/lynk/releases/download/vX.Y.Z/`:
+
+- `lynk-linux-amd64.gz`, `lynk-linux-arm64.gz`, `lynk-darwin-arm64.gz`, `lynk-darwin-amd64.gz`: the program alone. The page, skills and instructions are inside.
+- `checksums.txt`: the first line `lynk vX.Y.Z`, then `SHA256  NAME` of each unpacked program and of each `.gz`.
+- `checksums.txt.sig`: ed25519 signature of `checksums.txt`, base64. `node.PublicKey` checks it. An update refuses an older version unless a person asks to go back.
+- `licenses.txt`: [NOTICE.md](../NOTICE.md) and the licence texts of all Go modules in the program.
+- `install`: the install script. It checks the checksum, puts the program at `~/.local/bin/lynk` and runs `lynk machine setup`, or `lynk machine join HUB`.
+
+The workflow needs, in the repository's `release` environment: the secret `LYNK_SIGNING_KEY` and the variable `LYNK_PUBLIC_KEY`, both from `go run ./cmd/release key`,
+and for usage counts the variable `LYNK_POSTHOG_KEY`. Keep a copy of the signing key outside GitHub: without it, installed programs can't be updated any more.
+
+The document converter is the image `ghcr.io/getlynk/lynk-convert:vX.Y.Z`, built from the same programs by `convert/build`. GitHub makes a new package private: after the very first release, set it to public once.
+
+## Working on it
+
+- One owner per package. Types and function signatures in the first commit are the contract: add to them, don't rename or remove. A change that others must follow goes in the commit message under "Contract:".
+- Tests: `go test ./...`. Use `internal/testnet` for more than one machine. Before a release: `LYNK_MACHINES=1 go test ./test/machines -count=1 -v -timeout 40m` walks from the first install to the uninstall on three fresh Linux machines in Docker, in about a quarter of an hour. Never touch the real `~/.config/lynk`, the running LYNK, or services and containers you did not start.
+- A build with `GOOS=darwin GOARCH=arm64` and one with `GOOS=linux GOARCH=arm64` must pass, both with `CGO_ENABLED=0`.
+
+## Setup
+
+First machine: `curl -fsSL https://github.com/getlynk/lynk/releases/latest/download/install | sh` puts the program in place and runs `lynk machine setup`, a checklist that can stop and resume.
+Next machine: the same line with `join HUB`, as shown on the page. The hub gives the network key and the vault to any device of the tailnet that asks
+(not to containers, see Network), so there is no code to type and nothing to approve. It needs two machines, one always on; until then sites and crons say what is missing.
+`lynk machine doctor` checks everything setup did, repairs what it can and names the rest.
+
+Site settings record the source machine and folder for a repeat publish. Resolve ~/ on the machine that owns the path. Site show returns masked generated files and a list of backups. Env merges a file or stdin and removes keys with --rm. Domain prompts for missing choices in a terminal and returns DNS records and ports in JSON. Tokens can come from stdin. Removal reports what it kept.
+
+Site backups save the version, settings and data. Seal keys with the vault when available. Reuse complete and interrupted copies, check a share of records each day and name damaged files on restore. A lost host can be replaced from the backup. Leave the site stopped if it needs missing keys.
+
+One journal per site records staged, swapping, swapped or live. Reverse an interrupted swap. Finish a committed switch. Keep displaced files on each disk until site clean. Only show, logs and undo are available during recovery. Respect Compose stop_grace_period, defaulting to 60 seconds. Sites with host folders or backups keep data after expiry. A returning machine stops a site assigned elsewhere.
+
+List backups from small summaries. Check the manifest checksum before using it. Check records during transfer. Copy to the destination disks while serving, then stop for the changes. Save a recovered site as stopped before starting it. Retained copies belong to the machine and survive removal of site settings. A local update cannot interrupt a transfer.
+
+Site show JSON includes copies (machine, path, size, at, why) and state.progress (action, files, total_files, bytes, total_bytes, resumed). Sizes are in bytes.
