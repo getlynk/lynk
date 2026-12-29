@@ -4,7 +4,7 @@ Publish the original file. The Go viewers render notebooks, tables, Markdown, co
 
 Word, slides, spreadsheets, PDFs and media use a separate offline container. Without it, office documents are downloads and the page explains why. The hub reports `converter` with `state`, `image` and `why`. States are `missing`, `building`, `ready` and `no Docker`.
 
-The release runs `convert/build VERSION` with the two Linux programs in dist. It publishes one image for amd64 and arm64. The hub pulls the matching release. On Linux it can also build from the running program. A development build uses its local executable.
+The release runs `convert/build` for amd64 and for arm64, each on a machine of that kind, and publishes both as one image. The hub pulls the matching release. On Linux it can also build from the running program. A development build uses its local executable.
 
 Each document runs as an unprivileged user with no network, a read-only filesystem, no capabilities, no new privileges, 1,500 MiB of memory, three CPUs, 256 processes and a 600 MiB temporary filesystem. Only standard input and output cross the boundary. The outer timeout is 150 seconds.
 

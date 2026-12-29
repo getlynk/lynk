@@ -127,7 +127,7 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 The workflow builds the programs side by side, then waits for a person, signs and publishes. It needs the secret `LYNK_SIGNING_KEY` in the repository's `release` environment
 and the repository variable `LYNK_PUBLIC_KEY`, both from `go run ./cmd/release key`, and for usage counts the repository variable `LYNK_POSTHOG_KEY`. Keep a copy of the signing key outside GitHub: without it, installed programs can't be updated any more.
 
-The document converter is the image `ghcr.io/getlynk/lynk-convert:vX.Y.Z`, built from the same programs by `convert/build`. GitHub makes a new package private: after the very first release, set it to public once.
+The document converter is the image `ghcr.io/getlynk/lynk-convert:vX.Y.Z`, built from the same programs by `convert/build`, each half on a machine of its kind. GitHub makes a new package private: after the very first release, set it to public once.
 
 ## Working on it
 
