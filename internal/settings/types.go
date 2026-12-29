@@ -79,5 +79,21 @@ type Cron struct {
 	Readme  string `yaml:"-" json:"readme"` // crons/NAME.md
 }
 
+// Runner is runners/NAME.yaml: GitHub jobs that run on machines of the network. runners/NAME.Dockerfile is its own image, if it has one.
+type Runner struct {
+	Name     string   `yaml:"-" json:"name"`
+	Repo     string   `yaml:"repo" json:"repo"`                         // owner/name, or an organisation
+	Label    string   `yaml:"label" json:"label"`                       // what a workflow writes after runs-on
+	On       []string `yaml:"on,omitempty" json:"on,omitempty"`         // only these machines. None: any that has room
+	System   string   `yaml:"system,omitempty" json:"system,omitempty"` // linux, in a container, or mac, right on a Mac
+	Arch     string   `yaml:"arch,omitempty" json:"arch,omitempty"`     // amd64 or arm64. None: either
+	Most     int      `yaml:"most" json:"most"`                         // jobs at once, in the whole network
+	Cores    int      `yaml:"cores,omitempty" json:"cores,omitempty"`   // for one job
+	Memory   int      `yaml:"memory,omitempty" json:"memory,omitempty"` // for one job, in GB
+	NoDocker bool     `yaml:"no_docker,omitempty" json:"no_docker"`     // jobs get no Docker of their own
+	Public   bool     `yaml:"public,omitempty" json:"public"`           // the person allowed a public repository
+	Paused   bool     `yaml:"paused,omitempty" json:"paused"`
+}
+
 // Groups of machines, in the order people see them.
-var Groups = []string{"sites", "crons", "databases", "heavy", "ios", "android", "backup"}
+var Groups = []string{"sites", "crons", "databases", "runners", "heavy", "ios", "android", "backup"}

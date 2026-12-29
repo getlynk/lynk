@@ -44,7 +44,7 @@ lynk machine set studio --about "Use it for iOS builds. Sam works on it too"
 
 | Group | By itself on |
 |---|---|
-| `sites`, `databases` | always-on computers with Docker |
+| `sites`, `databases`, `runners` | always-on computers with Docker |
 | `crons`, `heavy`, `backup` | always-on computers |
 | `ios` | Macs with Xcode |
 | `android` | computers with the Android tools |

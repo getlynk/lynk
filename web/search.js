@@ -51,14 +51,14 @@ const searchContents = query => {
 
 function results() {
   const query = $('input', searchDialog).value.trim().toLowerCase();
-  const labels = { site: 'Site', art: 'Artifact', cron: 'Cron', server: 'Server', project: 'Project' };
+  const labels = { site: 'Site', art: 'Artifact', cron: 'Cron', runner: 'Runner', server: 'Server', project: 'Project' };
   const all = [
     ...snapshot.machines.map(host => [host.id, host.always ? 'server' : 'laptop', 'Machine']),
     ...Object.keys(snapshot.resources)
       .filter(id => !snapshot.resources[id].inside)
       .map(id => [
         id,
-        typeOf(id) === 'cron' ? 'calendar-clock' : symbol(id) || 'app-window',
+        { cron: 'calendar-clock', runner: 'workflow' }[typeOf(id)] || symbol(id) || 'app-window',
         labels[typeOf(id)] + (thing(id).stopped || thing(id).down ? ' · Stopped' : ''),
       ]),
   ];

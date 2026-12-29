@@ -18,7 +18,7 @@ system, the number of computers and these counts since the last upload.
 | `join` | A computer joined |
 | `update` | LYNK was updated |
 | `clean` | Cleanup ran |
-| `project`, `site`, `cron` | A project, site or cron was added |
+| `project`, `site`, `cron`, `runner` | A project, site, cron or runner was added |
 | `artifact` | An artifact was published |
 
 Zero counts are left out. The event has no names, paths, addresses, commands

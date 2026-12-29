@@ -80,8 +80,11 @@ type Need struct {
 	Group  string
 	Memory int64 // bytes it will roughly take
 	Disk   int64
-	Only   string   // the person said where: only checked
-	Not    []string // for example where it is now
+	Free   float64           // cores that must be idle now
+	Taken  map[string]int64  // memory promised a moment ago, which the reports don't show yet
+	Only   string            // the person said where: only checked
+	Unfit  map[string]string // machines that can't take it, and why
+	Not    []string          // for example where it is now
 }
 
 type Choice struct {
@@ -102,7 +105,10 @@ func groups(m settings.Machine, f Facts) map[string]Fits {
 		if a.Set == "" {
 			a.Set = "auto"
 		}
-		need := map[string][]string{"sites": {"docker"}, "databases": {"docker"}, "ios": {"xcode", "simulators"}, "android": {"android"}}[g]
+		need := map[string][]string{"sites": {"docker"}, "databases": {"docker"}, "runners": {"docker"}, "ios": {"xcode", "simulators"}, "android": {"android"}}[g]
+		if g == "runners" && f.OS == "darwin" {
+			need = nil // Mac jobs need no Docker
+		}
 		for _, k := range need {
 			if !f.Tools[k].OK {
 				a.Can = false
@@ -114,6 +120,8 @@ func groups(m settings.Machine, f Facts) map[string]Fits {
 		case a.Set == "deny":
 			a.Why = "turned off here"
 		case !a.Can:
+		case g == "runners" && f.Unplugged:
+			a.Why = "on battery"
 		case a.Set == "auto" && !m.AlwaysOn && g != "ios" && g != "android":
 			a.Why = "not always on. Set " + g + "=allow to use it"
 		default:
@@ -183,12 +191,15 @@ func choose(ms []settings.Machine, looks map[string]node.Look, need Need) (Choic
 			o.Why = "another machine was requested"
 		case slices.Contains(need.Not, m.Name):
 			o.Why = "excluded for this job"
+		case need.Unfit[m.Name] != "":
+			o.Why = need.Unfit[m.Name]
 		case !ok || l.Away:
 			o.Why = "away"
 		case !l.Part("machine", &f):
 			o.Why = "waiting for a report"
 		default:
 			a := groups(m, f)[need.Group]
+			f.MemFree -= need.Taken[m.Name]
 			switch {
 			case need.Group != "" && !a.Use:
 				o.Why = a.Why
@@ -196,6 +207,8 @@ func choose(ms []settings.Machine, looks map[string]node.Look, need Need) (Choic
 				o.Why = "too little free memory"
 			case f.DiskFree < need.Disk:
 				o.Why = "too little disk space"
+			case float64(f.Cores)*(1-f.Busy) < need.Free:
+				o.Why = "too busy"
 			default:
 				cpu := float64(f.Cores) * (1 - f.Busy)
 				mem, disk := float64(f.MemFree-need.Memory)/1e9, float64(f.DiskFree-need.Disk)/1e9

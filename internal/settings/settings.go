@@ -155,6 +155,33 @@ func (f Files) Crons() []Cron {
 	return out
 }
 
+func (f Files) Runner(name string) (r Runner, err error) {
+	err = f.Read("runners", name, &r)
+	r.Name = name
+	return r, err
+}
+
+func (f Files) Runners() []Runner {
+	var out []Runner
+	for _, n := range f.Names("runners") {
+		if r, err := f.Runner(n); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// RunsJobs says whether GitHub jobs may come to a machine: code that nobody here has looked at.
+func (f Files) RunsJobs(m Machine) bool {
+	for _, r := range f.Runners() {
+		set := m.Groups["runners"]
+		if (len(r.On) == 0 || slices.Contains(r.On, m.Name)) && (set == "allow" || set == "prefer" || set != "deny" && m.AlwaysOn) {
+			return true
+		}
+	}
+	return false
+}
+
 // checks are what modules say about the files of their folder, before anything is saved.
 var checks = map[string]func(Files, string) error{}
 

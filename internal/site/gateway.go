@@ -87,8 +87,17 @@ func Asker(n *node.Node, r *http.Request) (ip string, hosts bool, err error) {
 		return "", false, errors.New("no tailnet address from the gateway")
 	}
 	f := n.Settings()
+	var strangers []settings.Machine // they run containers that may not reach the controls
 	for _, s := range All(f) {
 		m, _ := f.Machine(s.On)
+		strangers = append(strangers, m)
+	}
+	for _, m := range f.Machines() {
+		if f.RunsJobs(m) {
+			strangers = append(strangers, m)
+		}
+	}
+	for _, m := range strangers {
 		if hostIP(m.Address) == ip {
 			return ip, true, nil
 		}
@@ -99,9 +108,8 @@ func Asker(n *node.Node, r *http.Request) (ip string, hosts bool, err error) {
 		if e != nil {
 			return ip, true, nil
 		}
-		for _, s := range All(f) {
-			m, _ := f.Machine(s.On)
-			if device == s.On || device == strings.Split(m.Host, ".")[0] {
+		for _, m := range strangers {
+			if device == m.Name || device == strings.Split(m.Host, ".")[0] {
 				return ip, true, nil
 			}
 		}

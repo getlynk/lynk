@@ -260,7 +260,11 @@ func (p *page) snapshot() map[string]any {
 	for _, x := range crons {
 		descriptions[x.When], _ = cron.Describe(x.When)
 	}
-	return map[string]any{"channels": channels, "network": n, "machines": f.Machines(), "looks": p.looks(), "groups": settings.Groups, "sites": sites, "addresses": addresses, "passwords": protected, "projects": projects, "crons": crons, "descriptions": descriptions, "jobs": jobs, "rev": f.Rev, "origin": p.origin}
+	runners := []map[string]any{}
+	for _, r := range f.Runners() {
+		runners = append(runners, map[string]any{"runner": r, "dockerfile": f.Data["runners/"+r.Name+".Dockerfile"]})
+	}
+	return map[string]any{"runners": runners, "channels": channels, "network": n, "machines": f.Machines(), "looks": p.looks(), "groups": settings.Groups, "sites": sites, "addresses": addresses, "passwords": protected, "projects": projects, "crons": crons, "descriptions": descriptions, "jobs": jobs, "rev": f.Rev, "origin": p.origin}
 }
 func (p *page) state(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

@@ -247,7 +247,7 @@ func (p *page) guard(next http.Handler, content bool) http.Handler {
 		}
 		bootstrap := r.Method == "GET" && (r.URL.Path == "/open" || r.URL.Path == "/open.js")
 		if hosts && !bootstrap && !p.allowed(r, ip) {
-			http.Error(w, "This machine hosts sites. Run lynk admin open.", 403)
+			http.Error(w, "This machine runs sites or GitHub jobs. Run lynk admin open.", 403)
 			return
 		}
 		r = r.Clone(r.Context())

@@ -33,7 +33,7 @@ func enabled(n *node.Node) bool {
 // Count drops arbitrary dimensions and unknown events. Never wait for another writer or the network.
 func Count(n *node.Node, event string, _ map[string]any) {
 	switch event {
-	case "start", "setup", "join", "update", "clean", "project", "site", "cron", "artifact":
+	case "start", "setup", "join", "update", "clean", "project", "site", "cron", "runner", "artifact":
 	default:
 		return
 	}
@@ -56,7 +56,7 @@ func payload(n *node.Node) map[string]any {
 		return nil
 	}
 	counts := map[string]int64{}
-	for _, k := range []string{"start", "setup", "join", "update", "clean", "project", "site", "cron", "artifact"} {
+	for _, k := range []string{"start", "setup", "join", "update", "clean", "project", "site", "cron", "runner", "artifact"} {
 		if s, e := os.Stat(n.State("counts", k)); e == nil && s.Mode().IsRegular() && s.Size() > 0 {
 			counts[k] = s.Size()
 		}
@@ -141,7 +141,7 @@ func Start(d *node.Daemon) {
 		if !d.IsHub() || old.Rev == "" {
 			return
 		}
-		for _, k := range []string{"project", "site", "cron"} {
+		for _, k := range []string{"project", "site", "cron", "runner"} {
 			for _, name := range next.Names(k + "s") {
 				p := k + "s/" + name + ".yaml"
 				if old.Data[p] == "" {

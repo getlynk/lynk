@@ -251,6 +251,7 @@ function start(req, label) {
       machine: 'LYNK will forget the machine. Its files stay on disk.',
       site: 'LYNK will forget this site. Its data stays on the machine and in the backups.',
       project: 'LYNK will stop managing this project. Existing checkouts stay on disk.',
+      runner: 'GitHub no longer sends jobs with this label here. Workflows that ask for it wait until you change them.',
       cron: 'The schedule and readme will be removed. Run history stays available.',
     }[req.argv[0]];
   const about = {
@@ -712,12 +713,95 @@ function keys([machine, name]) {
   f.verb.onchange();
 }
 
-async function output([name, id]) {
-  const req = order('cron', 'logs', name, '--id', id);
+function runner(name) {
+  const x = thing('runner:' + name) || {};
+  const machines = Object.fromEntries((x.on || []).map(m => [m, true]));
+  const form = editor(
+    name ? 'Edit runner' : 'Add a runner',
+    nameField(name, !!name) +
+      field('Repository or organisation', 'repo', x.repo, required + ' list="repos" placeholder="OWNER/NAME"') +
+      '<datalist id="repos">' +
+      s.projects.map(p => `<option value="${e(p.repo.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, ''))}">`).join('') +
+      '</datalist>' +
+      select(
+        'Jobs run',
+        'system',
+        [
+          ['linux', 'On Linux, each in a fresh container'],
+          ['mac', 'On a Mac, for Xcode and simulators'],
+        ],
+        x.system
+      ) +
+      field('Label', 'label', x.label || 'lynk', required) +
+      '<p id="use"></p>' +
+      field('Jobs at the same time', 'most', x.most || 2, 'type="number" min="1" max="100" required') +
+      '<fieldset class="picks"><legend>Machines</legend><p>None chosen: any with room.</p>' +
+      names()
+        .map(m => `<label><input type="checkbox" name="on" value="${e(m)}" ${machines[m] ? 'checked' : ''}>${e(m)}</label>`)
+        .join('') +
+      '</fieldset>' +
+      '<details><summary>More options</summary>' +
+      field('Processor cores for one job', 'cores', x.cores ?? 4, 'type="number" min="0" required') +
+      field('Memory for one job, GB', 'memory', x.memory ?? 8, 'type="number" min="0" required') +
+      select('Processor', 'arch', [['any', 'Either kind'], 'amd64', 'arm64'], x.arch) +
+      select(
+        'Docker in jobs',
+        'docker',
+        [
+          ['on', 'Yes, its own'],
+          ['off', 'No'],
+        ],
+        x.no_docker ? 'off' : 'on'
+      ) +
+      area('Your own tools, a Dockerfile', 'dockerfile', x.dockerfile) +
+      select(
+        'Public repositories',
+        'public',
+        [
+          ['no', 'Refuse'],
+          ['yes', 'Allow'],
+        ],
+        x.public ? 'yes' : 'no'
+      ) +
+      '<p>In a public repository strangers can propose code that then runs on your machines. Let GitHub ask you first: Settings, Actions, General, “Require approval for all external contributors”.</p>' +
+      '</details>',
+    v => {
+      const on = [...modal.querySelectorAll('[name=on]:checked')].map(i => i.value);
+      return {
+        argv: [
+          'runner',
+          name ? 'set' : 'add',
+          v.name,
+          ...['repo', 'label', 'system', 'most', 'cores', 'memory', 'docker', 'public'].flatMap(k => ['--' + k, v[k]]),
+          ...(name || v.arch !== 'any' ? ['--arch', v.arch] : []),
+          ...(on.length ? on : name ? ['any'] : []).flatMap(m => ['--on', m]),
+          ...(v.dockerfile.trim() ? ['--dockerfile', '-'] : name ? ['--dockerfile', 'none'] : []),
+        ],
+        ...(v.dockerfile.trim() ? { stdin: v.dockerfile } : {}),
+      };
+    }
+  );
+  const f = form.elements;
+  f.dockerfile.placeholder = 'FROM lynk-runner\nRUN apt-get update && apt-get install -y ffmpeg';
+  const hint = () => {
+    $('#use', form).textContent = 'In a workflow: runs-on: ' + f.label.value;
+  };
+  f.label.oninput = hint;
+  f.system.onchange = () => {
+    if (['lynk', 'lynk-mac'].includes(f.label.value)) f.label.value = f.system.value === 'mac' ? 'lynk-mac' : 'lynk';
+    hint();
+    form.oninput();
+  };
+  hint();
+}
+
+async function output([noun, name, id]) {
+  const req = order(noun, 'logs', name, '--id', id);
   box('Run output', '<pre>' + e(command(req)) + '</pre><pre class="output" role="log">Loading…</pre>');
   const log = $('.output', modal);
   for (;;) {
-    const live = thing('cron:' + name)?.state.running?.id === id;
+    const x = thing(noun + ':' + name);
+    const live = noun === 'cron' ? x?.state.running?.id === id : x?.runs.some(r => r.id === id);
     const result = await execute(req);
     if (!modal.open || !log.isConnected) return;
     log.textContent = result.text;
@@ -1030,6 +1114,7 @@ const actions = {
   format,
   history,
   replay,
+  runner,
   cron: name => cron(name),
   duplicate: name => cron(name, true),
   site,

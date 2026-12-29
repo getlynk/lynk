@@ -243,7 +243,7 @@ let fetching = false;
 function prepare(data) {
   const resources = { ...artifacts };
   const gb = bytes => +(bytes / 2 ** 30).toFixed(1);
-  for (const key of ['projects', 'sites', 'crons', 'jobs', 'machines']) data[key] ||= [];
+  for (const key of ['projects', 'sites', 'crons', 'runners', 'jobs', 'machines']) data[key] ||= [];
   for (const m of data.machines) {
     const look = data.looks[m.name];
     const parts = look?.parts || {};
@@ -287,6 +287,18 @@ function prepare(data) {
       const state = data.looks[entry.on]?.parts?.[type + 's']?.[entry.name] || {};
       resources[type + ':' + entry.name] = { ...entry, type, state, machine: entry.on };
     }
+  // The hub knows the jobs, each machine what runs there.
+  const told = data.looks[data.network.hub]?.parts?.runners?.states || {};
+  for (const { runner, dockerfile } of data.runners)
+    resources['runner:' + runner.name] = {
+      ...runner,
+      dockerfile,
+      type: 'runner',
+      state: { jobs: [], ...told[runner.name] },
+      runs: data.machines.flatMap(m =>
+        m.online ? (m.parts.runners?.runs || []).filter(r => r.runner === runner.name) : []
+      ),
+    };
   return { ...data, resources, doing: {}, now: revision };
 }
 

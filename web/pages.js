@@ -207,6 +207,7 @@ export function drawSidebar() {
           ${nav('sites', 'globe', 'Sites')}
           ${nav('artifacts', 'file-text', 'Artifacts', waiting.news.length ? 'fresh' : '')}
           ${nav('crons', 'calendar-clock', 'Crons')}
+          ${nav('runners', 'workflow', 'Runners')}
           ${nav('projects', 'app-window', 'Projects')}
           ${nav('servers', 'server', 'Servers')}
           ${nav('commands', 'history', 'Commands')}

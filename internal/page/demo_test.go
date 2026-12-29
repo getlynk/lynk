@@ -25,6 +25,7 @@ import (
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/project"
+	"github.com/getlynk/lynk/internal/runner"
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/site"
 	"github.com/getlynk/lynk/internal/t3"
@@ -153,6 +154,12 @@ func demoData(p *page, setup bool) *demo {
 			add("env", project.Env{"orchard": {Shared: 3, Missing: []string{"REGION"}}})
 			add("databases", project.Databases{"orchard": {{Name: "lynk_named_spring_copy", Size: 12 << 20, From: now}, {Name: "lynk_tree_test", For: "/demo/worktrees/harvest", Dir: "worktrees/harvest", From: now}, {Name: "lynk_base", From: now}}})
 			add("crons", cron.Told{"daily-report": {Next: now.Add(time.Hour), Last: []cron.Run{{ID: "last", Start: now.Add(-time.Hour), End: now, By: "schedule"}}}})
+			job := runner.Job{Run: "orchard-k2m4", Machine: "hub", Repo: "garden/orchard", Name: "test", Workflow: "checks", Link: "https://github.com/garden/orchard/actions/runs/1", Start: now.Add(-time.Minute)}
+			done := job
+			done.Run, done.End, done.Result, done.Start = "orchard-a1b2", now.Add(-50*time.Minute), "succeeded", now.Add(-54*time.Minute)
+			add("runners", runner.Told{Runs: []runner.Run{{ID: job.Run, Runner: "orchard", Machine: "hub", Since: job.Start, State: "running"}}, States: map[string]runner.State{
+				"orchard": {Listening: true, Waiting: 1, Why: "2 at once is the limit", Jobs: []runner.Job{job, done}},
+				"phone":   {Problem: "GitHub does not let hub manage runners of garden/phone. You must be an admin there."}}})
 			var steps []site.Step
 			for i, title := range []string{"Upload", "Build", "Start", "Check", "Switch"} {
 				start := now.Add(time.Duration(i-5) * 2 * time.Second)
@@ -169,6 +176,9 @@ func demoData(p *page, setup bool) *demo {
 	if !setup {
 		f["projects/orchard.yaml"] = settings.Encode(project.Project{Database: &project.Database{Key: "DB_URL"}, Live: true, Services: []project.Service{{Name: "Orchard API", Port: 3030}}, Repo: "garden/orchard", Dir: "code/orchard"})
 		f["sites/orchard.yaml"] = settings.Encode(site.Site{On: "hub", Kind: "container", Port: 9080, Inner: 8080, Health: "/ready", Backup: &site.Backup{When: "0 3 * * *", To: "studio"}, Service: "web", Data: []site.Folder{{Host: "/demo/own/orchard", Inside: "/data"}}, Version: 2, Public: true})
+		f["runners/orchard.yaml"] = settings.Encode(settings.Runner{Repo: "garden/orchard", Label: "lynk", Most: 2, Cores: 4, Memory: 8})
+		f["runners/orchard.Dockerfile"] = "FROM lynk-runner\nRUN apt-get update && apt-get install -y ffmpeg\n"
+		f["runners/phone.yaml"] = settings.Encode(settings.Runner{Repo: "garden/phone", Label: "lynk-mac", Most: 1, System: "mac", On: []string{"studio"}})
 		for i := range 17 {
 			name := "daily-report"
 			if i != 0 {

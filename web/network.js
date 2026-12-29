@@ -51,6 +51,18 @@ const cronRows = items =>
       );
     })
   );
+const runnerState = x => {
+  const { problem, listening, waiting, jobs } = x.state;
+  const busy = x.runs.filter(r => r.state !== 'failed').length;
+  if (problem) return 'Needs a look';
+  if (busy || waiting)
+    return [busy && busy + ' running', waiting && waiting + ' waiting'].filter(Boolean).join(' · ');
+  if (x.paused) return 'Paused';
+  if (!listening) return 'Connecting';
+  return jobs[0] ? jobs[0].result + ' · ' + time(jobs[0].end) : 'No jobs yet';
+};
+const runnerRows = items =>
+  join(items.map(x => row('runner:' + x.name, x.name, x.repo + ' · runs-on: ' + x.label, runnerState(x))));
 const items = type => idsOf(type).map(thing);
 const servers = () =>
   join(
@@ -147,6 +159,8 @@ function home() {
   for (const x of items('cron'))
     if (x.state.problem || x.state.last?.[0]?.exit)
       issues.push(line(x.name, x.state.problem || outcome(x.state.last[0]), go('Runs', 'cron:' + x.name)));
+  for (const x of items('runner'))
+    if (x.state.problem) issues.push(line(x.name, x.state.problem, go('Details', 'runner:' + x.name)));
   for (const x of items('site')) {
     const st = x.state;
     const why = ['failed', 'unhealthy', 'waiting'].includes(st.state) ? st.text || st.state : st.disk_error ? badDisk : '';
@@ -291,6 +305,7 @@ const groups = {
   sites: 'Sites',
   crons: 'Crons',
   databases: 'Databases',
+  runners: 'GitHub jobs',
   heavy: 'Heavy work',
   ios: 'iOS builds',
   android: 'Android builds',
@@ -301,6 +316,7 @@ const purposes = {
   sites: ['Runs the websites and apps you publish', 'machines that are always on and have Docker'],
   crons: ['Runs your scheduled commands', 'machines that are always on'],
   databases: ['Gets fresh copies of project databases for development', 'machines that are always on and have Docker'],
+  runners: ['Runs GitHub Actions jobs of the repositories you choose', 'machines that are always on and have Docker'],
   heavy: ['Agents send long builds, installs and test runs here', 'machines that are always on'],
   ios: ['Agents build and try iPhone apps here', 'Macs with Xcode'],
   android: ['Agents build and try Android apps here', 'machines with the Android tools'],
@@ -444,6 +460,72 @@ function machinePage(m) {
 const link = url =>
   /^(https?|t3):\/\//i.test(url) ? `<a class="sb" href="${e(url)}" rel="noopener" target="_blank">Open</a>` : '';
 const badDisk = 'Its disk reported errors. Back it up now. If that fails, move it to another machine.';
+function runnerPage(x) {
+  const c = (label, verb, ...a) => run(label, ['runner', verb, x.name, ...a]);
+  const { problem, waiting, why, jobs } = x.state;
+  const size = [x.cores && x.cores + ' cores', x.memory && x.memory + ' GB memory'].filter(Boolean).join(', ');
+  const took = j => (j.start && j.end ? Math.round((Date.parse(j.end) - Date.parse(j.start)) / 1000) + ' s' : '');
+  return (
+    detail('runners', x) +
+    line(
+      x.repo,
+      runnerState(x),
+      c(x.paused ? 'Resume' : 'Pause', x.paused ? 'start' : 'stop') + link('https://github.com/' + x.repo)
+    ) +
+    (problem ? line('Needs a look', problem) : '') +
+    (waiting ? line(waiting + ' waiting', why) : '') +
+    group(button('Edit', 'runner', x.name), history()) +
+    section(
+      'Jobs',
+      join([
+        // A runner that prepares, or did not start, has no job yet.
+        ...x.runs
+          .filter(r => !jobs.some(j => j.run === r.id))
+          .map(r =>
+            line(
+              { preparing: 'Preparing', running: 'Waiting for its job', failed: 'Did not start' }[r.state],
+              [r.machine, time(r.since), r.problem].filter(Boolean).join(' · ')
+            )
+          ),
+        ...jobs.map(j =>
+          line(
+            j.workflow + ' · ' + j.name,
+            [x.repo === j.repo ? '' : j.repo, j.machine, j.result ? j.result[0].toUpperCase() + j.result.slice(1) : 'Running', time(j.start), took(j)]
+              .filter(Boolean)
+              .join(' · '),
+            (j.run && j.machine ? button('Output', 'output', ['runner', x.name, j.run]) : '') + link(j.link)
+          )
+        ),
+      ]) || line('No jobs yet', 'They appear here when a workflow asks for ' + x.label + '.')
+    ) +
+    section(
+      'Use it',
+      line(
+        'runs-on: ' + x.label,
+        'Write this in a workflow, .github/workflows/NAME.yml, in ' +
+          (x.repo.includes('/') ? 'this repository.' : 'any private repository of ' + x.repo + '.')
+      )
+    ) +
+    section(
+      'Where',
+      line(
+        x.on?.join(', ') || 'Any machine with room',
+        [
+          x.system === 'mac' ? 'Right on a Mac, as you' : 'A fresh Linux container for every job',
+          x.arch,
+          'At most ' + x.most + ' at once',
+          x.system === 'mac' ? '' : size,
+          x.system !== 'mac' && (x.no_docker || x.public) ? 'Without Docker' : '',
+          x.public ? 'Public repository allowed' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      )
+    ) +
+    (x.dockerfile ? section('Its own tools', '<pre class="output">' + e(x.dockerfile) + '</pre>') : '') +
+    separate(c('Remove', 'rm'))
+  );
+}
 function cronPage(x) {
   const c = (label, verb, ...a) => run(label, ['cron', verb, x.name, ...a]);
   return (
@@ -491,7 +573,7 @@ function cronPage(x) {
               ]
                 .filter(Boolean)
                 .join(' · '),
-              button('Output', 'output', [x.name, r.id])
+              button('Output', 'output', ['cron', x.name, r.id])
             )
           )
       ) || line('No runs yet', 'Output will appear here.')
@@ -795,11 +877,15 @@ const pages = {
   crons: () =>
     head('Crons', button('Create a cron', 'cron')) +
     (cronRows(items('cron')) || empty('No crons', alone('Crons') || 'Schedule a command to run here.')),
+  runners: () =>
+    head('Runners', button('Add a runner', 'runner')) +
+    (runnerRows(items('runner')) ||
+      empty('No runners', 'Run the GitHub Actions jobs of your repositories on your own machines.')),
   commands: () =>
     head('Commands') +
     (commandRows() || empty('No commands yet', 'Commands started here will appear as they run.')),
 };
-const details = { cron: cronPage, site: sitePage, project: projectPage, server: serverPage };
+const details = { cron: cronPage, runner: runnerPage, site: sitePage, project: projectPage, server: serverPage };
 export const validPage = k =>
   Object.hasOwn(pages, k) || !!machine(k) || Object.hasOwn(details, s.resources[k]?.type);
 export function networkPage() {

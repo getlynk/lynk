@@ -11,7 +11,7 @@ One Go program, `lynk`, on every machine.
 - **One pool.** No machine has a fixed job. Work goes to a machine that can do it and has the most room. No fixed orders.
 - **Every button runs a command.** The page calls the same command an agent would, through `POST /api/run`. There is no second API for actions.
 - **Nothing hidden.** What LYNK detects, decides and generates can be shown: why this machine, which route, which container, which file.
-- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
+- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
 - No Python. The page is plain JavaScript without a build step. No owner names, addresses or projects in the code; tests use made-up ones.
 - Simple code. Few packages, few dependencies, comments only for what is surprising. Plain English in every message, and say what to do next.
 
@@ -22,7 +22,7 @@ One Go program, `lynk`, on every machine.
 | `lynk admin serve` | every machine | the daemon: peers, reports, crons, upkeep, keys, projects, watching. On the hub also the page, the artifact store and the settings |
 | `lynk admin gateway` | every machine that shows something | Caddy, built in: HTTPS for the page and for sites. Separate, so that an update of the daemon does not cut traffic |
 
-Both are user services: systemd user units with lingering, LaunchAgents on macOS. Cron jobs outlive a restart of the daemon.
+Both are user services: systemd user units with lingering, LaunchAgents on macOS. Cron jobs and GitHub jobs outlive a restart of the daemon.
 
 ## Network
 
@@ -30,7 +30,7 @@ Both are user services: systemd user units with lingering, LaunchAgents on macOS
   Every request carries the **network key**, which a machine gets when it joins. There is no SSH between machines.
   `POST /run` runs a command there and streams what it prints. `GET /look?follow` streams what the machine looks like, `GET /settings?after=REV` waits for newer settings. Modules add their own paths to `Daemon.Mux`.
 - **The page** is on the hub at `https://HOST:8445`, published content on `:8444`, another origin. Any device on the tailnet may use it, without signing in.
-  One exception keeps containers out: a request that comes from a machine which hosts sites needs the network key or the cookie that `lynk admin open` sets.
+  One exception keeps containers out: a request that comes from a machine which hosts sites or runs GitHub jobs needs the network key or the cookie that `lynk admin open` sets.
   Writes need the header `X-Lynk: 1` and an Origin of the page itself.
 - **T3 Code** of each machine is on `https://HOST:8443`, tailnet only, with its own pairing. Browsers send cookies to every port of a machine, so the gateway keeps
   the sign-ins of the page and of T3 away from sites.
@@ -48,6 +48,7 @@ machines/NAME.yaml    address, always on, groups, watched services, backup check
 projects/NAME.yaml    repositories, install, services, database
 sites/NAME.yaml       a permanent or temporary site and where it runs
 crons/NAME.yaml       and crons/NAME.md, its readme
+runners/NAME.yaml     whose GitHub jobs run here, and runners/NAME.Dockerfile, its own tools
 agents/AGENTS.md      the owner's own rules for agents, added after the short part LYNK writes
 agents/MACHINE.md     more of them, for one machine
 skills/  bin/         the owner's own skills and scripts
@@ -74,6 +75,7 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/node` | who this machine is, paths, peers, the daemon and what modules hook into |
 | `internal/machine` | facts, groups, placement, join, doctor, services, update, watching, cleanup |
 | `internal/cron` | schedules, runs, history, notifications |
+| `internal/runner` | GitHub jobs: listening for them on the hub, one runner per job on a machine |
 | `internal/site` | detection, plan, deploy, versions, gateway, domain setup, site data and its backup |
 | `internal/project` | projects, vault and `.env` files, databases, dev servers |
 | `internal/artifact` | store, viewers, converter, commands, MCP, delivery of asks, backup and recovery |
@@ -86,12 +88,12 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/testnet` | a network of several daemons on one computer, for tests |
 
 A module exports `Commands() []cli.Command` and `Start(*node.Daemon)`; `cmd/lynk` puts them together. Modules use each other only through exported functions.
-What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, nothing else.
+What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `runner.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, nothing else.
 
 ## Machine groups
 
-`sites crons ios android databases heavy backup`, each `auto`, `allow`, `prefer` or `deny` per machine. Facts are detected and never edited.
-Eligible = the tools are there, and (`allow` or `prefer`, or `auto` and the default says yes). Defaults: sites, crons, databases, heavy, backup on always-on machines; ios and android where the tools are.
+`sites crons databases runners heavy ios android backup`, each `auto`, `allow`, `prefer` or `deny` per machine. Facts are detected and never edited.
+Eligible = the tools are there, and (`allow` or `prefer`, or `auto` and the default says yes). Defaults: sites, crons, databases, runners, heavy, backup on always-on machines; ios and android where the tools are.
 Among eligible and reachable machines the one with the most free room wins; `prefer` breaks near ties. Placed work stays.
 
 ## Commands
@@ -107,6 +109,7 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | site | `publish NAME [FOLDER\|PORT] [--on] [--dry-run] …` `list` `show` `logs` `env` `public` `private` `keep` `set` `rollback NAME [VERSION]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
 | artifact | `publish list show read diff get rollback rename keep asks answer rm restore` |
 | cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |
+| runner | `add NAME [--repo OWNER/NAME\|ORGANISATION] [--label] [--on] [--system linux\|mac] [--arch] [--most] [--cores] [--memory] [--dockerfile FILE] [--docker on\|off] [--public yes\|no]` `set NAME …` `list` `show` `logs NAME [--id]` `stop` `start` `rm NAME [--now]` |
 | machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `clean (on) [--dry-run]` `rm NAME` |
 | phone | `send` `list` |
 | admin | `status` `open` `update [--back]` `agents` `settings [FILE]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |

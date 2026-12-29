@@ -19,12 +19,13 @@ import (
 	"github.com/getlynk/lynk/internal/notify"
 	"github.com/getlynk/lynk/internal/page"
 	"github.com/getlynk/lynk/internal/project"
+	"github.com/getlynk/lynk/internal/runner"
 	"github.com/getlynk/lynk/internal/site"
 	"github.com/getlynk/lynk/internal/telemetry"
 )
 
 func commands() cli.Commands {
-	return slices.Concat(project.Commands(), site.Commands(), artifact.Commands(), cron.Commands(), machine.Commands(),
+	return slices.Concat(project.Commands(), site.Commands(), artifact.Commands(), cron.Commands(), runner.Commands(), machine.Commands(),
 		notify.Commands(), page.Commands(), telemetry.Commands(), []cli.Command{{
 			Noun: "admin", Verb: "serve", Summary: "what runs in the background on every machine", Hidden: true, Run: serve,
 		}})
@@ -36,6 +37,7 @@ func serve(c *cli.Ctx) error {
 	notify.Start(d)
 	project.Start(d)
 	cron.Start(d)
+	runner.Start(d)
 	site.Start(d)
 	page.Start(d, artifact.Start(d))
 	telemetry.Start(d)
