@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Repo is the original, on the hub: a Git repository without a working folder. Everything is read from a commit and a change
@@ -199,11 +200,23 @@ func (r *Repo) commit(ctx context.Context, base, by, why string, files map[strin
 	if base == "" {
 		base = strings.Repeat("0", len(next)) // there must be none yet
 	}
-	if _, err := r.git(ctx, "", nil, "update-ref", "HEAD", next, base); err != nil {
+	for begin := time.Now(); ; {
+		_, err := r.git(ctx, "", nil, "update-ref", "HEAD", next, base)
+		if err == nil {
+			break
+		}
 		if at, e := r.line(ctx, "", nil, "rev-parse", "--verify", "HEAD"); e == nil && at != base {
 			return "", errMoved
 		}
-		return "", err
+		// Git does not wait for HEAD while another save has it.
+		if !strings.Contains(err.Error(), "HEAD.lock") || time.Since(begin) > 5*time.Second {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	_, _ = r.git(ctx, "", nil, "gc", "--auto", "-q")
 	return next, nil
