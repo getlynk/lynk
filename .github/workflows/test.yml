@@ -4,7 +4,7 @@ on:
   push: { branches: [main] }
   pull_request: { paths-ignore: ["docs/**", "brand/**", "*.md"] }
 permissions: { contents: read }
-concurrency: { group: "test-${{ github.ref }}", cancel-in-progress: true } # only the newest push counts
+concurrency: { group: "test-${{ github.event_name }}-${{ github.ref }}", cancel-in-progress: true } # only the newest push counts; a merged pull request has the ref of main
 jobs:
   test:
     strategy:
