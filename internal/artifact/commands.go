@@ -38,7 +38,7 @@ func Commands() []cli.Command {
 	offset, limit := n("--offset", "skip this many characters"), n("--limit", "at most this many characters")
 	out := o("--output", "PATH", "where to save it, or - for stdout")
 	out.Short = "-o"
-	add("publish", "publish a file or folder for 30 days", w("path", "PATH", "- reads a pipe with --as"), o("--title", "TEXT", "default to the heading or file name"), o("--to", "LINK", "add a version, with /v/N to check the last version"), note, o("--recipe", "TEXT", "how to make it again, or @FILE"), o("--from", "SOURCE", "a file, link or web address").Several(), days, y("--keep", "never expire"), o("--answers", "ASK", "the request it answers"), o("--as", "NAME", "file name"), o("--entry", "FILE", "open this file first"), hidden, y("--allow-secrets", "the match is a false alarm"))
+	add("publish", "publish a file or folder for 7 days by default", w("path", "PATH", "- reads a pipe with --as"), o("--title", "TEXT", "default to the heading or file name"), o("--to", "LINK", "add a version, with /v/N to check the last version"), note, o("--recipe", "TEXT", "how to make it again, or @FILE"), o("--from", "SOURCE", "a file, link or web address").Several(), days, y("--keep", "never expire"), o("--answers", "ASK", "the request it answers"), o("--as", "NAME", "file name"), o("--entry", "FILE", "open this file first"), hidden, y("--allow-secrets", "the match is a false alarm"))
 	add("list", "search titles and contents", w("words", "WORDS", "").Maybe().Several(), y("--trash", "search the trash"), n("--limit", "most to list").Or("50"))
 	add("show", "show versions, files, sources and requests", link)
 	add("read", "read the contents and recipe", link, w("file", "FILE", "only this file").Maybe(), offset, limit)
@@ -49,7 +49,7 @@ func Commands() []cli.Command {
 	add("keep", "keep forever or set a lifetime", link, days)
 	add("asks", "list requests", link.Maybe(), y("--all", "include finished requests"))
 	add("answer", "close a request with a message", w("ask", "ASK", ""), w("text", "TEXT", ""), y("--done", "mark it done instead of declining"))
-	add("rm", "move to the trash for 30 days", link)
+	add("rm", "move to the trash for up to 30 days", link)
 	add("restore", "bring back from the trash", link)
 	return append(all, backupCommand, recoverCommand, convert.Command, cli.Command{Noun: "admin", Verb: "mcp", Summary: "serve the artifact tools over standard input and output", Run: mcp})
 }
@@ -63,12 +63,16 @@ func (x client) call(method, path string, in, out any) error {
 	err := x.JSON(x.Context, x.Settings().Network().Hub, method, "/artifact/api/"+path, in, out)
 	var f *node.Failed
 	var msg struct {
-		Error  string
-		Latest int
+		Error   string
+		Latest  int
+		Missing store.Missing
 	}
 	if errors.As(err, &f) && json.Unmarshal([]byte(f.Text), &msg) == nil && msg.Error != "" {
 		if msg.Latest > 0 {
 			return store.Conflict{Latest: msg.Latest}
+		}
+		if len(msg.Missing) > 0 {
+			return msg.Missing
 		}
 		return errors.New(msg.Error)
 	}
@@ -142,7 +146,7 @@ func command(c *cli.Ctx, verb string) error {
 		c.Say("%s\nversion %d", item.Link, item.Latest)
 		return nil
 	case "rm":
-		return change("DELETE", p, "in the trash for 30 days", nil)
+		return change("DELETE", p, "in the trash for up to 30 days unless space is needed", nil)
 	case "restore":
 		return change("POST", p+"/restore", "restored", nil)
 	case "rename":

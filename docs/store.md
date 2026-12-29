@@ -16,7 +16,11 @@ A folder opens at index.html, index.md or README.md when present. A single page 
 
 The client hashes each file, asks which objects are missing and uploads only those. A retry reuses the request ID. The store checks each hash and records the version and its audit entry together. A stale base returns HTTP 409 with `latest`. The limits are 5,000 files per version, 5 GiB per file, 50 GiB for stored objects and 5 GiB of free disk space.
 
-Links follow the newest version. Append `/v/N` to pin one. A rollback makes a new version. Expiration moves the artifact into the trash for 30 days. Permanent deletion removes unshared bytes and generated files. Previous backups can retain them for up to 30 days.
+Links follow the newest version. Append `/v/N` to pin one. A rollback makes a new version. New links expire after 7 days by default. Use `--days N` to choose another interval or `--keep` to prevent expiry. Each new version restarts the link's saved interval. Existing links keep their settings.
+
+Expiry and `lynk artifact rm` move artifacts to the trash for up to 30 days. Use `lynk artifact restore LINK` to bring one back. Restored links get at least 7 days. Longer intervals and `--keep` still apply.
+
+If the hub falls below 5 GiB free or needs room under the 50 GiB limit, it permanently deletes the oldest trash that can free space first. It stops as soon as there's enough room. Permanent deletion removes unshared bytes and generated files. Previous backups can retain them for up to 30 days.
 
 The daemon checks local source files every five minutes. Linked artifacts change as soon as a newer version appears. Web addresses document the source and are never fetched. The hub records a pending assignment before delivery and retries the same machine after an outage. The destination records a receipt and tries the original T3 thread before starting another. Use `lynk artifact asks` to see open work.
 

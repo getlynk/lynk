@@ -443,7 +443,9 @@ func publish(c *cli.Ctx, x client, expires string) error {
 		if err == nil {
 			err = x.call("POST", route, d, &out)
 		}
-		if err == nil || !errors.Is(err, node.ErrAway) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		// Making room for a new file can remove a trashed file we expected to reuse.
+		var missing store.Missing
+		if err == nil || !errors.As(err, &missing) && !errors.Is(err, node.ErrAway) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			break
 		}
 	}

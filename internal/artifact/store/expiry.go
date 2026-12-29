@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const month = 30 * 24 * time.Hour
+const (
+	defaultLifetime = 7 * 24 * time.Hour
+	trashLifetime   = 30 * 24 * time.Hour
+)
 
 // A date sets the first deadline. Keep the interval so a new version gets as much time.
 func deadline(at time.Time, expires string, keep bool, previous int64) (string, int64, error) {
@@ -105,11 +108,72 @@ func (s *Store) Expire(ctx context.Context, at time.Time) error {
 		if d.trash {
 			_, err = s.DeleteTrash(ctx, who, d.id, d.revision)
 		} else {
-			err = s.touch(ctx, who, d.id, "expire", "UPDATE items SET trashed_at=?,delete_at=?,revision=revision+1 WHERE id=? AND revision=? AND trashed_at IS NULL", stamp, at.UTC().Add(month).Format(timeFormat), d.id, d.revision)
+			err = s.touch(ctx, who, d.id, "expire", "UPDATE items SET trashed_at=?,delete_at=?,revision=revision+1 WHERE id=? AND revision=? AND trashed_at IS NULL", stamp, at.UTC().Add(trashLifetime).Format(timeFormat), d.id, d.revision)
 		}
 		if err != nil && err != ErrNotFound {
 			return err
 		}
 	}
-	return nil
+	err = s.trimTrash(ctx)
+	if err == ErrFull {
+		return nil // nothing else in the trash would help
+	}
+	return err
+}
+
+func (s *Store) trimTrash(ctx context.Context) error {
+	s.capacity.Lock()
+	defer s.capacity.Unlock()
+	return s.makeRoom(ctx, "", "", 0)
+}
+
+// makeRoom runs with capacity held. An upload is already on disk in a temporary file.
+// Count its bytes just once, even if another version has the same file.
+func (s *Store) makeRoom(ctx context.Context, space, digest string, size int64) error {
+	if s.MaxTotal > 0 && size > s.MaxTotal {
+		return ErrFull
+	}
+	for {
+		left, err := free(s.dir)
+		if err != nil {
+			return err
+		}
+		var used int64
+		if s.MaxTotal > 0 {
+			if err := s.DB().QueryRowContext(ctx, "SELECT coalesce(sum(size),0) FROM objects WHERE (space_id,digest) != (?,?)", space, digest).Scan(&used); err != nil {
+				return err
+			}
+		}
+		if left >= s.MinFree && (s.MaxTotal == 0 || used <= s.MaxTotal-size) {
+			return nil
+		}
+
+		// Count only files held entirely by dated trash. Don't empty the trash
+		// for an upload that still wouldn't fit under the limit.
+		var id, owner string
+		var revision int
+		var reclaimable int64
+		err = s.DB().QueryRowContext(ctx, `WITH disposable AS (
+			SELECT f.space_id, f.digest, f.size FROM version_files f JOIN items i ON i.id = f.item_id
+			WHERE f.size > 0 AND (f.space_id, f.digest) != (?,?)
+			GROUP BY f.space_id, f.digest, f.size
+			HAVING count(*) FILTER (WHERE i.trashed_at IS NULL OR i.delete_at = '') = 0
+		)
+		SELECT i.id, i.space_id, i.revision, (SELECT sum(size) FROM disposable)
+		FROM disposable d JOIN version_files f USING (space_id, digest) JOIN items i ON i.id = f.item_id
+		ORDER BY i.trashed_at, i.id LIMIT 1`, space, digest).Scan(&id, &owner, &revision, &reclaimable)
+		if err == sql.ErrNoRows {
+			return ErrFull
+		}
+		if err != nil {
+			return err
+		}
+		if size > 0 && s.MaxTotal > 0 && used-reclaimable > s.MaxTotal-size {
+			return ErrFull
+		}
+		_, err = s.DeleteTrash(ctx, Who{Space: owner, ID: "storage"}, id, revision)
+		if err != nil && err != ErrNotFound {
+			return err
+		}
+	}
 }

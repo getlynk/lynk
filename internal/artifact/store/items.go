@@ -287,13 +287,14 @@ func (s *Store) Rename(ctx context.Context, who Who, id, title string) error {
 	return s.touch(ctx, who, id, "rename", "UPDATE items SET title = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND space_id = ?", title, now(), id, who.Space)
 }
 
-// Trash hides an artifact for 30 days. Restore brings it back. Doing either twice is fine.
+// Trash hides an artifact for up to 30 days. Restore brings it back. Doing either twice is fine.
 func (s *Store) Trash(ctx context.Context, who Who, id string) error {
-	return s.touch(ctx, who, id, "trash", "UPDATE items SET trashed_at = ?, delete_at = ?, revision = revision + 1 WHERE id = ? AND space_id = ? AND trashed_at IS NULL", now(), time.Now().UTC().Add(month).Format(timeFormat), id, who.Space)
+	at := time.Now().UTC()
+	return s.touch(ctx, who, id, "trash", "UPDATE items SET trashed_at = ?, delete_at = ?, revision = revision + 1 WHERE id = ? AND space_id = ? AND trashed_at IS NULL", at.Format(timeFormat), at.Add(trashLifetime).Format(timeFormat), id, who.Space)
 }
 
 func (s *Store) Restore(ctx context.Context, who Who, id string) error {
-	return s.touch(ctx, who, id, "restore", "UPDATE items SET trashed_at = NULL, delete_at='', expires_at=CASE WHEN lifetime_ms=0 THEN '' ELSE strftime('%Y-%m-%dT%H:%M:%fZ',? + max(lifetime_ms,?)/1000.0,'unixepoch') END, revision = revision + 1 WHERE id = ? AND space_id = ? AND trashed_at IS NOT NULL", float64(time.Now().UnixMilli())/1000, month.Milliseconds(), id, who.Space)
+	return s.touch(ctx, who, id, "restore", "UPDATE items SET trashed_at = NULL, delete_at='', expires_at=CASE WHEN lifetime_ms=0 THEN '' ELSE strftime('%Y-%m-%dT%H:%M:%fZ',? + max(lifetime_ms,?)/1000.0,'unixepoch') END, revision = revision + 1 WHERE id = ? AND space_id = ? AND trashed_at IS NOT NULL", float64(time.Now().UnixMilli())/1000, defaultLifetime.Milliseconds(), id, who.Space)
 }
 
 func (s *Store) touch(ctx context.Context, who Who, id, action, query string, args ...any) error {

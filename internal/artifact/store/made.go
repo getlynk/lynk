@@ -12,7 +12,10 @@ import (
 func (s *Store) MadeDir() string { return filepath.Join(s.dir, "made") }
 
 // Full says that there is no room for anything more.
-func (s *Store) Full() bool { return free(s.dir) < s.MinFree }
+func (s *Store) Full() bool {
+	left, err := free(s.dir)
+	return err != nil || left < s.MinFree
+}
 
 // Entries are the files that open first, of everything as it is now, the newest first.
 func (s *Store) Entries(ctx context.Context) (spaces []string, files []File, err error) {

@@ -56,6 +56,7 @@ type Store struct {
 	dir        string
 	MinFree    uint64     // bytes that must stay free on the disk
 	MaxTotal   int64      // bytes that all objects together may take; 0 for no limit
+	capacity   sync.Mutex // one space check at a time, through the end of a new object's insertion
 	write      sync.Mutex // one writer at a time, which SQLite wants anyway
 
 	mu sync.RWMutex // guards db while a restore replaces it
@@ -256,12 +257,12 @@ func (s *Store) SetPublicURL(ctx context.Context, who Who, address string) error
 	})
 }
 
-func free(dir string) uint64 {
+func free(dir string) (uint64, error) {
 	var st syscall.Statfs_t
-	if syscall.Statfs(dir, &st) != nil {
-		return 0
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
 	}
-	return st.Bavail * uint64(st.Bsize)
+	return st.Bavail * uint64(st.Bsize), nil
 }
 
 // Status is what a health check needs.
@@ -277,8 +278,12 @@ type Status struct {
 }
 
 func (s *Store) Status(ctx context.Context, space string) (Status, error) {
-	st := Status{Free: free(s.dir), Problems: []string{}}
-	err := s.DB().QueryRowContext(ctx, `SELECT
+	left, err := free(s.dir)
+	if err != nil {
+		return Status{}, err
+	}
+	st := Status{Free: left, Problems: []string{}}
+	err = s.DB().QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM items WHERE space_id = ?1 AND trashed_at IS NULL),
 		(SELECT count(*) FROM versions v JOIN items i ON i.id = v.item_id WHERE i.space_id = ?1),
 		(SELECT coalesce(sum(size), 0) FROM objects WHERE space_id = ?1),

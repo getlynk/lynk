@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/getlynk/lynk/internal/artifact/store"
+	"github.com/getlynk/lynk/internal/artifact/web"
 	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/testnet"
@@ -18,12 +19,8 @@ import (
 	"testing"
 )
 
-func TestPublish(t *testing.T) {
-	net := testnet.New(t, "desk", "travel")
-	var srv *Service
-	net.Start("desk", func(d *node.Daemon) { srv = start(d, 0) })
-	t.Setenv("LYNK_HOME", net.Node["travel"].Home)
-	run := func(ok bool, in string, argv ...string) fields {
+func artifactCLI(t *testing.T) func(bool, string, ...string) fields {
+	return func(ok bool, in string, argv ...string) fields {
 		t.Helper()
 		var out, log bytes.Buffer
 		code := cli.Commands(Commands()).Main(t.Context(), append([]string{"artifact", "--json"}, argv...), strings.NewReader(in), &out, &log)
@@ -33,6 +30,14 @@ func TestPublish(t *testing.T) {
 		}
 		return data
 	}
+}
+
+func TestPublish(t *testing.T) {
+	net := testnet.New(t, "desk", "travel")
+	var srv *Service
+	net.Start("desk", func(d *node.Daemon) { srv = start(d, 0) })
+	t.Setenv("LYNK_HOME", net.Node["travel"].Home)
+	run := artifactCLI(t)
 	run(false, "-----BEGIN PRIVATE KEY-----", "publish", "-", "--as", "x.md")
 	private := net.Node["travel"].Home + "/.docker"
 	if err := os.MkdirAll(private, 0700); err != nil {
@@ -127,6 +132,39 @@ func TestPublish(t *testing.T) {
 	cli.Commands(Commands()).Main(t.Context(), []string{"admin", "mcp"}, strings.NewReader(`{"id":1,"method":"tools/call","params":{"name":"show","arguments":{"link":"`+id+`/v/1"}}}`), &out, &out)
 	if !strings.Contains(out.String(), `"structuredContent"`) {
 		t.Fatal(out.String())
+	}
+}
+
+func TestPublishWhileMakingRoom(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for a publish retry")
+	}
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	s.MinFree, s.MaxTotal = 0, 6
+	net := testnet.New(t, "desk")
+	net.Start("desk", func(d *node.Daemon) {
+		d.Mux.Handle("/artifact/", http.StripPrefix("/artifact", web.New(s).Handler()))
+	})
+	t.Setenv("LYNK_HOME", net.Node["desk"].Home)
+	run := artifactCLI(t)
+	dir := t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.txt", "one")
+	write("b.txt", "two")
+	old := run(true, "", "publish", dir)
+	run(true, "", "rm", old["id"].(string))
+	write("b.txt", "new") // uploading this removes the only copy of a.txt in the store
+	if got := run(true, "", "publish", dir)["files"]; got != float64(2) {
+		t.Fatal(got)
 	}
 }
 

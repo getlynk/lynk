@@ -201,7 +201,7 @@ func (s *Store) Publish(ctx context.Context, who Who, id string, d Draft) (item 
 				return Bad("something new has no version to start from")
 			}
 			id = NewID()
-			if _, err := tx.Exec("INSERT INTO items VALUES (?, ?, ?, 1, 1, ?, ?, ?, NULL, '', ?, '')", id, who.Space, d.Title, who.ID, at, at, month.Milliseconds()); err != nil {
+			if _, err := tx.Exec("INSERT INTO items VALUES (?, ?, ?, 1, 1, ?, ?, ?, NULL, '', ?, '')", id, who.Space, d.Title, who.ID, at, at, defaultLifetime.Milliseconds()); err != nil {
 				return err
 			}
 		} else {

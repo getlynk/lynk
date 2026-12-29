@@ -55,17 +55,35 @@ func (s *Store) Put(ctx context.Context, space, digest string, r io.Reader) erro
 	if !isDigest(digest) {
 		return Bad("not a digest, like sha256:...: " + digest)
 	}
-	if free(s.dir) < s.MinFree {
-		return ErrFull
+	if s.Full() {
+		if err := s.trimTrash(ctx); err != nil {
+			return err
+		}
 	}
-	var used int64
-	if err := s.DB().QueryRowContext(ctx, "SELECT coalesce(sum(size), 0) FROM objects").Scan(&used); err != nil {
-		return err
-	} else if s.MaxTotal > 0 && used > s.MaxTotal {
-		return ErrFull
-	}
-	size, err := s.putFile(space, digest, r)
+	tmp, err := os.CreateTemp(filepath.Join(s.dir, "tmp"), "put-*")
 	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	h := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, h), &guarded{ctx: ctx, r: r, s: s})
+	if err != nil {
+		return err
+	}
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != digest {
+		return Bad("the bytes that arrived are not the ones announced: " + got)
+	}
+	if err := errors.Join(tmp.Chmod(0o400), tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+
+	s.capacity.Lock()
+	defer s.capacity.Unlock()
+	if err := s.makeRoom(ctx, space, digest, size); err != nil {
+		return err
+	}
+	if err := s.putFile(tmp.Name(), s.objectPath(space, digest)); err != nil {
 		return err
 	}
 	return s.change(ctx, func(tx *sql.Tx) error {
@@ -78,38 +96,20 @@ func (s *Store) Put(ctx context.Context, space, digest string, r io.Reader) erro
 	})
 }
 
-func (s *Store) putFile(space, digest string, r io.Reader) (int64, error) {
-	tmp, err := os.CreateTemp(filepath.Join(s.dir, "tmp"), "put-*")
-	if err != nil {
-		return 0, err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	h := sha256.New()
-	size, err := io.Copy(io.MultiWriter(tmp, h), &guarded{r: r, s: s})
-	if err != nil {
-		return 0, err
-	}
-	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != digest {
-		return 0, Bad("the bytes that arrived are not the ones announced: " + got)
-	}
-	if err := errors.Join(tmp.Chmod(0o400), tmp.Sync(), tmp.Close()); err != nil {
-		return 0, err
-	}
-	to := s.objectPath(space, digest)
+func (s *Store) putFile(tmp, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return 0, err
+		return err
 	}
-	if err := os.Rename(tmp.Name(), to); err != nil {
-		return 0, err
+	if err := os.Rename(tmp, to); err != nil {
+		return err
 	}
 	// The name has to survive a power cut too, and so do the folders it is in.
 	for d := filepath.Dir(to); ; d = filepath.Dir(d) {
 		if err := syncDir(d); err != nil {
-			return 0, err
+			return err
 		}
 		if d == filepath.Clean(s.dir) {
-			return size, nil
+			return nil
 		}
 	}
 }
@@ -125,6 +125,7 @@ func syncDir(dir string) error {
 
 // guarded stops a single large upload from filling the disk.
 type guarded struct {
+	ctx  context.Context
 	r    io.Reader
 	s    *Store
 	read int64
@@ -132,8 +133,10 @@ type guarded struct {
 
 func (g *guarded) Read(p []byte) (int, error) {
 	n, err := g.r.Read(p)
-	if before := g.read; before>>23 != (g.read+int64(n))>>23 && free(g.s.dir) < g.s.MinFree { // every 8 MB
-		return n, ErrFull
+	if before := g.read; before>>23 != (g.read+int64(n))>>23 && g.s.Full() { // every 8 MB
+		if e := g.s.trimTrash(g.ctx); e != nil {
+			return n, e
+		}
 	}
 	g.read += int64(n)
 	return n, err

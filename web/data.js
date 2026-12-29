@@ -63,7 +63,12 @@ export const machineName = id => machine(id)?.name || id;
 export const typeOf = id => snapshot.resources[id]?.type || 'machine';
 export const doing = id => (ui.busy[id] ? 'Working…' : '');
 export const sorted = ids => ids.sort((a, b) => Date.parse(thing(b).updated) - Date.parse(thing(a).updated));
-export const expiring = item => item.expires && Date.parse(item.expires) - Date.now() < 7 * DAY;
+export const expiring = item => {
+  if (!item.expires) return false;
+  const end = Date.parse(item.expires);
+  const days = end - Date.parse(item.updated) <= 7 * DAY ? 2 : 7;
+  return end - Date.now() < days * DAY;
+};
 export const expiryText = item =>
   item.expires
     ? 'Expires on ' +

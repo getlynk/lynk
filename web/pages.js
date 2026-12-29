@@ -146,18 +146,21 @@ export const pages = {
 };
 function trashSummary(entry) {
   const remaining = many(entry.remaining_versions, 'version');
-  return entry.delete_at ? remaining + ', until ' + date(entry.delete_at) : remaining;
+  return entry.delete_at ? remaining + ', deleted by ' + date(entry.delete_at) : remaining;
 }
+
+const trashPolicy = 'Artifacts stay here for up to 30 days. If space runs low, LYNK deletes the oldest first.';
 
 const trash = () =>
   !ui.trash
     ? ''
     : !ui.trash.length
-      ? nothing('trash-2', 'The trash is empty', 'Newly discarded artifacts stay here for 30 days.')
+      ? nothing('trash-2', 'The trash is empty', trashPolicy)
       : `<div class="sec first">
           <h2>${many(ui.trash.length, 'artifact')}</h2>
           <button class="more" data-empty>Empty the trash</button>
         </div>
+        <p class="sub">${trashPolicy}</p>
         <div class="rows">
           ${ui.trash
             .map(
