@@ -627,7 +627,11 @@ func localChecks(ctx context.Context, n *node.Node, s tailStatus, fix, serviceFi
 		}
 		checkVersions(ctx, n, &l, serviceFix)
 		e := agents(ctx, n, !fix, false)
-		l.add("agent instructions", e == nil, "run lynk admin agents and check for files of your own", true)
+		do := ""
+		if e != nil { // names the files
+			do = "move files of your own away, then run lynk admin agents. " + strings.ReplaceAll(e.Error(), "\n", ", ")
+		}
+		l.add("agent instructions", e == nil, do, true)
 	}
 	ms := n.Settings().Machines()
 	if len(ms) == 0 { // no network yet
