@@ -117,7 +117,7 @@ func first(one, _ *machine) {
 		"GitHub": func() { term.send("n\n") },
 	})
 	t.Logf("the first machine took %s and %d more questions", time.Since(start).Round(time.Second), questions)
-	for _, want := range []string{"done   Docker engine", "done   lynk\n", "done   lynk-gateway", "to do  GitHub", "to do  second machine — on another computer run " + install + " -s -- join " + hubName, "The page is at https://" + hubName + ":8445"} {
+	for _, want := range []string{"done   Docker engine", "done   lynk\n", "done   lynk-gateway", "to do  GitHub", "Only this computer has your settings, keys and artifacts", install + " -s -- join " + hubName, "The page is at https://" + hubName + ":8445"} {
 		if !strings.Contains(strings.ReplaceAll(text, "\n-s -- join", "-s -- join"), want) {
 			t.Errorf("the end of the setup lacks %q:\n%s", want, text[max(0, len(text)-2500):])
 		}
@@ -138,10 +138,11 @@ func first(one, _ *machine) {
 	// What the page says to somebody with one machine.
 	one.until("the page", 30*time.Second, func() bool {
 		out, _ := one.sh("curl -fsS https://" + hubName + ":8445/api/state")
-		return strings.Contains(out, "second machine")
+		return strings.Contains(out, "Only this machine has your settings")
 	})
-	out := one.do(1, "echo x > r.md; lynk cron add early --when @daily --readme r.md -- true")
-	if !strings.Contains(out, "need a second machine") {
+	// One machine is enough to work with, and says what it lacks.
+	one.do(0, "echo 'Checks that one machine alone can run a job. It reads and writes nothing. If it fails, look at the output and repair the placement.' > r.md; lynk cron add early --when @daily --readme r.md -- true && lynk cron run early && lynk cron rm early")
+	if out := one.do(1, "lynk admin backup"); !strings.Contains(out, "a backup needs a second machine") {
 		t.Fatal(out)
 	}
 }

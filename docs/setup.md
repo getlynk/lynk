@@ -1,6 +1,6 @@
 # Set up
 
-You need two computers, and one of them stays on. Setup is a checklist on the screen: it looks at what is there, offers to run what is missing, and waits where only you can do something, such as signing in. Stop at any time and go on with `lynk machine setup`.
+You need one computer that stays on. More can join at any time. Setup is a checklist on the screen: it looks at what is there, offers to run what is missing, and waits where only you can do something, such as signing in. Stop at any time and go on with `lynk machine setup`.
 
 ## The first computer
 
@@ -22,7 +22,7 @@ A laptop may count as always on, if you leave it on: `lynk machine set NAME --al
 
 At the end the page opens. Its address is `https://YOUR-COMPUTER.YOUR-TAILNET.ts.net:8445`, and it works on every device in your Tailscale network, also your phone. `lynk admin open` opens it again.
 
-## The next computer
+## More computers
 
 The page shows the line to run there, under **Add a machine**. It is the same line with the name of your hub:
 
@@ -30,7 +30,9 @@ The page shows the line to run there, under **Add a machine**. It is the same li
 curl -fsSL https://github.com/getlynk/lynk/releases/latest/download/install | sh -s -- join YOUR-HUB
 ```
 
-Sites and crons work from the moment there are two computers and one is always on. With one computer there would be no place for a second copy of what the hub has.
+Sites and crons work with one computer, as long as it stays on. A second one gives them more room and keeps a copy of what the hub has.
+
+**With one computer there is no such copy.** If its disk dies, your settings, shared keys and artifacts are gone. Your projects are safe as far as they are pushed. After the second computer has joined, run `lynk admin backup` once.
 
 ## What each computer does
 

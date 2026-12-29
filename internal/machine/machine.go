@@ -3,7 +3,6 @@ package machine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/getlynk/lynk/internal/settings"
 	"math"
@@ -135,16 +134,7 @@ func groups(m settings.Machine, f Facts) map[string]Fits {
 	}
 	return out
 }
-func networkReady(ms []settings.Machine, hub string) error {
-	if len(ms) < 2 {
-		var first settings.Machine
-		for _, m := range ms {
-			if m.Name == hub {
-				first = m
-			}
-		}
-		return errors.New("sites and crons need a second machine. On another computer run: " + Installer(first.Host))
-	}
+func networkReady(ms []settings.Machine) error {
 	if !slices.ContainsFunc(ms, func(m settings.Machine) bool { return m.AlwaysOn }) {
 		return node.Fix("always_on_needed", "sites and crons need an always-on machine", "lynk machine set NAME --always-on yes", false)
 	}
@@ -155,7 +145,7 @@ func networkReady(ms []settings.Machine, hub string) error {
 func Place(ctx context.Context, n *node.Node, need Need) (Choice, error) {
 	ms := n.Settings().Machines()
 	if need.Group == "sites" || need.Group == "crons" {
-		if e := networkReady(ms, n.Settings().Network().Hub); e != nil {
+		if e := networkReady(ms); e != nil {
 			return Choice{}, e
 		}
 	}

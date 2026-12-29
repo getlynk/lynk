@@ -48,6 +48,10 @@ func placement(ctx context.Context, n *node.Node, to string) (string, error) {
 			return network.Backup, nil
 		}
 	}
+	if len(n.Settings().Machines()) < 2 {
+		hub, _ := n.Settings().Machine(network.Hub)
+		return "", errors.New("a backup needs a second machine. On another computer run: " + machine.Installer(hub.Host))
+	}
 	choice, e := machine.Place(ctx, n, machine.Need{Group: "backup", Not: []string{network.Hub}, Only: to})
 	if e != nil {
 		return "", e
@@ -469,6 +473,14 @@ func recoverHub(c *cli.Ctx) error {
 }
 
 func backupAlarm(ctx context.Context, d *node.Daemon) error {
+	if len(d.Settings().Machines()) < 2 { // nowhere to keep one. The day starts when a second machine joins
+		for _, file := range []string{"backup-watch", "backup-overdue"} {
+			if err := os.Remove(d.Data(file)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		return notify.Solved(ctx, d.Node, "hub/backup")
+	}
 	target := d.Settings().Network().Backup
 	var b backupStatus
 	d.Looks()[target].Part("backup", &b)

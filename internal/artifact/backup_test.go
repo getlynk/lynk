@@ -550,3 +550,20 @@ func TestDiscardCancelledTransfer(t *testing.T) {
 	}
 	w.Wait("online cleanup", gone)
 }
+
+// With one machine there is nowhere to keep a copy, so its age is no alarm, and it does not count once a second one joins.
+func TestNoAlarmAlone(t *testing.T) {
+	d := testnet.New(t, "alone").Start("alone", func(*node.Daemon) {})
+	past := time.Now().Add(-48 * time.Hour)
+	if e := errors.Join(node.WriteFile(d.Data("backup-watch"), nil), os.Chtimes(d.Data("backup-watch"), past, past)); e != nil {
+		t.Fatal(e)
+	}
+	if e := backupAlarm(t.Context(), d); e != nil {
+		t.Fatal(e)
+	}
+	for _, file := range []string{"backup-watch", "backup-overdue"} {
+		if _, e := os.Stat(d.Data(file)); !os.IsNotExist(e) {
+			t.Fatal(file, e)
+		}
+	}
+}

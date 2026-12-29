@@ -28,7 +28,7 @@ With `--json`, `fixes` lists `code`, `severity` (critical, error or warning), `w
 
 **Updates** are signed. A program that does not start properly is put back by itself. Sites stay up, and crons that run go on. All machines should have the same version. The page says so when they don't.
 
-**Backups** of what the hub has (settings, keys, artifacts) go to a second always-on machine every fifteen minutes, are checked, and are restored once a week as a test. The data of your sites is separate: see [sites](sites.md). [Artifacts and recovery](store.md) has the details.
+**Backups** of what the hub has (settings, keys, artifacts) go to a second always-on machine, once there is one, every fifteen minutes, are checked, and are restored once a week as a test. The data of your sites is separate: see [sites](sites.md). [Artifacts and recovery](store.md) has the details.
 
 **A lost hub** loses no key, because every machine has it. `recover` on any machine starts a new hub from the last copy, and the other machines follow. When the old one comes back, it steps down and puts its data aside.
 
