@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -79,6 +80,26 @@ func TestStopTree(t *testing.T) {
 		if (e != nil) != ignore {
 			t.Fatal("incorrect stop result", e)
 		}
+	}
+}
+
+// Half a list must not pass for a whole one: what is missing in it would count as stopped, or as not in use.
+func TestHalfAList(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "ps", fmt.Sprintf("#!/bin/sh\necho '7 1 %d 100 Tue Dec 29 10:00:00 2026 7 S node'\ntouch ready\nexec sleep 5\n", os.Getuid()))
+	must(t, os.Chmod(filepath.Join(dir, "ps"), 0700))
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Chdir(dir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for missing(filepath.Join(dir, "ready")) && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if got := processes(ctx); len(got) != 0 {
+		t.Fatal("trusted half a list", got)
 	}
 }
 

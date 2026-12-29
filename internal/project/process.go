@@ -21,7 +21,10 @@ type process struct {
 func output(ctx context.Context, name string, args ...string) string {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	b, _ := cmd.Output()
+	b, _ := cmd.Output() // some commands fail and still give a whole answer
+	if ctx.Err() != nil {
+		return "" // it may have been stopped halfway
+	}
 	return string(b)
 }
 
