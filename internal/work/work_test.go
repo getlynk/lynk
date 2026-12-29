@@ -56,6 +56,13 @@ func standIn(args []string) error {
 	case "project add":
 		_, err = db.Exec("INSERT INTO projection_projects VALUES(?,?,?,'[]',0,NULL)", dir, args[3], dir)
 	case "project remove":
+		var threads int
+		if err = db.QueryRow("SELECT count(*) FROM orchestration_v2_projection_threads WHERE project_id=?", dir).Scan(&threads); err != nil {
+			return err
+		}
+		if threads > 0 && !slices.Contains(args, "--force") {
+			return errors.New("\nERROR\n  Project is not empty. Pass --force to remove it and its threads.\n{\n}")
+		}
 		_, err = db.Exec("DELETE FROM projection_projects WHERE workspace_root=?", dir)
 	case "thread start":
 		b, e := io.ReadAll(os.Stdin)

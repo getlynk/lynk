@@ -69,7 +69,12 @@ func run(ctx context.Context, n *node.Node, input string, args ...string) ([]byt
 		why := "check t3 status"
 		if x := (*exec.ExitError)(nil); errors.As(err, &x) {
 			if text := strings.TrimSpace(string(x.Stderr)); text != "" {
-				why = strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
+				// The reason is on the line after ERROR. What follows can be a dump that ends with a bracket.
+				if _, after, ok := strings.Cut("\n"+text, "\nERROR\n"); ok {
+					why, _, _ = strings.Cut(strings.TrimSpace(after), "\n")
+				} else {
+					why = strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
+				}
 			}
 		}
 		return nil, fmt.Errorf("T3 Code could not run %s: %.200s", args[0], why)
@@ -299,8 +304,9 @@ func updateProject(ctx context.Context, n *node.Node, id string, patch script) e
 	return nil
 }
 
+// RemoveProject also removes its threads. T3 Code refuses a project that has some without --force.
 func RemoveProject(ctx context.Context, n *node.Node, dir string) error {
-	_, e := run(ctx, n, "", "project", "remove", dir)
+	_, e := run(ctx, n, "", "project", "remove", "--force", dir)
 	return e
 }
 

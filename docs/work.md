@@ -26,6 +26,8 @@ lynk work retry nightly-2026-03-01       # start again
 lynk work rm nightly-2026-03-01          # forget it. The same key can start again
 ```
 
+`rm` of isolated work also deletes its repository, with the commit, and its threads in T3 Code. Take over first what you want to keep. Other work leaves its worktree and thread.
+
 ## Limits
 
 - **20 a day** in the whole network, counted over the last 24 hours. Beyond that nothing starts and `add` ends with 3. Change it as `work_a_day` under `agents` in `lynk admin settings network.yaml`. `off: true` there stops all of it.

@@ -160,6 +160,13 @@ func Start(d *node.Daemon) {
 	})
 	agentChanges := make(chan struct{}, 1)
 	d.Go(func(ctx context.Context) {
+		// An update brings new skills with it.
+		if home, _ := os.UserHomeDir(); home == d.Home && d.Name != "" && agents(ctx, d.Node, true, false) != nil {
+			select {
+			case agentChanges <- struct{}{}:
+			default:
+			}
+		}
 		for {
 			select {
 			case <-ctx.Done():

@@ -102,6 +102,9 @@ func t3(args []string) int {
 	case has("project", "add"):
 		return exec("INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json) VALUES (?,?,?,'[]')", rand.Text(), option("--title"), last)
 	case has("project", "remove"):
+		if !slices.Contains(args, "--force") { // the real one asks for it as soon as there is a thread
+			return fail("Project is not empty. Pass --force to remove it and its threads.")
+		}
 		return exec("UPDATE projection_projects SET deleted_at='now' WHERE workspace_root=?", last)
 	case has("thread", "start"):
 		_, _ = io.Copy(io.Discard, os.Stdin)

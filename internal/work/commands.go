@@ -30,7 +30,7 @@ func Commands() []cli.Command {
 		{Noun: "work", Verb: "list", Summary: "list work, newest first", Run: command("list")},
 		{Noun: "work", Verb: "show", Summary: "show a task, its attempts and the commit it left", Args: []cli.Arg{key}, Run: command("show")},
 		{Noun: "work", Verb: "retry", Summary: "give the task to another thread, even if the first one started", Args: []cli.Arg{key}, Run: command("retry")},
-		{Noun: "work", Verb: "rm", Summary: "forget the task and remove its isolated repository", Args: []cli.Arg{key}, Run: command("rm")},
+		{Noun: "work", Verb: "rm", Summary: "forget the task and remove its isolated repository with its threads", Args: []cli.Arg{key}, Run: command("rm")},
 	}
 }
 
