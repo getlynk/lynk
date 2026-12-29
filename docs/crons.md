@@ -12,6 +12,7 @@ Or **Create a cron** on the page, which shows the next runs while you type the s
 - **Where.** In the project folder you are in, on the machine with the most room, unless you say `--project`, `--dir` or `--on`.
 - **When.** Five fields as in crontab, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`, in the time zone of your network or in `--zone`. When clocks change, a cron at a fixed hour still runs exactly once.
 - **Never twice at a time.** While a run is still going, the next one is skipped. After `--timeout`, normally an hour, it is stopped with everything it started.
+- **No AI in quiet runs.** A cron is a plain command and costs no tokens. When something may need an agent, let a script look first and [start one](work.md) only when it found something. A cron can also run an agent every time. That uses tokens in every run, so keep it for tasks that need judgement.
 - **Missed.** If the machine was off, the run is skipped. `--missed run` makes up for it once, when the machine is back.
 
 ## When one fails
