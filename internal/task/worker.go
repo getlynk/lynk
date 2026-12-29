@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -157,6 +158,8 @@ func (m *worker) start(ctx context.Context, path string, q run) (attempt, error)
 	}
 	if err == nil && a.Run != "" {
 		a.Status, a.Problem = "running", ""
+	} else {
+		slog.Error("T3 did not confirm a task", "task", t.Name, "error", err)
 	}
 	return a, node.WriteJSON(path, a)
 }

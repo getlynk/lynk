@@ -102,7 +102,7 @@ func tailscaled() error {
 		mu.Lock()
 		now = next
 		mu.Unlock()
-		return magicDNS(next.Devices[1:])
+		return magicDNS(next.Devices)
 	}
 	go func() {
 		for {

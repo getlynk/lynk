@@ -511,3 +511,9 @@ func TestHubWithoutStore(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFinds(t *testing.T) {
+	if !finds(t.Context(), "localhost", "127.0.0.1") || finds(t.Context(), "localhost", "100.64.0.1") || finds(t.Context(), "nobody.invalid", "100.64.0.1") {
+		t.Fatal("an app's own name lookup was judged wrongly")
+	}
+}

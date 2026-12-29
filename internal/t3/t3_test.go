@@ -113,6 +113,9 @@ esac
 	if r, e := StartThread(t.Context(), n, Thread{Dir: "/shop", Prompt: "message\n", Notice: true}); e != nil || r.ID != "abc" {
 		t.Fatal(e)
 	}
+	if r, e := StartThread(t.Context(), n, Thread{Dir: "/shop", Prompt: "message\n", Schema: "/shape"}); e != nil || r.ID != "abc" {
+		t.Fatal("an older T3 must take a request with an answer shape too", e)
+	}
 }
 
 func TestReciprocalLink(t *testing.T) {

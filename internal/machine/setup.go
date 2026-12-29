@@ -587,6 +587,17 @@ func inspect(ctx context.Context, n *node.Node, s tailStatus, fix bool) checklis
 	l, _ := prerequisites(ctx, n, n.Me(), guide{})
 	return append(l, localChecks(ctx, n, s, fix, fix)...)
 }
+
+// finds says whether an ordinary program on this machine reaches address under that name. LYNK itself needs no lookup.
+func finds(ctx context.Context, host, address string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, _ := net.DefaultResolver.LookupHost(ctx, host)
+	return slices.Contains(ips, address)
+}
+func ownName(host, address string) string {
+	return "apps here cannot look up " + host + ". Turn on Tailscale DNS, or add this line to /etc/hosts: " + address + " " + host
+}
 func localChecks(ctx context.Context, n *node.Node, s tailStatus, fix, serviceFix bool) checklist {
 	var l checklist
 	if problem := n.MoveProblem(); problem != "" {
@@ -615,6 +626,9 @@ func localChecks(ctx context.Context, n *node.Node, s tailStatus, fix, serviceFi
 		}
 		l.add("Tailscale device", m.TailID == s.Self.ID && s.ready(), "check the Tailscale account on this device", false)
 		l.add("Tailscale name and address", s.machine(n.Name).Host == m.Host && s.machine(n.Name).Address == m.Address, "check Tailscale and run lynk machine doctor --fix", true)
+		if apps, _ := filepath.Glob(n.Data("sites", "*", "app.env")); len(apps) > 0 {
+			l.add("apps find LYNK", finds(ctx, m.Host, m.Address), ownName(m.Host, m.Address), false)
+		}
 		setupTools(ctx, n, status, fix, &l)
 		for _, name := range []string{"lynk", "lynk-gateway"} {
 			var err error

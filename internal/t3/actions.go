@@ -52,7 +52,7 @@ func StartThread(ctx context.Context, n *node.Node, t Thread) (Running, error) {
 	}
 	args = append(args, filepath.Clean(t.Dir), "-")
 	b, e := run(ctx, n, t.Prompt, args...)
-	if e != nil && t.Schema == "" && !t.Worktree && strings.Contains(e.Error(), "--local") { // T3 up to 0.1.18 always works in the folder itself
+	if e != nil && !t.Worktree && strings.Contains(e.Error(), "--local") { // T3 up to 0.1.18 always works in the folder itself
 		b, e = run(ctx, n, t.Prompt, slices.DeleteFunc(args, func(a string) bool { return a == "--local" })...)
 	}
 	if e != nil {

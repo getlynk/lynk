@@ -108,6 +108,9 @@ func t3(args []string) int {
 		return exec("UPDATE projection_projects SET deleted_at='now' WHERE workspace_root=?", last)
 	case has("thread", "start"):
 		_, _ = io.Copy(io.Discard, os.Stdin)
+		if slices.Contains(args, "--local") { // 0.1.18 does not know it yet
+			return fail("Unrecognized flag: --local in command t3 thread start")
+		}
 		id, tree := rand.Text(), any(nil)
 		if base := option("--worktree"); base != "" { // this agent leaves a commit at once, and is done
 			dir := args[len(args)-2]
