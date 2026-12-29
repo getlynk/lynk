@@ -63,6 +63,7 @@ type Daemon struct {
 	role      sync.Mutex
 	switching bool
 	startup   error
+	own       []own
 }
 
 func NewDaemon(n *Node) *Daemon {
@@ -89,6 +90,16 @@ func NewDaemon(n *Node) *Daemon {
 	d.Mux.HandleFunc("GET /looks", func(w http.ResponseWriter, r *http.Request) { Reply(w, d.Looks()) })
 	d.Mux.HandleFunc("POST /run", d.run)
 	return d
+}
+
+// Own answers one exact path before the general guard, to who has this token and nobody else: not even the network key opens it.
+func (d *Daemon) Own(method, path, token string, h http.HandlerFunc) {
+	d.own = append(d.own, own{method, path, token, h})
+}
+
+type own struct {
+	method, path, token string
+	handler             http.HandlerFunc
 }
 
 // Go does something in the background for as long as the daemon runs.
@@ -283,6 +294,17 @@ func (d *Daemon) Serve(ctx context.Context) error {
 func (d *Daemon) guard(next http.Handler) http.Handler {
 	want := []byte("Bearer " + d.Key)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, o := range d.own {
+			if r.URL.Path == o.path {
+				if r.Method != o.method || r.URL.EscapedPath() != o.path || o.token == "" || d.Key == "" ||
+					len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+o.token)) != 1 {
+					http.Error(w, "this is for the machines of the network", http.StatusUnauthorized)
+					return
+				}
+				o.handler(w, r)
+				return
+			}
+		}
 		if d.Key == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
 			http.Error(w, "this is for the machines of the network", http.StatusUnauthorized)
 			return

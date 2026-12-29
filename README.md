@@ -5,6 +5,8 @@ LYNK links your computers into one place to work with coding agents. It is one c
 - **Projects** are on every machine, with their `.env` keys, packages and a database for each worktree.
 - **Sites** get an https address: a folder, a container, a whole Compose stack or a dev server. Private by default, public on your own domain if you say so. You see every step from the address to the container.
 - **Crons** run on a machine that can do it, with a readme each, their output kept, and an agent that looks when one fails.
+- **Hooks** run a command when something arrives, such as a push at GitHub or a crash in PostHog. No domain needed.
+- **Work** goes to an agent once, from a script, however many times the same problem is found.
 - **GitHub Actions** jobs of the repositories you choose run on whichever machine has room, each in a fresh container, or on a Mac.
 - **Artifacts** are what agents make for you, such as reports and documents, at a private link that keeps every version.
 - **Machines** say what they are used for and how busy they are. Work goes where there is room.
@@ -43,11 +45,13 @@ lynk project add you/shop                      # on every machine, ready to work
 lynk site publish shop ~/code/shop             # an https address for a week
 lynk site domain example.com                   # guided: public sites on your domain
 lynk cron add report --when "0 8 * * 1-5" --readme docs/report.md -- npm run report
+lynk hook add deploy --public --verify github --readme docs/deploy.md -- ./deploy
+lynk work add fix-login --project shop --prompt task.md   # an agent, in a worktree of its own
 lynk runner add shop --repo you/shop           # its GitHub Actions jobs run on your machines
 lynk artifact publish summary.html             # a private link that keeps every version
 ```
 
-More: [set up](docs/setup.md), [sites](docs/sites.md), [crons](docs/crons.md), [GitHub Actions](docs/runners.md), [projects, keys and databases](docs/projects.md), [artifacts](docs/store.md), [running LYNK](docs/operations.md).
+More: [set up](docs/setup.md), [sites](docs/sites.md), [crons](docs/crons.md), [hooks](docs/hooks.md), [work for agents](docs/work.md), [PostHog](docs/posthog.md), [GitHub Actions](docs/runners.md), [projects, keys and databases](docs/projects.md), [artifacts](docs/store.md), [running LYNK](docs/operations.md).
 
 ## Who can do what
 

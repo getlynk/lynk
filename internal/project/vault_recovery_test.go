@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,5 +159,91 @@ func TestDamagedVault(t *testing.T) {
 	must(t, e)
 	if string(old.Data) != "damaged" || !bytes.Equal(restored.Data, b) {
 		t.Fatal("lost a copy")
+	}
+}
+
+func TestVaultSecrets(t *testing.T) {
+	ctx := t.Context()
+	w := testnet.New(t, "hub", "peer")
+	key, e := age.GenerateX25519Identity()
+	must(t, e)
+	for _, n := range w.Node {
+		id := n.Identity
+		id.Vault = key.String()
+		must(t, n.Become(id))
+	}
+	hub := w.Start("hub", registerVault)
+	peer := w.Start("peer", registerVault)
+	const name = "hook/shop"
+	for _, bad := range []string{"shop", "hook/", "/shop", "hook/../shop", "../shop", "hook/Shop", "hook/a/b"} {
+		if SaveSecret(ctx, hub.Node, bad, []byte("fixture")) == nil {
+			t.Fatal("accepted invalid secret name")
+		}
+	}
+	// The project and directory have the same name.
+	must(t, publishBook(ctx, hub.Node, book{Project: "secrets", Items: map[string]entry{}}, ""))
+	first, next := []byte(node.NewKey()), []byte(node.NewKey())
+	must(t, SaveSecret(ctx, peer.Node, name, first))
+	old, e := localVault(hub.Data("vault"), secretDir+name)
+	must(t, e)
+	if bytes.Contains(old.Data, first) {
+		t.Fatal("plain value in vault")
+	}
+	if _, e := openSecret(hub.Node, "hook/other", old.Data); e == nil {
+		t.Fatal("opened a renamed secret")
+	}
+	if v, e := LocalSecret(hub.Node, name); e != nil || !bytes.Equal(v, first) {
+		t.Fatal("missing secret on hub")
+	}
+	must(t, hub.PauseWrites(ctx))
+	if SaveSecret(ctx, peer.Node, name, next) == nil {
+		t.Fatal("wrote while moving")
+	}
+	must(t, hub.ResumeWrites())
+	w.Stop("peer")
+	must(t, SaveSecret(ctx, hub.Node, name, next))
+	must(t, SaveSecret(ctx, hub.Node, "posthog/shop", first))
+	peer = w.Start("peer", registerVault)
+	w.Wait("secret catch-up", func() bool {
+		v, _ := LocalSecret(peer.Node, name)
+		other, _ := LocalSecret(peer.Node, "posthog/shop")
+		return bytes.Equal(v, next) && bytes.Equal(other, first)
+	})
+	must(t, hub.JSON(ctx, "peer", "PUT", "/vault-copy/"+secretDir+name, old, nil))
+	if v, e := LocalSecret(peer.Node, name); e != nil || !bytes.Equal(v, next) {
+		t.Fatal("a late copy rolled a secret back")
+	}
+	newer, e := seal(hub.Node, secret{Name: name, Version: 3, Value: first})
+	must(t, e)
+	if e := hub.JSON(ctx, "hub", "PUT", "/vault/"+secretDir+name, snapshot{old.Rev, newer}, nil); e == nil {
+		t.Fatal("hub accepted a stale revision")
+	}
+	dir := hub.Data("vault")
+	backup := filepath.Join(t.TempDir(), "backup")
+	gitOK(t, hub.Home, "clone", "--bare", dir, backup)
+	must(t, DropSecret(ctx, hub.Node, name))
+	if _, e := LocalSecret(peer.Node, name); !errors.Is(e, ErrNoSecret) {
+		t.Fatal("removal did not reach peer")
+	}
+	w.Stop("hub")
+	if v, e := Secret(ctx, peer.Node, "posthog/shop"); e != nil || !bytes.Equal(v, first) {
+		t.Fatal("could not read offline")
+	}
+	// The backup has an older hook and a newer PostHog key.
+	data, e := seal(peer.Node, secret{Name: "posthog/shop", Version: 2, Value: next})
+	must(t, e)
+	must(t, commitVault(ctx, backup, secretDir+"posthog/shop", data, "test"))
+	must(t, MergeVault(ctx, peer.Node, backup))
+	removed, _, e := readSecret(peer.Node, backup, name)
+	must(t, e)
+	value, _, e := readSecret(peer.Node, backup, "posthog/shop")
+	must(t, e)
+	if !removed.Removed || !bytes.Equal(value.Value, next) {
+		t.Fatal("recovery lost a newer revision")
+	}
+	b, e := localVault(backup, "secrets")
+	must(t, e)
+	if v, e := openBook(peer.Node, "secrets", b.Data); e != nil || len(v.Items) != 0 || v.Version != 1 {
+		t.Fatal("secret interfered with a project")
 	}
 }

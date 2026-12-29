@@ -1016,7 +1016,9 @@ func Start(d *node.Daemon) {
 		if err := tunnelCleanup(ctx, d.Node); err != nil {
 			d.Log.Error("Tunnel cleanup", "error", err)
 		}
-		if d.IsHub() || d.Settings().Network().Gateway == d.Name || slices.ContainsFunc(All(d.Settings()), func(s Site) bool { return s.On == d.Name }) {
+		f := d.Settings()
+		g := f.Network()
+		if d.IsHub() || g.Gateway == d.Name || g.Funnel != nil && g.Funnel.On == d.Name || localHooks(f, d.Name) || slices.ContainsFunc(All(f), func(s Site) bool { return s.On == d.Name }) {
 			if state, e := service.Look(ctx, "lynk-gateway"); e == nil && state.Running {
 				return nil
 			}

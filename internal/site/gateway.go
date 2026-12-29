@@ -28,6 +28,7 @@ import (
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	_ "github.com/caddyserver/caddy/v2/modules/filestorage"
 	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/t3"
@@ -164,6 +165,7 @@ type route struct {
 	Root, Target, Password, PublicName, Gateway string
 	Forward, Tunnel, Control                    bool
 	Dial, PageToken                             string
+	Hooks                                       bool `json:",omitempty"`
 	transport                                   *http.Transport
 }
 
@@ -223,6 +225,14 @@ func (h route) confirm(ctx context.Context) bool {
 	return v.ok
 }
 func (h route) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Handler) error {
+	if h.Hooks {
+		via := hook.Private
+		if h.PublicName != "" {
+			via = hook.Domain
+		}
+		hook.Handler(h.Home, via).ServeHTTP(w, r)
+		return nil
+	}
 	ip := hostIP(r.RemoteAddr)
 	forwarded := r.Header.Get("X-Lynk-Site")
 	if h.Forward {
@@ -400,7 +410,12 @@ func config(n *node.Node) ([]byte, error) {
 		for _, address := range addresses {
 			listen = append(listen, net.JoinHostPort(address, fmt.Sprint(port)))
 		}
-		servers[fmt.Sprintf("private%d", port)] = object{"listen": listen, "routes": []object{rule(host, h)}, "automatic_https": object{"disable_redirects": true}}
+		server := object{"listen": listen, "routes": []object{rule(host, h)}, "automatic_https": object{"disable_redirects": true}}
+		if h.Hooks {
+			server["max_header_bytes"] = hook.HeaderLimit
+			server["read_header_timeout"] = "10s"
+		}
+		servers[fmt.Sprintf("private%d", port)] = server
 	}
 	if n.IsHub() {
 		private(8445, route{Control: true, PageToken: PageToken(n.Key), Target: "http://" + local(PagePort)})
@@ -408,6 +423,9 @@ func config(n *node.Node) ([]byte, error) {
 	}
 	if port := t3.Port(n); port > 0 {
 		private(8443, route{Control: true, Target: "http://" + local(port)}) // T3 Code in the browser; it asks for its own pairing
+	}
+	if localHooks(f, n.Name) {
+		private(hook.PrivatePort, route{Hooks: true, Home: n.Home})
 	}
 	var public []object
 	for _, s := range All(f) {
@@ -450,9 +468,20 @@ func config(n *node.Node) ([]byte, error) {
 			public = append(public, publicRule(f, s, m))
 		}
 	}
+	showHooks := network.Gateway == n.Name && domainHooks(f) && domainOK(hook.Host(f)) && hookSite(f) == ""
+	if showHooks {
+		name := hook.Host(f)
+		public = append(public, rule(name, route{Hooks: true, Home: n.Home, PublicName: name}))
+	}
 	if len(public) > 0 {
 		addr := ":443"
 		server := object{"routes": public}
+		if showHooks {
+			server["read_header_timeout"] = "10s"
+			if len(public) == 1 {
+				server["max_header_bytes"] = hook.HeaderLimit
+			}
+		}
 		if network.Route == "tunnel" {
 			addr = local(tunnelPort)
 			server["automatic_https"] = object{"disable": true}
@@ -587,6 +616,19 @@ func (j *job) routed(ctx context.Context, slot string) {
 func runGateway(c *cli.Ctx) error {
 	_ = node.WriteFile(c.Node.State("gateway-version"), []byte(node.Version))
 	defer caddy.Stop()
+	var mu sync.Mutex
+	var funnel string
+	var tasks sync.WaitGroup
+	ctx, cancel := context.WithCancel(c)
+	defer tasks.Wait()
+	defer cancel()
+	tasks.Go(func() {
+		hook.KeepFunnel(ctx, c.Node.Home, func(problem string) {
+			mu.Lock()
+			funnel = problem
+			mu.Unlock()
+		})
+	})
 	var g gateway
 	var last string
 	pending := true
@@ -600,6 +642,10 @@ func runGateway(c *cli.Ctx) error {
 			if err == nil {
 				old := g.failed
 				err = g.load(b)
+				mu.Lock()
+				problem := funnel
+				mu.Unlock()
+				err = errors.Join(err, hook.ReportGateway(n, g.failed, problem))
 				if pending || !maps.Equal(old, g.failed) {
 					for k, v := range g.failed {
 						if old[k] != v {

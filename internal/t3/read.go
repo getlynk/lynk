@@ -25,7 +25,7 @@ func environment(n *node.Node) string {
 }
 
 // Use the same read transaction for the schema check and the query.
-func read(ctx context.Context, n *node.Node, need map[string]string, q string, each func(*sql.Rows) error) error {
+func read(ctx context.Context, n *node.Node, need map[string]string, q string, each func(*sql.Rows) error, args ...any) error {
 	path := data(n, "statev2.sqlite")
 	if _, err := os.Stat(path); err != nil {
 		return ErrNone
@@ -48,7 +48,7 @@ func read(ctx context.Context, n *node.Node, need map[string]string, q string, e
 		}
 		r.Close()
 	}
-	r, err := tx.QueryContext(ctx, q)
+	r, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -120,6 +120,18 @@ AND coalesce(json_extract(t.payload_json,'$.lineage.relationshipToParent'),'')!=
 	return out, err
 }
 
+// LatestRun returns only completion state and the worktree T3 assigned. No messages or logs.
+func LatestRun(ctx context.Context, n *node.Node, id string) (status, dir string, err error) {
+	err = read(ctx, n, map[string]string{threads: "thread_id,payload_json,deleted_at", runs: "thread_id,status,requested_at"},
+		`SELECT t.thread_id,r.status,coalesce(json_extract(t.payload_json,'$.worktreePath'),'')
+FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+WHERE t.thread_id=? AND t.deleted_at IS NULL ORDER BY r.requested_at DESC LIMIT 1`, func(rows *sql.Rows) error {
+			var thread string
+			return rows.Scan(&thread, &status, &dir)
+		}, id)
+	return
+}
+
 func Worktrees(ctx context.Context, n *node.Node) (map[string]bool, error) {
 	out := map[string]bool{}
 	err := read(ctx, n, map[string]string{threads: "payload_json,archived_at,deleted_at"}, "SELECT payload_json,archived_at IS NULL AND deleted_at IS NULL FROM "+threads, func(r *sql.Rows) error {
@@ -175,4 +187,16 @@ func removedProject(ctx context.Context, n *node.Node, dir string) (bool, error)
 		return nil
 	})
 	return removed, err
+}
+
+// ProjectBusy also sees runs that did not come from LYNK, including subagents.
+// An unfamiliar run state is not permission to remove a project.
+func ProjectBusy(ctx context.Context, n *node.Node, dir string) (bool, error) {
+	busy := false
+	err := read(ctx, n, map[string]string{threads: "thread_id,project_id", runs: "thread_id,status", "projection_projects": "project_id,workspace_root"},
+		`SELECT 1 FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+ JOIN projection_projects p ON t.project_id=p.project_id
+ WHERE p.workspace_root=? AND coalesce(r.status,'') NOT IN ('completed','failed','cancelled','canceled','interrupted','rolled_back','stopped') LIMIT 1`,
+		func(r *sql.Rows) error { busy = true; return nil }, dir)
+	return busy, err
 }

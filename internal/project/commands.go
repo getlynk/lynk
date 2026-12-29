@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/getlynk/lynk/internal/cli"
@@ -204,13 +205,7 @@ func change(verb string) func(*cli.Ctx) error {
 					continue
 				}
 				var msg string
-				var err error
-				if m == c.Node.Name {
-					msg, err = syncOne(c, c.Node, p, false)
-				} else {
-					err = c.Node.JSON(c, m, "POST", "/project/sync/"+name, nil, &msg)
-				}
-				if err != nil {
+				if err := c.Node.JSON(c, m, "POST", "/project/sync/"+name, nil, &msg); err != nil {
 					msg = "Could not sync. Run lynk project sync when the machine is ready."
 					c.Attention()
 				}
@@ -266,6 +261,7 @@ func syncProjects(c *cli.Ctx) error {
 		var changes map[string]string
 		if m == c.Node.Name {
 			changes = syncLocal(c, c.Node, dry)
+			_ = c.Node.JSON(c, m, "POST", "/project/report", nil, nil) // without the daemon it comes later
 		} else if c.Has("--here") {
 			continue
 		} else if e := c.Node.JSON(c, m, "POST", fmt.Sprintf("/project/sync?dry=%t", dry), nil, &changes); e != nil {
@@ -290,6 +286,16 @@ func Start(d *node.Daemon) {
 	registerVault(d)
 	registerDB(d)
 	registerServers(d)
+	// Work placement needs a new checkout before the next minute's report.
+	// Serialize both reports so an older scan can't hide a new checkout.
+	var reports sync.Mutex
+	report := func(ctx context.Context) error {
+		reports.Lock()
+		defer reports.Unlock()
+		return d.Tell("projects", localProjects(ctx, d.Node))
+	}
+	d.Every("projects", time.Minute, report)
+	d.Mux.HandleFunc("POST /project/report", func(w http.ResponseWriter, r *http.Request) { node.Reply(w, report(r.Context()) == nil) })
 	d.Mux.HandleFunc("POST /project/sync/{name}", func(w http.ResponseWriter, r *http.Request) {
 		f, err := d.Newest(r.Context())
 		if err != nil {
@@ -306,10 +312,13 @@ func Start(d *node.Daemon) {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		_ = report(r.Context())
 		node.Reply(w, msg)
 	})
 	d.Mux.HandleFunc("POST /project/sync", func(w http.ResponseWriter, r *http.Request) {
-		node.Reply(w, syncLocal(r.Context(), d.Node, r.URL.Query().Get("dry") == "true"))
+		changes := syncLocal(r.Context(), d.Node, r.URL.Query().Get("dry") == "true")
+		_ = report(r.Context())
+		node.Reply(w, changes)
 	})
 	d.Every("project sync", time.Hour, func(ctx context.Context) error {
 		for name, v := range syncLocal(ctx, d.Node, false) {
@@ -319,7 +328,6 @@ func Start(d *node.Daemon) {
 		}
 		return nil
 	})
-	d.Every("projects", time.Minute, func(ctx context.Context) error { return d.Tell("projects", localProjects(ctx, d.Node)) })
 }
 
 func install(ctx context.Context, n *node.Node, p Project, root string, fresh bool) error {

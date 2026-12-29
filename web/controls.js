@@ -6,6 +6,10 @@ const modal = document.createElement('dialog');
 modal.id = 'edit';
 modal.setAttribute('aria-labelledby', 'editor-title');
 document.body.append(modal);
+// Closing a dialog also forgets one-time secrets, deliveries and logs.
+modal.addEventListener('close', () => {
+  if (!modal.open) modal.replaceChildren();
+});
 const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export const time = (date, zone = local) =>
   date
@@ -24,6 +28,8 @@ export const address = x =>
     ? 'https://' + (x.host || x.name + '.' + s.network.domain)
     : 'https://' + s.machines.find(m => m.name === x.on)?.host + ':' + x.port);
 export const group = (...actions) => `<div class="tools">${actions.join('')}</div>`;
+export const link = (url, label = 'Open') =>
+  /^(https?|t3|t3-thread):\/\//i.test(url) ? `<a class="sb" href="${e(url)}" rel="noopener" target="_blank">${e(label)}</a>` : '';
 export const line = (title, text, actions = '') =>
   `<div class="entry"><div><b>${e(title)}</b>${[text].flat().map(x => `<small>${e(x)}</small>`).join('')}</div>${actions ? group(actions) : ''}</div>`;
 export const button = (label, action, value) =>
@@ -49,8 +55,8 @@ export const markdown = text =>
 
 const field = (label, name, value = '', attrs = '') =>
   `<label>${e(label)}<input name="${name}" value="${e(value)}" ${attrs}></label>`;
-const area = (label, name, value = '') =>
-  `<label>${e(label)}<textarea name="${name}" rows="5">${e(value)}</textarea></label>`;
+const area = (label, name, value = '', attrs = '', rows = attrs ? 1 : 5) =>
+  `<label>${e(label)}<textarea name="${name}" rows="${rows}" ${attrs}>${e(value)}</textarea></label>`;
 const select = (label, name, items, value) =>
   `<label>${e(label)}<select name="${name}">${items
     .map(item => {
@@ -72,7 +78,16 @@ const command = ({ argv, machine, project }) =>
     .join(' ');
 const order = (...argv) => ({ argv });
 
+// Commands leaves out what can hold a secret or text from outside.
+const lookAfter = (argv = []) =>
+  argv[0] !== 'hook' || !['add', 'set', 'run'].includes(argv[1])
+    ? 'Check Commands before trying again.'
+    : argv[1] === 'run'
+      ? 'It may still run. Check the runs of the hook before trying again.'
+      : 'Check the hook before trying again. If you did not see its secret, make a new one.';
+
 export async function execute(request, report = () => {}) {
+  const limit = request.argv?.[0] === 'hook' && request.argv[1] === 'show' ? 6 << 20 : 2_000_000;
   let out = '',
     errors = '',
     exit;
@@ -95,13 +110,13 @@ export async function execute(request, report = () => {}) {
       for (const json of lines) {
         const f = JSON.parse(json);
         if (f.exit != null) exit = f.exit;
-        if (f.out) out = (out + f.out).slice(-2_000_000);
+        if (f.out) out = (out + f.out).slice(-limit);
         if (f.err) errors = (errors + f.err).slice(-80_000);
         if (f.out || f.err) report(f.out || f.err, !!f.err);
       }
     }
-    if (exit == null) throw Error('Connection lost. Check Commands before trying again.');
-    return { ok: exit === 0, exit, out, text: request.argv?.includes('--password') ? errors : errors + out };
+    if (exit == null) throw Error('Connection lost. ' + lookAfter(request.argv));
+    return { ok: exit === 0, exit, out, errors, text: request.argv?.includes('--password') ? errors : errors + out };
   } catch (error) {
     return { ok: false, text: error.message };
   }
@@ -156,8 +171,9 @@ function editor(title, html, build, submit = 'Save', success) {
     const before = s.looks[target]?.version;
     status.textContent = update ? 'LYNK restarts…' : 'Running…';
     log.textContent = '';
+    const hookEdit = req.argv[0] === 'hook' && ['add', 'set', 'public', 'private'].includes(req.argv[1]);
     const response = await execute(req, (chunk, err) => {
-      if (!req.argv.includes('--password') && (!req.argv.includes('--json') || err))
+      if (!hookEdit && !req.argv.includes('--password') && (!req.argv.includes('--json') || err))
         log.textContent = (log.textContent + chunk).slice(-80000);
       log.scrollTop = log.scrollHeight;
     });
@@ -183,7 +199,16 @@ function editor(title, html, build, submit = 'Save', success) {
       send.disabled = false;
       return;
     }
-    if (!response.ok && !(response.exit === 3 && req.argv[1] === 'domain')) {
+    if (response.exit === 3 && req.argv[0] === 'hook' && ['add', 'public'].includes(req.argv[1])) {
+      const url = response.text.match(/https:\/\/login\.tailscale\.com\/f\/funnel(?:\?node=[\w.+%~-]+)?/)?.[0];
+      if (url) {
+        status.innerHTML = `<a href="${e(url)}" target="_blank" rel="noopener">Approve Funnel in Tailscale</a>, then try again.`;
+        send.textContent = 'Try again';
+        log.textContent = '';
+        return;
+      }
+    }
+    if (!response.ok && !(response.exit === 3 && (req.argv[1] === 'domain' || hookEdit && success))) {
       status.textContent = response.exit == null ? 'Could not run' : 'Exit ' + response.exit;
       log.textContent = response.text;
       send.disabled = false;
@@ -227,6 +252,7 @@ function editor(title, html, build, submit = 'Save', success) {
 
 function start(req, label) {
   const [noun, verb, name] = req.argv;
+  const addressChange = noun === 'hook' && ['public', 'private'].includes(verb);
   if (noun === 'site' && verb === 'rm' && !req.argv.includes('--gone'))
     return editor(
       'Remove ' + name + '?',
@@ -242,19 +268,30 @@ function start(req, label) {
     (['rm', 'reset', 'refresh', 'restore', 'rollback', 'undo', 'hub', 'public', 'clean', 'update'].includes(
       req.argv[1]
     ) ||
-      (verb === 'backup' && req.argv.includes('--rm'))) &&
+      (verb === 'backup' && req.argv.includes('--rm')) ||
+      (noun === 'hook' && ['run', 'private'].includes(verb)) ||
+      (noun === 'work' && verb === 'retry')) &&
     !req.argv.includes('--dry-run');
   const lost =
     req.argv[1] === 'rm' &&
     {
       db: 'This removes the local database copy.',
-      machine: 'LYNK will forget the machine. Its files stay on disk.',
+      machine: 'Move or remove its crons, sites and hooks first, including any Funnel for public hooks. Files stay on the machine.',
       site: 'LYNK will forget this site. Its data stays on the machine and in the backups.',
       project: 'LYNK will stop managing this project. Existing checkouts stay on disk.',
       runner: 'GitHub no longer sends jobs with this label here. Workflows that ask for it wait until you change them.',
       cron: 'The schedule and readme will be removed. Run history stays available.',
+      hook: req.argv.includes('--gone')
+        ? 'LYNK will remove the hook, readme and secret. The old machine keeps any waiting deliveries and may run them until it learns of the change.'
+        : 'LYNK will remove the hook, readme and secret. Waiting deliveries will stay in history without running.',
+      work: 'The same key can start another agent. If the repository is isolated, it will be deleted too.',
+      posthog: 'LYNK will forget this connection and its saved API key. The project stays in PostHog.',
     }[req.argv[0]];
   const about = {
+    'hook public': 'This hook will accept requests from the internet. Give the new address to the sender.',
+    'hook private': 'Only devices in your Tailscale network will be able to call this hook.',
+    'hook run': 'Run this delivery again? The command can repeat changes it made before.',
+    'work retry': 'Check T3 Code first. If the agent already started, two agents may work on the same task.',
     'site clean':
       'What restores and moves kept on that machine will be deleted for good. The data of the running site stays.',
     'site backup': 'This backup will be deleted for good.',
@@ -262,7 +299,7 @@ function start(req, label) {
   }[noun + ' ' + verb];
   const say = about && risky ? about : '';
   const form = editor(
-    lost ? 'Remove ' + (req.argv[2] || 'this worktree copy') + '?' : label,
+    lost ? 'Remove ' + (req.argv[2] || 'this worktree copy') + '?' : noun === 'work' ? label + ' ' + name + '?' : label,
     lost
       ? '<p>' +
           lost +
@@ -272,7 +309,14 @@ function start(req, label) {
         ? '<p>' + say + '</p>'
         : '',
     () => req,
-    risky ? 'Confirm' : 'Run'
+    risky ? 'Confirm' : 'Run',
+    addressChange
+      ? r => savedHook(r, name, thing('hook:' + name)?.verify, true)
+      : noun === 'hook' && verb === 'rm'
+        ? r => box('Hook removed', '<pre>' + e(r.text) + '</pre>')
+        : noun === 'work' && verb === 'retry'
+          ? r => box('Retry ' + name, '<pre>' + e(r.text) + '</pre>')
+          : undefined
   );
   if (!risky) form.requestSubmit();
 }
@@ -285,6 +329,158 @@ function replay(id) {
   }).then(r => {
     status.textContent = r.ok ? 'Done' : r.exit != null ? 'Exit ' + r.exit : r.text;
   });
+}
+
+const readmeFields = x =>
+  '<p>Describe the purpose, inputs, expected output and how to recover from a failure.</p>' +
+  group(...['Heading', 'Bold', 'List', 'Code', 'Preview'].map(k => button(k, 'format', k))) +
+  area('Readme (required) · Markdown', 'readme', x.readme) +
+  '<small id="rule" aria-live="polite"></small>' +
+  '<div id="preview" hidden></div>';
+
+function readmeForm(form) {
+  const f = form.elements;
+  form.classList.add('cron-form');
+  const scroll = document.createElement('div');
+  scroll.className = 'cron-scroll';
+  scroll.append($('.fields', form), $('form > details', form));
+  form.prepend(scroll);
+  f.readme.required = true;
+  f.readme.placeholder = 'What runs and why\nWhat it reads and writes\nWhat failure means and how to fix it';
+  f.readme.setAttribute('aria-describedby', 'rule');
+  f.readme.oninput = () => {
+    const words = f.readme.value.toLowerCase().match(/\S+/g) || [];
+    const distinct = new Set(words).size;
+    const rule = 'At least 15 words, including 10 different words.';
+    $('#rule', form).textContent = rule + ' ' + words.length + ' words · ' + distinct + ' different';
+    f.readme.setCustomValidity(words.length >= 15 && distinct >= 10 ? '' : rule);
+    $('#preview').innerHTML = markdown(f.readme.value);
+  };
+  f.readme.oninput();
+  if (!f.on) return;
+  function reason() {
+    const fit = s.machines.find(m => m.name === f.on.value)?.facts.groups?.crons;
+    $('#why', form).textContent =
+      fit?.why || s.choice?.why || 'Choose the available machine with the most room. Prefer breaks close ties.';
+  }
+  f.on.onchange = reason;
+  reason();
+  fetch('/api/state?place=crons')
+    .then(r => r.json())
+    .then(v => {
+      if (v.choice && form.isConnected) {
+        s.choice = v.choice;
+        reason();
+      }
+    })
+    .catch(() => {});
+}
+
+// Only plain output has the signing secret or the complete URL. JSON deliberately omits it.
+function savedHook(response, name, verify, showAddress = false) {
+  const address = response.out.match(/^https:\/\/\S+/m)?.[0];
+  if (!address) throw Error('Check the hook before trying again.');
+  const full = verify === 'url' && !address.endsWith('/[secret]');
+  const value = full ? address.split('/').at(-1) : response.out.match(/^Secret \(shown once\)\s+(\S+)/m)?.[1];
+  const warnings = response.errors.trim();
+  if (!value && !warnings && !showAddress) {
+    modal.close();
+    return toast('Saved');
+  }
+  const copy = (label, text) =>
+    `<div class="copyline"><code>${e(text)}</code><button class="sb">Copy ${label}</button></div>`;
+  box(
+    name,
+    (value ? '<p>Copy this now. LYNK won’t show the secret again.</p>' : '') +
+      copy('address', address) + (value ? copy('secret', value) : '') +
+      '<p>' + (full ? 'Paste the full address at the sender and keep it private.' :
+        value ? 'Paste the address and signing secret at the sender.' :
+        !showAddress ? '' : verify === 'url' ? 'Replace [secret] with the secret already at the sender.' : 'Update the address at the sender.') + '</p>' +
+      (warnings ? '<pre>' + e(warnings) + '</pre>' : '')
+  );
+  for (const b of modal.querySelectorAll('.copyline button')) {
+    b.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(b.previousElementSibling.textContent);
+        b.textContent = 'Copied';
+      } catch {
+        b.textContent = 'Select the text to copy';
+      }
+    };
+  }
+}
+
+function hook(name) {
+  const x = thing('hook:' + name) || {};
+  const form = editor(
+    name ? 'Edit hook' : 'Create a hook',
+    nameField(name, !!name) +
+      area('Command', 'command', x.command, required, x.command?.split('\n').length) +
+      select('Project', 'project', [['', 'No project'], ...s.projects.map(p => p.name)], x.project) +
+      (name ? '' : select('Who can reach it', 'access', [['private', 'Only the network'], ['public', 'Public on the internet']])) +
+      select('Who may call it', 'verify', Object.entries(s.proofs), x.verify || 'standard') +
+      '<p id="proof-note"></p>' +
+      readmeFields(x) +
+      '<details><summary>More options</summary>' +
+      field('Folder', 'dir', x.dir) +
+      (name ? '' : select('Machine', 'on', [['', 'Best one'], ...names()]) + '<p id="why"></p>') +
+      area('Filters · one FIELD=VALUE per line, all must match', 'only', x.only?.join('\n')) +
+      select('While running', 'queue', [['all', 'Keep every delivery'], ['latest', 'Keep only the newest waiting']], x.queue) +
+      field('Time limit', 'timeout', x.timeout || '1h', required) +
+      select('On failure', 'failure', [['tell', 'Notify me'], ['nothing', 'Do nothing']], x.on_fail) +
+      field('Sender’s secret file on ' + s.network.hub + ' (optional)', 'file', '', 'pattern="/.+" placeholder="Absolute path"') +
+      '</details>',
+    v => ({
+      argv: [
+        'hook', name ? 'set' : 'add', name || v.name, '--readme', '-',
+        ...(v.access === 'public' ? ['--public'] : []),
+        ...flag('on', v.on), '--project', v.project, '--dir', v.dir, '--verify', v.verify,
+        ...list('only', v.only, x.only), '--queue', v.queue, '--timeout', v.timeout, '--on-fail', v.failure,
+        ...(v.file ? ['--secret-file', v.file] : name && v.verify !== x.verify ? ['--new-secret'] : []),
+        name ? '--command' : '--', v.command,
+      ],
+      stdin: v.readme,
+    }),
+    name ? 'Save' : 'Create',
+    (r, v) => savedHook(r, name || v.name, v.verify, !name)
+  );
+  readmeForm(form);
+  const f = form.elements;
+  f.only.placeholder = 'header.x-github-event=push\nref=refs/heads/main';
+  f.verify.onchange = () => {
+    const method = f.verify.value;
+    f.file.disabled = f.file.closest('label').hidden = method === 'url';
+    $('#proof-note', form).textContent = [
+      method === 'standard' && 'Use this for PostHog.',
+      method === 'github' && 'Choose application/json at GitHub.',
+      method === 'url' && 'Treat the address like a password.',
+      name && method !== x.verify && 'Changing verification replaces the secret immediately.',
+    ].filter(Boolean).join(' ');
+    form.oninput();
+  };
+  f.verify.onchange();
+}
+
+function posthog() {
+  const form = editor(
+    'Connect PostHog',
+    nameField() +
+      field('Project ID', 'id', '', 'type="number" min="1" required') +
+      select('Region', 'region', [['us', 'United States'], ['eu', 'Europe'], ['host', 'Self-hosted']]) +
+      field('PostHog host', 'host', '', 'type="url" placeholder="https://…"') +
+      secret('Personal API key') + '<p>Allow Endpoint read and Query read for this project only.</p>',
+    v => ({
+      argv: ['posthog', 'add', v.name, '--id', v.id, ...(v.region === 'host' ? ['--host', v.host] : ['--region', v.region]), '--key-file', '-'],
+      stdin: v.secret,
+    }),
+    'Connect'
+  );
+  const { region, host } = form.elements;
+  region.onchange = () => {
+    host.required = region.value === 'host';
+    host.disabled = host.closest('label').hidden = !host.required;
+  };
+  region.onchange();
 }
 
 function cron(name, duplicate = false) {
@@ -304,7 +500,7 @@ function cron(name, duplicate = false) {
     nameField(duplicate ? '' : name) +
       select('Project', 'project', [['', 'No project'], ...s.projects.map(p => p.name)], x.project) +
       field('Folder', 'dir', x.dir) +
-      field('Command', 'command', x.command, required) +
+      area('Command', 'command', x.command, required, x.command?.split('\n').length) +
       select(
         'Machine',
         'on',
@@ -316,11 +512,7 @@ function cron(name, duplicate = false) {
       field('Cron expression', 'when', when, required) +
       field('Time zone', 'zone', x.zone || s.network.zone || local, required) +
       '<div id="times" aria-live="polite"></div>' +
-      '<p>Describe the purpose, inputs, expected output and how to recover from a failure.</p>' +
-      group(...['Heading', 'Bold', 'List', 'Code', 'Preview'].map(k => button(k, 'format', k))) +
-      area('Readme (required) · Markdown', 'readme', x.readme) +
-      '<small id="rule" aria-live="polite"></small>' +
-      '<div id="preview" hidden></div>' +
+      readmeFields(x) +
       '<details><summary>More options</summary>' +
       field('Time limit', 'timeout', x.timeout || '1h', required) +
       select(
@@ -373,23 +565,7 @@ function cron(name, duplicate = false) {
     })
   );
   const f = form.elements;
-  form.classList.add('cron-form');
-  const scroll = document.createElement('div');
-  scroll.className = 'cron-scroll';
-  scroll.append($('.fields', form), $('form > details', form));
-  form.prepend(scroll);
-  f.readme.required = true;
-  f.readme.placeholder = 'What runs and why\nWhat it reads and writes\nWhat failure means and how to fix it';
-  f.readme.setAttribute('aria-describedby', 'rule');
-  f.readme.oninput = () => {
-    const words = f.readme.value.toLowerCase().match(/\S+/g) || [];
-    const distinct = new Set(words).size;
-    const rule = 'At least 15 words, including 10 different words.';
-    $('#rule', form).textContent = rule + ' ' + words.length + ' words · ' + distinct + ' different';
-    f.readme.setCustomValidity(words.length >= 15 && distinct >= 10 ? '' : rule);
-    $('#preview').innerHTML = markdown(f.readme.value);
-  };
-  f.readme.oninput();
+  readmeForm(form);
   let timer;
   let turn = 0;
   const show = async () => {
@@ -445,22 +621,6 @@ function cron(name, duplicate = false) {
   };
   f.when.oninput = f.zone.oninput = schedule;
   f.preset.onchange();
-  function reason() {
-    const fit = s.machines.find(m => m.name === f.on.value)?.facts.groups?.crons;
-    $('#why', form).textContent =
-      fit?.why || s.choice?.why || 'Choose the available machine with the most room. Prefer breaks close ties.';
-  }
-  f.on.onchange = reason;
-  reason();
-  fetch('/api/state?place=crons')
-    .then(r => r.json())
-    .then(v => {
-      if (v.choice && form.isConnected) {
-        s.choice = v.choice;
-        reason();
-      }
-    })
-    .catch(() => {});
 }
 function format(kind) {
   const field = $('[name=readme]', modal);
@@ -795,13 +955,13 @@ function runner(name) {
   hint();
 }
 
-async function output([noun, name, id]) {
-  const req = order(noun, 'logs', name, '--id', id);
-  box('Run output', '<pre>' + e(command(req)) + '</pre><pre class="output" role="log">Loading…</pre>');
+async function output([noun, name, id], delivery = false) {
+  const req = order(noun, delivery ? 'show' : 'logs', name, '--id', id);
+  box(delivery ? 'What arrived' : 'Run output', '<pre>' + e(command(req)) + '</pre><pre class="output" role="log">Loading…</pre>');
   const log = $('.output', modal);
   for (;;) {
     const x = thing(noun + ':' + name);
-    const live = noun === 'cron' ? x?.state.running?.id === id : x?.runs.some(r => r.id === id);
+    const live = !delivery && (noun === 'runner' ? x?.runs.some(r => r.id === id) : x?.state.running?.id === id);
     const result = await execute(req);
     if (!modal.open || !log.isConnected) return;
     log.textContent = result.text;
@@ -1050,7 +1210,46 @@ const actions = {
       .forEach(b => (b.onclick = () => start(order('site', 'clean', name, '--on', b.dataset.clean), 'Delete these copies?')));
   },
 
-  output,
+  output: args => output(args),
+  delivery: ([name, id]) => output(['hook', name, id], true),
+  hook,
+  hookSecret: name =>
+    editor(
+      'New secret for ' + name + '?',
+      '<p>Copy the new secret at the next step. The old one will work for another 24 hours.</p>',
+      () => order('hook', 'set', name, '--new-secret'),
+      'Confirm',
+      r => savedHook(r, name, thing('hook:' + name).verify, true)
+    ),
+  hookRun: name =>
+    editor(
+      'Run ' + name,
+      '<p>This skips the signature check and filters. The command runs as usual.</p>' +
+        area('Body (optional)', 'body') + area('Headers · one NAME:VALUE per line', 'headers'),
+      v => ({
+        argv: ['hook', 'run', name, ...(v.body ? ['--data', '-'] : []), ...lines('header', v.headers)],
+        stdin: v.body,
+      }),
+      'Run'
+    ),
+  posthog,
+  attempts: key => {
+    const form = editor(
+      'Attempts for ' + key, '', () => order('work', 'show', key, '--json'), 'Refresh',
+      r => {
+        const { attempts, away } = JSON.parse(r.out);
+        box('Attempts for ' + key,
+          (away ? '<p>The machine is away. Showing the last report.</p>' : '') +
+          attempts.map(a => line(
+            'Attempt ' + a.attempt + ' · ' + a.status,
+            [time(a.made), a.machine, a.problem, a.dir, a.commit].filter(Boolean),
+            link(a.link, 'Open thread')
+          )).join('')
+        );
+      }
+    );
+    form.requestSubmit();
+  },
   password,
   siteKey,
   expiry: name =>
@@ -1157,18 +1356,25 @@ const actions = {
   move: x => {
     const away = !names().includes(x.machine);
     const site = x.type === 'site';
+    const hook = x.type === 'hook' && thing('hook:' + x.name);
+    if (!away && hook?.paused && hook.state.waiting)
+      return box('Move ' + x.name, '<p>Start the hook and let the waiting deliveries finish before moving it.</p>');
     if (site) x = { ...thing('site:' + x.name), ...x };
     // A machine that still reads the data refuses to be passed over.
     const lost = site && !away && (x.state.disk_error || x.state.state !== 'live');
     const form = editor(
       'Move ' + x.name,
-      (['cron', 'site'].includes(x.type) && away
+      (['cron', 'hook', 'site'].includes(x.type) && away
         ? '<p>' +
           e(x.machine) +
           ' does not answer. Only continue if it is gone for good.' +
           (site ? ' The site starts from its last backup.' : '') +
+          (x.type === 'hook' ? ' Waiting deliveries and seen IDs stay on the old machine.' : '') +
           '</p>'
         : '') +
+        (hook && !away
+          ? '<p>' + (hook.paused ? '' : 'LYNK will finish the queue before moving. ') + 'The private address will change.</p>'
+          : '') +
         select(
           'Destination',
           'to',
@@ -1199,7 +1405,7 @@ const actions = {
             'move',
             x.name,
             v.to,
-            ...(['cron', 'site'].includes(x.type) && gone ? ['--gone'] : []),
+            ...(['cron', 'hook', 'site'].includes(x.type) && gone ? ['--gone'] : []),
             ...(site && gone ? flag('copy', v.copy) : []),
             ...(site && v.skip ? ['--skip-damaged'] : []),
             ...(site && !same(v.data, (x.data || []).map(d => d.host + ':' + d.inside)) ? lines('data', v.data) : []),

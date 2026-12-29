@@ -189,6 +189,39 @@ func TestStreams(t *testing.T) {
 	}
 }
 
+func TestOneTimeOutput(t *testing.T) {
+	p := fixture(t)
+	p.looks = func() map[string]node.Look { return map[string]node.Look{"hub": {}} }
+	p.run = func(_ context.Context, _ string, _ node.Call, _ io.Reader, out, _ io.Writer) (int, error) {
+		io.WriteString(out, "<b>one delivery</b>")
+		return 0, nil
+	}
+	h, _ := p.handlers(nil)
+	for _, cmd := range []string{
+		"hook add report --readme - -- ./report", "hook set report --new-secret",
+		"hook show report --id one", "hook show report --id=one", "hook logs report --id one",
+		"hook run report --id one", "cron logs report", "site set report --password", "admin settings network.yaml",
+	} {
+		body, _ := json.Marshal(order{Argv: strings.Fields(cmd)})
+		r := httptest.NewRequest("POST", p.origin+"/api/run", strings.NewReader(string(body)))
+		r.Header.Set("Origin", p.origin)
+		r.Header.Set("X-Lynk", "1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		dec := json.NewDecoder(w.Body)
+		var id struct{ ID string }
+		var f frame
+		if w.Code != 200 || dec.Decode(&id) != nil || id.ID == "" || dec.Decode(&f) != nil || f.Out != "<b>one delivery</b>" {
+			t.Fatalf("%s did not deliver the original text", cmd)
+		}
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", p.origin+"/api/run/"+id.ID, nil))
+		if w.Code != 404 || len(p.jobs) != 0 || len(p.snapshot()["jobs"].([]summary)) != 0 {
+			t.Errorf("%s was kept", cmd)
+		}
+	}
+}
+
 func TestForwarding(t *testing.T) {
 	p := fixture(t)
 	p.join = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

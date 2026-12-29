@@ -30,8 +30,8 @@ type device struct {
 	Seen                        time.Time
 }
 type network struct {
-	Devices []device
-	HTTPS   bool
+	Devices       []device
+	HTTPS, Funnel bool
 }
 
 const suffix = "tail0test.ts.net"
@@ -186,6 +186,12 @@ func coordination(mux *http.ServeMux, ca authority) {
 		mu.Lock()
 		defer mu.Unlock()
 		net.HTTPS = true
+		_ = save(state, net)
+	})
+	mux.HandleFunc("login.tailscale.com/f/funnel", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		net.Funnel = true
 		_ = save(state, net)
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -130,6 +131,9 @@ func tailscaled() error {
 		if now.HTTPS {
 			out["CertDomains"] = []string{now.Devices[0].Name + "." + suffix}
 		}
+		if now.HTTPS && now.Funnel {
+			out["Self"].(map[string]any)["CapMap"] = map[string]any{"https": nil, "funnel": nil, "https://tailscale.com/cap/funnel-ports?ports=443,8443,10000": nil}
+		}
 		peers := map[string]any{}
 		for _, d := range now.Devices[1:] {
 			if d.ID != now.Devices[0].ID {
@@ -187,6 +191,72 @@ func tailscaled() error {
 		defer res.Body.Close()
 		w.WriteHeader(res.StatusCode)
 		_, _ = io.Copy(w, res.Body)
+	}))
+	// A public port in the foreground: open as long as the command that asked for it is connected.
+	sessions := map[string]string{} // port to target
+	mux.HandleFunc("/localapi/v0/serve", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		out := map[string]any{}
+		load("/run/tailscale/serve.json", &out) // what a test had set up in the background
+		foreground := map[string]any{}
+		for port, target := range sessions {
+			host := now.Devices[0].Name + "." + suffix + ":" + port
+			foreground["session"+port] = map[string]any{"TCP": map[string]any{port: map[string]any{"HTTPS": true}}, "AllowFunnel": map[string]any{host: true},
+				"Web": map[string]any{host: map[string]any{"Handlers": map[string]any{"/": map[string]any{"Proxy": target}}}}}
+		}
+		if len(foreground) > 0 {
+			out["Foreground"] = foreground
+		}
+		reply(w, out)
+	})
+	mux.HandleFunc("/localapi/v0/funnel", guarded(func(w http.ResponseWriter, r *http.Request) {
+		port, target := r.URL.Query().Get("port"), r.URL.Query().Get("target")
+		var background struct{ TCP map[string]any }
+		load("/run/tailscale/serve.json", &background)
+		mu.Lock()
+		_, busy := sessions[port]
+		self, allowed := now.Devices[0], now.HTTPS && now.Funnel
+		mu.Unlock()
+		if !allowed {
+			http.Error(w, "Funnel is not enabled on your tailnet", 403)
+			return
+		}
+		if busy || background.TCP[port] != nil {
+			http.Error(w, "foreground already exists under this port", 409)
+			return
+		}
+		res, err := c.Get(control + "/cert/" + self.Name + "." + suffix)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		defer res.Body.Close()
+		pair, _ := io.ReadAll(res.Body)
+		cut := max(0, strings.Index(string(pair), "-----BEGIN CERTIFICATE"))
+		cert, err := tls.X509KeyPair(pair[cut:], pair[:cut])
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		l, err := tls.Listen("tcp", net.JoinHostPort(self.IP, port), &tls.Config{Certificates: []tls.Certificate{cert}})
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		to, _ := url.Parse(target)
+		public := &http.Server{Handler: httputil.NewSingleHostReverseProxy(to)}
+		go func() { _ = public.Serve(l) }()
+		mu.Lock()
+		sessions[port] = target
+		mu.Unlock()
+		w.WriteHeader(200)
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+		public.Close()
+		mu.Lock()
+		delete(sessions, port)
+		mu.Unlock()
 	}))
 	mux.HandleFunc("/localapi/v0/set", guarded(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -281,7 +351,7 @@ func tailscale(args []string) int {
 		return 0
 	}
 	flags := flag.NewFlagSet("tailscale "+args[0], flag.ExitOnError)
-	operator, asJSON := flags.String("operator", "", ""), flags.Bool("json", false, "")
+	operator, asJSON, port := flags.String("operator", "", ""), flags.Bool("json", false, ""), flags.String("https", "", "")
 	_ = flags.Parse(args[1:])
 	var status struct {
 		BackendState string
@@ -330,6 +400,24 @@ func tailscale(args []string) int {
 		return set(url.Values{"up": {"false"}})
 	case "set":
 		return set(url.Values{"operator": {*operator}})
+	case "serve": // only: serve status --json
+		b, code := ask("serve")
+		if code != 200 {
+			return fail("%s", b)
+		}
+		fmt.Printf("%s", b)
+	case "funnel": // only in the foreground
+		res, err := c.Get("http://local-tailscaled.sock/localapi/v0/funnel?" + url.Values{"port": {*port}, "target": {flags.Arg(0)}}.Encode())
+		if err != nil {
+			return fail("%s", err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			b, _ := io.ReadAll(res.Body)
+			return fail("%s", strings.TrimSpace(string(b)))
+		}
+		fmt.Println("Available on the internet:\n\nPress Ctrl+C to exit.")
+		_, _ = io.Copy(io.Discard, res.Body)
 	case "whois":
 		b, code := ask("whois?addr=" + url.QueryEscape(flags.Arg(0)))
 		if code != 200 {

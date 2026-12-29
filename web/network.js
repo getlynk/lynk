@@ -1,8 +1,8 @@
-import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, many, newsFor } from './data.js';
+import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, many, newsFor, cap } from './data.js';
 import { tile, usageMeters } from './pages.js';
 import { section, pageHeading, card, asks, nothing } from './parts.js';
 import { esc as e } from './dom.js';
-import { button, run, line, group, time, files, route, address, markdown, words } from './controls.js';
+import { button, run, line, group, time, files, route, address, markdown, words, link } from './controls.js';
 
 const join = list => list.join('');
 const go = (label, id) => `<button class="sb" data-go="${e(id)}">${e(label)}</button>`;
@@ -51,6 +51,20 @@ const cronRows = items =>
       );
     })
   );
+const hookAccess = x => x.via === 'funnel' ? 'Public via Tailscale Funnel' : x.via ? 'Public' : 'Only the network';
+const hookState = x => x.paused ? 'Stopped' : x.state.running ? 'Running' : x.state.waiting == null ? 'No report' : 'Ready';
+const hookRows = items =>
+  join(
+    items.map(x => {
+      const last = x.state.last?.[0];
+      return row(
+        'hook:' + x.name,
+        x.name,
+        [hookAccess(x), x.on + away(x.on), x.state.waiting != null && x.state.waiting + ' waiting'].filter(Boolean).join(' · '),
+        [x.problem || hookState(x), last ? outcome(last) + ' · ' + time(last.start) : x.state.waiting != null && 'No runs yet'].filter(Boolean).join(' · ')
+      );
+    })
+  );
 const runnerState = x => {
   const { problem, listening, waiting, jobs } = x.state;
   const busy = x.runs.filter(r => r.state !== 'failed').length;
@@ -80,7 +94,7 @@ const servers = () =>
 const move = x => button('Move', 'move', { type: x.type, name: x.name, machine: x.on || x.machine });
 const separate = (...buttons) => '<div class="separate">' + group(...buttons) + '</div>';
 const remove = (noun, x) =>
-  run('Remove', [noun, 'rm', x.name, ...(['cron', 'site'].includes(noun) && !owner(x.on)?.online ? ['--gone'] : [])]);
+  run('Remove', [noun, 'rm', x.name, ...(['cron', 'hook', 'site'].includes(noun) && !owner(x.on)?.online ? ['--gone'] : [])]);
 const detail = (type, x) => go('All ' + type, type) + head(x.name);
 const history = () => button('Change history', 'history');
 const commandRows = () =>
@@ -159,6 +173,12 @@ function home() {
   for (const x of items('cron'))
     if (x.state.problem || x.state.last?.[0]?.exit)
       issues.push(line(x.name, x.state.problem || outcome(x.state.last[0]), go('Runs', 'cron:' + x.name)));
+  for (const x of items('hook'))
+    if (x.problem || x.state.last?.[0]?.exit)
+      issues.push(line(x.name, x.problem || outcome(x.state.last[0]), go('Runs', 'hook:' + x.name)));
+  for (const w of items('work'))
+    if (['unconfirmed', 'failed', 'waiting'].includes(w.status))
+      issues.push(line(w.key, cap(w.status) + ' · ' + w.machine, go('Work', 'work:' + w.key)));
   for (const x of items('runner'))
     if (x.state.problem) issues.push(line(x.name, x.state.problem, go('Details', 'runner:' + x.name)));
   for (const x of items('site')) {
@@ -179,7 +199,8 @@ function home() {
       'artifacts'
     ) +
     section('Sites', siteRows(items('site').slice(0, 5)), 'sites') +
-    section('Crons', cronRows(items('cron').slice(0, 5)), 'crons')
+    section('Crons', cronRows(items('cron').slice(0, 5)), 'crons') +
+    section('Hooks', hookRows(items('hook').slice(0, 5)), 'hooks')
   );
 }
 
@@ -222,7 +243,7 @@ function setup(first = false) {
         .join(' · ') || 'No channels set',
       button('Configure', 'notify') + run('Send a test', ['admin', 'notify', '--test'])
     ) +
-    line('Public domain', n.domain || 'Optional. Give public sites an address.', button('Set up', 'domain')) +
+    line('Public domain', n.domain || 'Optional. Give public sites and hooks an address.', button('Set up', 'domain')) +
     line(
       'Anonymous counts',
       (n.telemetry === false ? 'Off' : 'On') +
@@ -258,6 +279,15 @@ function settings() {
         )
     ) +
     section('Preferences', setup()) +
+    section(
+      'PostHog',
+      join(s.posthog.map(p =>
+        `<div id="posthog:${e(p.name)}">` +
+        line(p.name, p.host + ' · Project ' + p.project, run('Check', ['posthog', 'show', p.name]) + remove('posthog', p)) +
+        '</div>'
+      )) +
+        line('Connect a project', 'Ask PostHog from any machine in this network.', button('Add connection', 'posthog'))
+    ) +
     section(
       'Agents',
       line(
@@ -303,7 +333,7 @@ function add() {
 
 const groups = {
   sites: 'Sites',
-  crons: 'Crons',
+  crons: 'Crons and hooks',
   databases: 'Databases',
   runners: 'GitHub jobs',
   heavy: 'Heavy work',
@@ -314,7 +344,7 @@ const groups = {
 // What each is for, and which machines Automatic picks for it.
 const purposes = {
   sites: ['Runs the websites and apps you publish', 'machines that are always on and have Docker'],
-  crons: ['Runs your scheduled commands', 'machines that are always on'],
+  crons: ['Runs commands on a schedule or when something arrives', 'machines that are always on'],
   databases: ['Gets fresh copies of project databases for development', 'machines that are always on and have Docker'],
   runners: ['Runs GitHub Actions jobs of the repositories you choose', 'machines that are always on and have Docker'],
   heavy: ['Agents send long builds, installs and test runs here', 'machines that are always on'],
@@ -457,8 +487,6 @@ function machinePage(m) {
     )
   );
 }
-const link = url =>
-  /^(https?|t3):\/\//i.test(url) ? `<a class="sb" href="${e(url)}" rel="noopener" target="_blank">Open</a>` : '';
 const badDisk = 'Its disk reported errors. Back it up now. If that fails, move it to another machine.';
 function runnerPage(x) {
   const c = (label, verb, ...a) => run(label, ['runner', verb, x.name, ...a]);
@@ -580,6 +608,91 @@ function cronPage(x) {
     ) +
     section('Readme', markdown(x.readme)) +
     separate(remove('cron', x))
+  );
+}
+
+function received(x) {
+  if (!x.counted && !x.received.length) return line('No report', 'The machine that answers for this hook has not told what it refused.');
+  // The private listener and the public gateway may be on different machines.
+  const latest = key => x.received.filter(r => r[key]).sort((a, b) => Date.parse(b[key]) - Date.parse(a[key]))[0];
+  const count = (key, label) => {
+    const n = x.received.reduce((sum, r) => sum + r[key], 0);
+    const last = latest('Last' + key);
+    return line(n + ' ' + label, last ? time(last['Last' + key]) + ' · ' + last['Why' + key] : '');
+  };
+  const ping = latest('LastPing')?.LastPing;
+  return count('Refused', 'refused') + count('Left', 'left out') +
+    (ping || x.verify === 'github' ? line('Last ping', time(ping) || 'No ping yet') : '');
+}
+
+function hookPage(x) {
+  const c = (label, verb, ...args) => run(label, ['hook', verb, x.name, ...args]);
+  const url = s.hookAddresses[x.name];
+  const { waiting, running, last } = x.state;
+  return (
+    detail('hooks', x) +
+    line(
+      url,
+      [hookAccess(x), s.proofs[x.verify]],
+      `<button class="sb" data-copy="${e(url)}">Copy address</button>` +
+        (x.via ? c('Make private', 'private') : c('Make public', 'public')) +
+        (x.via === 'funnel' && s.network.domain ? c('Use domain', 'public') : '')
+    ) +
+    line(
+      hookState(x) + ' · ' + x.on + away(x.on),
+      [
+        waiting != null && waiting + ' waiting',
+        x.paused ? 'Start to accept deliveries and run what waits' :
+          x.queue === 'latest' ? 'Keep only the newest waiting' : 'Run every delivery',
+      ].filter(Boolean).join(' · '),
+      (x.paused || x.state.problem ? c('Start', 'start') : '') +
+        (x.paused ? '' : button('Run now', 'hookRun', x.name) + c('Stop', 'stop'))
+    ) +
+    (x.problem ? line('Needs a look', x.problem) : '') +
+    group(button('Edit', 'hook', x.name), move(x), button('New secret', 'hookSecret', x.name), history()) +
+    section(
+      'Command',
+      line(x.command, [x.project, x.dir, x.timeout, x.on_fail === 'nothing' ? 'No notifications' : 'Notify me on failure'].filter(Boolean).join(' · ')) +
+        line('Filters', x.only?.length ? x.only : 'All deliveries')
+    ) +
+    section('Runs', join([running, ...(last || [])].filter(Boolean).map(r =>
+      line(
+        time(r.start) + ' · ' + (r.end ? outcome(r) : 'Running'),
+        [r.delivery, [r.via || 'Network', spent(r), r.try > 1 && 'Try ' + r.try].filter(Boolean).join(' · ')],
+        button('Output', 'output', ['hook', x.name, r.id]) +
+          button('What arrived', 'delivery', [x.name, r.id]) +
+          (x.paused ? '' : c('Repeat', 'run', '--id', r.id))
+      )
+    )) || (waiting == null ? line('No report', x.on + ' has not told about its runs.') : line('No runs yet', 'Deliveries and output will appear here.'))) +
+    section('At the gateway, since it started', received(x)) +
+    section('Readme', markdown(x.readme)) +
+    separate(remove('hook', x))
+  );
+}
+
+const workRows = items =>
+  join(items.map(w =>
+    line(
+      w.key,
+      [cap(w.status), w.project, w.machine + away(w.machine), w.commit?.slice(0, 12)].filter(Boolean).join(' · '),
+      go('Details', 'work:' + w.key) + link(w.link, 'Open thread')
+    )
+  ));
+
+function workPage(w) {
+  return (
+    detail('work', w) +
+    line(cap(w.status), [w.project, w.machine + away(w.machine), time(w.made)].join(' · '), link(w.link, 'Open thread')) +
+    (w.problem || w.status === 'unconfirmed'
+      ? line(w.status === 'unconfirmed' ? 'Check T3 Code' : 'Needs a look', w.problem || 'The agent may already have started.')
+      : '') +
+    facts({
+      Folder: w.dir, Attempts: w.attempt, Base: w.base, Commit: w.commit, Model: w.model,
+      'Started by': w.by, Ended: time(w.ended), Repository: w.isolated ? 'Isolated' : 'Project worktree',
+      'When it ends': w.then,
+    }) +
+    group(button('Show attempts', 'attempts', w.key), run('Retry', ['work', 'retry', w.key])) +
+    separate(remove('work', w))
   );
 }
 
@@ -877,6 +990,12 @@ const pages = {
   crons: () =>
     head('Crons', button('Create a cron', 'cron')) +
     (cronRows(items('cron')) || empty('No crons', alone('Crons') || 'Schedule a command to run here.')),
+  hooks: () =>
+    head('Hooks', button('Create a hook', 'hook')) +
+    (hookRows(items('hook')) || empty('No hooks', alone('Hooks') || 'Run a command when something arrives.')),
+  work: () =>
+    head('Work') +
+    (workRows(items('work')) || empty('No work yet', 'Tasks started with lynk work add will appear here.')),
   runners: () =>
     head('Runners', button('Add a runner', 'runner')) +
     (runnerRows(items('runner')) ||
@@ -885,7 +1004,7 @@ const pages = {
     head('Commands') +
     (commandRows() || empty('No commands yet', 'Commands started here will appear as they run.')),
 };
-const details = { cron: cronPage, runner: runnerPage, site: sitePage, project: projectPage, server: serverPage };
+const details = { cron: cronPage, hook: hookPage, work: workPage, runner: runnerPage, site: sitePage, project: projectPage, server: serverPage };
 export const validPage = k =>
   Object.hasOwn(pages, k) || !!machine(k) || Object.hasOwn(details, s.resources[k]?.type);
 export function networkPage() {

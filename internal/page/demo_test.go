@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"github.com/getlynk/lynk/internal/artifact/store"
 	viewer "github.com/getlynk/lynk/internal/artifact/web"
 	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/project"
@@ -29,6 +31,7 @@ import (
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/site"
 	"github.com/getlynk/lynk/internal/t3"
+	"github.com/getlynk/lynk/internal/work"
 )
 
 func TestDemo(t *testing.T) {
@@ -154,6 +157,24 @@ func demoData(p *page, setup bool) *demo {
 			add("env", project.Env{"orchard": {Shared: 3, Missing: []string{"REGION"}}})
 			add("databases", project.Databases{"orchard": {{Name: "lynk_named_spring_copy", Size: 12 << 20, From: now}, {Name: "lynk_tree_test", For: "/demo/worktrees/harvest", Dir: "worktrees/harvest", From: now}, {Name: "lynk_base", From: now}}})
 			add("crons", cron.Told{"daily-report": {Next: now.Add(time.Hour), Last: []cron.Run{{ID: "last", Start: now.Add(-time.Hour), End: now, By: "schedule"}}}})
+			if !setup {
+				add("hooks", hook.Told{
+					"deploy-orchard": {Waiting: 1, Last: []hook.Run{
+						{ID: "latest", Delivery: "<b>push-42</b>", Via: hook.Domain, Arrived: now.Add(-time.Minute), Start: now.Add(-time.Minute), End: now.Add(-50 * time.Second), Try: 1},
+						{ID: "prior", Delivery: "push-41", Via: hook.Domain, Start: now.Add(-time.Hour), End: now.Add(-time.Hour + time.Second), Try: 1, Exit: 1},
+					}},
+					"weather": {},
+				})
+				add("hook-gateway", map[string]string{"private": "The private address does not answer."})
+				add("received", hook.Received{"deploy": {
+					Refused: 1, LastRefused: now.Add(-time.Hour), WhyRefused: "wrong signature",
+					Left: 3, LastLeft: now.Add(-5 * time.Minute), WhyLeft: "did not match --only", LastPing: now.Add(-2 * time.Hour),
+				}})
+				add("work", work.Told{
+					{Key: "harvest/check-42", Project: "orchard", Machine: "hub", Attempt: 1, Status: "completed", Made: now.Add(-time.Hour), Ended: now.Add(-time.Minute), Base: "e00a433", Commit: "b340ca1", Link: "t3-thread://v2/hub/harvest", Dir: "worktrees/harvest", By: "studio"},
+					{Key: "weather-review", Project: "orchard", Machine: "studio", Attempt: 1, Status: "unconfirmed", Problem: "T3 Code on studio did not confirm the start.", Made: now, Base: "b340ca1", Isolated: true},
+				})
+			}
 			job := runner.Job{Run: "orchard-k2m4", Machine: "hub", Repo: "garden/orchard", Name: "test", Workflow: "checks", Link: "https://github.com/garden/orchard/actions/runs/1", Start: now.Add(-time.Minute)}
 			done := job
 			done.Run, done.End, done.Result, done.Start = "orchard-a1b2", now.Add(-50*time.Minute), "succeeded", now.Add(-54*time.Minute)
@@ -174,6 +195,11 @@ func demoData(p *page, setup bool) *demo {
 		d.reports[name] = look
 	}
 	if !setup {
+		f["hooks/deploy-orchard.yaml"] = settings.Encode(settings.Hook{ID: "deploy", On: "hub", Project: "orchard", Command: "set -e\n./deploy", Verify: "github", Via: hook.Domain, Only: []string{"ref=refs/heads/main"}, Queue: "latest", Timeout: "10m"})
+		f["hooks/deploy-orchard.md"] = "# Publish the orchard\nA push to main rebuilds the orchard site. If the build fails, check the output and repeat the delivery."
+		f["hooks/weather.yaml"] = settings.Encode(settings.Hook{ID: "weather", On: "hub", Command: "./weather", Verify: "url", Paused: true})
+		f["hooks/weather.md"] = "Record a weather reading from the garden. If it fails, check the station before repeating the delivery."
+		f["posthog/orchard.yaml"] = settings.Encode(settings.PostHog{Project: 42, Host: "https://eu.posthog.com"})
 		f["projects/orchard.yaml"] = settings.Encode(project.Project{Database: &project.Database{Key: "DB_URL"}, Live: true, Services: []project.Service{{Name: "Orchard API", Port: 3030}}, Repo: "garden/orchard", Dir: "code/orchard"})
 		f["sites/orchard.yaml"] = settings.Encode(site.Site{On: "hub", Kind: "container", Port: 9080, Inner: 8080, Health: "/ready", Backup: &site.Backup{When: "0 3 * * *", To: "studio"}, Service: "web", Data: []site.Folder{{Host: "/demo/own/orchard", Inside: "/data"}}, Version: 2, Public: true})
 		f["runners/orchard.yaml"] = settings.Encode(settings.Runner{Repo: "garden/orchard", Label: "lynk", Most: 2, Cores: 4, Memory: 8})
@@ -219,6 +245,98 @@ func (d *demo) command(ctx context.Context, m string, c node.Call, in io.Reader,
 	n := f.Network()
 	jsonOut := func(v any) { json.NewEncoder(out).Encode(v) }
 	switch a[0] + " " + a[1] {
+	case "hook add", "hook set", "hook stop", "hook start", "hook move", "hook public", "hook private", "hook rm":
+		x, _ := f.Hook(name)
+		base := "hooks/" + name
+		switch a[1] {
+		case "add":
+			x.ID, x.On = name, value("--on")
+			if x.On == "" {
+				x.On = "hub"
+			}
+			if slices.Contains(a, "--public") {
+				x.Via = hook.Domain
+			}
+			fallthrough
+		case "set":
+			if value("--readme") == "-" {
+				x.Command, x.Dir, x.Project, x.Timeout = a[len(a)-1], value("--dir"), value("--project"), value("--timeout")
+				x.Verify, x.Queue, x.OnFail = value("--verify"), value("--queue"), value("--on-fail")
+				x.Only = nil
+				for i, arg := range a[:len(a)-1] {
+					if arg == "--only" && a[i+1] != "" {
+						x.Only = append(x.Only, a[i+1])
+					}
+				}
+				f.Data[base+".md"] = string(text)
+			}
+		case "move":
+			x.On = a[3]
+		case "public":
+			x.Via = hook.Domain
+		case "private":
+			x.Via = hook.Private
+		case "stop", "start":
+			x.Paused = a[1] == "stop"
+		}
+		f.Data[base+".yaml"] = settings.Encode(x)
+		if a[1] == "rm" {
+			delete(f.Data, base+".yaml")
+			delete(f.Data, base+".md")
+			fmt.Fprintf(out, "Removed %s, its readme and secret. History stays on %s.\n", name, x.On)
+			break
+		}
+		made := (a[1] == "add" || slices.Contains(a, "--new-secret")) && value("--secret-file") == ""
+		if made && x.Verify == "url" && !slices.Contains(a, "--json") {
+			fmt.Fprintln(out, hook.Address(f, x, "demo-only"))
+		} else {
+			fmt.Fprintln(out, hook.Address(f, x, ""))
+			if made && !slices.Contains(a, "--json") {
+				fmt.Fprintln(out, "Secret (shown once)  demo-only")
+			}
+		}
+	case "hook show":
+		fmt.Fprint(out, "x-event: <b>push</b>\n\n<p>orchard</p>")
+	case "hook logs", "hook run":
+		fmt.Fprintln(out, "<strong>Deploy complete</strong>")
+	case "work show", "work retry", "work rm":
+		report := d.reports["hub"]
+		var tasks work.Told
+		report.Part("work", &tasks)
+		for i, w := range tasks {
+			if w.Key != name {
+				continue
+			}
+			switch a[1] {
+			case "show":
+				jsonOut(map[string]any{"work": w, "attempts": []work.Work{w}})
+				return 0, nil
+			case "retry":
+				tasks[i].Attempt++
+				tasks[i].Status = "running"
+				tasks[i].Problem = ""
+			case "rm":
+				tasks = slices.Delete(tasks, i, i+1)
+			}
+			report.Parts = maps.Clone(report.Parts)
+			report.Parts["work"], _ = json.Marshal(tasks)
+			d.reports["hub"] = report
+			break
+		}
+	case "posthog add":
+		if len(text) == 0 || value("--key-file") != "-" || slices.Contains(a, string(text)) {
+			return 1, fmt.Errorf("expected a key on standard input")
+		}
+		host := value("--host")
+		if host == "" {
+			host = "https://" + value("--region") + ".posthog.com"
+		}
+		id, _ := strconv.Atoi(value("--id"))
+		f.Data["posthog/"+name+".yaml"] = settings.Encode(settings.PostHog{Project: id, Host: host})
+	case "posthog show":
+		fmt.Fprintln(out, "Query access works.")
+	case "posthog rm":
+		delete(f.Data, "posthog/"+name+".yaml")
 	case "cron add", "cron set", "cron stop", "cron start", "cron move", "cron rm":
 		x, _ := f.Cron(name)
 		base := "crons/" + name

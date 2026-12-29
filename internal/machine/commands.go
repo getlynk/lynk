@@ -267,11 +267,14 @@ func remove(c *cli.Ctx) error {
 		if _, e := f.Machine(name); e != nil {
 			return nil, e
 		}
-		if f.Network().Hub == name || f.Network().Gateway == name {
-			return nil, errors.New("move the hub or public gateway first")
-		}
 		var jobs []string
-		for _, k := range []string{"crons", "sites"} {
+		if f.Network().Hub == name || f.Network().Gateway == name {
+			jobs = append(jobs, "the hub or public gateway")
+		}
+		if funnel := f.Network().Funnel; funnel != nil && funnel.On == name {
+			jobs = append(jobs, "the Funnel for public hooks")
+		}
+		for _, k := range []string{"crons", "sites", "hooks"} {
 			for _, id := range f.Names(k) {
 				var v map[string]any
 				if e := f.Read(k, id, &v); e != nil {

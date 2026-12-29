@@ -34,7 +34,8 @@ type Thread struct {
 	Prompt   string
 	Model    string // PROVIDER/MODEL; empty: the project's default
 	Worktree bool
-	Notice   bool // only a message to the person: the shortest answer, and it settles by itself
+	Base     string // optional exact starting commit for a new worktree
+	Notice   bool   // only a message to the person: the shortest answer, and it settles by itself
 }
 
 type Running struct {

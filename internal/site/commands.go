@@ -21,6 +21,7 @@ import (
 
 	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/settings"
 	"golang.org/x/crypto/bcrypt"
@@ -65,13 +66,16 @@ func Commands() []cli.Command {
 	add("restore", "restore site data", name, backupDir, opt("--from", "MACHINE", "backup machine"), opt("--copy", "COPY", "backup time"), yes("--undo", "undo an interrupted restore"), opt("--on", "MACHINE", "machine with an interrupted restore"), yes("--skip-damaged", "restore intact records and list damaged files"))
 	add("rm", "remove a site and keep its data by default", name, yes("--data", "also remove managed data"), yes("--gone", "forget a site on a lost machine"))
 	add("domain", "check public routing or set it up", cli.Word("base", "BASE", "").Maybe(), opt("--route", "ROUTE", "public entry").Among("port", "tunnel"), opt("--gateway", "MACHINE", "public entry machine"), opt("--token-file", "FILE", "Cloudflare tunnel token"))
-	return append(all, cli.Command{Noun: "admin", Verb: "gateway", Hidden: true, Summary: "serve sites and the page", Run: runGateway})
+	return append(all,
+		cli.Command{Noun: "admin", Verb: "gateway", Hidden: true, Summary: "serve sites, hooks and the page", Run: runGateway},
+		cli.Command{Noun: "admin", Verb: "hook-funnel", Hidden: true, Summary: "keep the foreground Funnel session", Run: hook.FunnelChild},
+	)
 }
 func active(s Site) bool {
 	return s.Stopped.IsZero() && (s.Until.IsZero() || s.Until.After(time.Now()))
 }
 func sitePort(p int) bool {
-	return p >= 1024 && p <= 65535 && !slices.Contains([]int{3773, 8443, 8444, 8445, 8940, 8941, 8942, tunnelPort, 2019}, p)
+	return p >= 1024 && p <= 65535 && !slices.Contains([]int{3773, 8443, 8444, 8445, 8940, 8941, 8942, tunnelPort, hook.PrivatePort, hook.FunnelPort, 2019}, p)
 }
 func freePort(f settings.Files, on string) int {
 	used := map[int]bool{}
@@ -214,6 +218,9 @@ func validate(f settings.Files, s Site) error {
 		}
 	}
 	if s.Public {
+		if domainHooks(f) && strings.EqualFold(publicName(f, s), hook.Host(f)) {
+			return fmt.Errorf("%s belongs to public hooks. Choose another address", hook.Host(f))
+		}
 		g := f.Network()
 		if _, err := f.Machine(g.Gateway); err != nil || !domainOK(publicName(f, s)) || !slices.Contains([]string{"port", "tunnel"}, g.Route) {
 			return errors.New("set up public addresses with lynk site domain BASE --route port|tunnel --gateway MACHINE")
@@ -236,6 +243,12 @@ func validate(f settings.Files, s Site) error {
 	return nil
 }
 func init() {
+	settings.Check("", func(f settings.Files, name string) error {
+		if name == "network" {
+			return checkDomain(f)
+		}
+		return nil
+	})
 	settings.Check("sites", func(f settings.Files, name string) error {
 		s, e := Get(f, name)
 		if e != nil {

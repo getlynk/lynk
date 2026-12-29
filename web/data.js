@@ -248,7 +248,7 @@ let fetching = false;
 function prepare(data) {
   const resources = { ...artifacts };
   const gb = bytes => +(bytes / 2 ** 30).toFixed(1);
-  for (const key of ['projects', 'sites', 'crons', 'runners', 'jobs', 'machines']) data[key] ||= [];
+  for (const key of ['projects', 'sites', 'crons', 'hooks', 'posthog', 'runners', 'jobs', 'machines']) data[key] ||= [];
   for (const m of data.machines) {
     const look = data.looks[m.name];
     const parts = look?.parts || {};
@@ -287,11 +287,28 @@ function prepare(data) {
         };
       }
   }
-  for (const type of ['site', 'cron', 'project'])
+  for (const type of ['site', 'cron', 'hook', 'project'])
     for (const entry of data[type + 's']) {
       const state = data.looks[entry.on]?.parts?.[type + 's']?.[entry.name] || {};
       resources[type + ':' + entry.name] = { ...entry, type, state, machine: entry.on };
     }
+  for (const h of data.hooks) {
+    const x = resources['hook:' + h.name];
+    const gateway = h.via && (h.via === 'domain' ? data.network.gateway : data.network.funnel?.on);
+    const at = data.machines.find(m => m.name === gateway);
+    x.problem = [
+      x.state.problem,
+      data.looks[h.on]?.parts?.['hook-gateway']?.private,
+      gateway && (!at?.online ? `The gateway ${gateway} does not answer` :
+        !('hook-gateway' in at.parts) ? `The gateway ${gateway} has not reported yet. It needs a LYNK with hooks` :
+          at.parts['hook-gateway']?.[h.via]),
+    ].filter(Boolean).join(' · ');
+    x.received = data.machines.map(m => m.parts.received?.[h.id]).filter(Boolean);
+    x.counted = data.machines.some(m => m.name === (gateway || h.on) && m.parts.received);
+  }
+  for (const w of data.looks[data.network.hub]?.parts?.work || [])
+    resources['work:' + w.key] = { ...w, name: w.key, type: 'work' };
+  for (const p of data.posthog) resources['posthog:' + p.name] = { ...p, type: 'posthog' };
   // The hub knows the jobs, each machine what runs there.
   const told = data.looks[data.network.hub]?.parts?.runners?.states || {};
   for (const { runner, dockerfile } of data.runners)

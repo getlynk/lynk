@@ -199,13 +199,15 @@ func (w *world) next(version, main string) string {
 	return version
 }
 
-// repository puts one with a single commit on GitHub.
+// Give the checkout an older commit that an isolated review must not see.
 func (w *world) repository(name string) {
 	w.t.Helper()
 	from, to := filepath.Join(w.dir, "repos", name), filepath.Join(w.dir, "releases/repos", name)
 	w.write("repos/"+name+"/README.md", []byte("# Shop\n"))
 	w.write("repos/"+name+"/.gitignore", []byte(".env\n"))
-	for _, args := range [][]string{{"init", "-q", "-b", "main", from}, {"-C", from, "add", "."}, {"-C", from, "-c", "user.name=Sam", "-c", "user.email=sam@example.com", "commit", "-qm", "First"},
+	for _, args := range [][]string{{"init", "-q", "-b", "main", from},
+		{"-C", from, "-c", "user.name=Sam", "-c", "user.email=sam@example.com", "commit", "--allow-empty", "-qm", "First"},
+		{"-C", from, "add", "."}, {"-C", from, "-c", "user.name=Sam", "-c", "user.email=sam@example.com", "commit", "-qm", "Add shop"},
 		{"clone", "-q", "--bare", from, to}, {"-C", to, "update-server-info"}} {
 		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 			w.t.Fatalf("git %s: %s", args, out)
@@ -292,6 +294,11 @@ func (m *machine) dial() (*ssh.Client, error) {
 // sh runs a line in a new sign-in without a terminal and gives what it printed and its exit code.
 func (m *machine) sh(line string) (string, int) {
 	m.t.Helper()
+	return m.shInput(line, "")
+}
+
+func (m *machine) shInput(line, input string) (string, int) {
+	m.t.Helper()
 	c, err := m.dial()
 	if err != nil {
 		m.t.Fatal(err)
@@ -301,6 +308,7 @@ func (m *machine) sh(line string) (string, int) {
 	if err != nil {
 		m.t.Fatal(err)
 	}
+	s.Stdin = strings.NewReader(input)
 	out, err := s.CombinedOutput("bash -lc " + quote(line))
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) {

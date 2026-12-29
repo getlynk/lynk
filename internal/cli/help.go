@@ -19,6 +19,9 @@ var Nouns = [][2]string{
 	{"site", "web pages and apps with an address, private unless you say so"},
 	{"artifact", "what you made for a person: a private link with every version"},
 	{"cron", "commands that run on a schedule"},
+	{"hook", "commands that run when something arrives, such as a webhook"},
+	{"work", "tasks for agents, each started once"},
+	{"posthog", "questions to a PostHog project"},
 	{"runner", "GitHub Actions jobs that run on these machines"},
 	{"machine", "the computers, what each is for, and how busy they are"},
 	{"phone", "a notification on the owner's phone, from a script. T3 sends one itself when a thread ends"},
@@ -192,7 +195,7 @@ var otherVerbs = map[string]string{
 	"change": "edit set", "refresh": "pull sync",
 }
 var otherNouns = map[string]string{
-	"job": "cron", "actions": "runner", "workflow": "runner", "ci": "runner", "timer": "cron", "schedule": "cron", "notify": "phone send", "notification": "phone", "health": "machine show",
+	"webhook": "hook", "event": "hook", "trigger": "hook", "task": "work", "agent": "work", "analytics": "posthog", "job": "cron", "actions": "runner", "workflow": "runner", "ci": "runner", "timer": "cron", "schedule": "cron", "notify": "phone send", "notification": "phone", "health": "machine show",
 	"ready": "project ready", "setup": "machine setup", "join": "machine join", "doctor": "machine doctor", "update": "admin update",
 	"open": "admin open", "key": "env", "secret": "env", "database": "db", "doc": "artifact",
 	"file": "artifact", "report": "artifact", "preview": "site publish", "temp": "site publish", "deploy": "site publish",

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/service"
 	"github.com/getlynk/lynk/internal/settings"
@@ -92,6 +94,11 @@ func domain(c *cli.Ctx) error {
 		return errors.New("use site domain BASE --route port|tunnel --gateway MACHINE")
 	}
 	if _, err = f.Machine(g.Gateway); err != nil {
+		return err
+	}
+	next := settings.Files{Data: maps.Clone(f.Data)}
+	next.Data["network.yaml"] = settings.Encode(g)
+	if err := checkDomain(next); err != nil {
 		return err
 	}
 	var body io.Reader
@@ -257,7 +264,67 @@ func (m *manager) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	node.Reply(w, result)
 }
+func localHooks(f settings.Files, name string) bool {
+	for _, h := range f.Hooks() {
+		if h.On == name {
+			return true
+		}
+	}
+	return false
+}
+func domainHooks(f settings.Files) bool {
+	for _, h := range f.Hooks() {
+		if h.Via == hook.Domain {
+			return true
+		}
+	}
+	return false
+}
+func hookSite(f settings.Files) string {
+	for _, s := range All(f) {
+		if s.Public && strings.EqualFold(publicName(f, s), hook.Host(f)) {
+			return s.Name
+		}
+	}
+	return ""
+}
+func checkDomain(f settings.Files) error {
+	g := f.Network()
+	if x := g.Funnel; x != nil {
+		if _, err := f.Machine(x.On); err != nil {
+			return err
+		}
+		if x.Port != 443 && x.Port != 10000 {
+			return errors.New("choose 443 or 10000 for Funnel")
+		}
+		if g.Route == "port" && g.Gateway == x.On && x.Port == 443 {
+			return fmt.Errorf("Funnel uses 443 on %s. Use --route tunnel or another gateway. Once the domain works, use lynk hook public NAME for each Funnel hook to free 443", x.On)
+		}
+	}
+	for _, h := range f.Hooks() {
+		if h.Via == hook.Funnel && g.Funnel == nil {
+			return fmt.Errorf("hook %s still needs Funnel. Give it another address first", h.Name)
+		}
+	}
+	if !domainHooks(f) {
+		return nil
+	}
+	if !domainOK(hook.Host(f)) || g.Route != "port" && g.Route != "tunnel" {
+		return errors.New("public hooks need a domain and a route")
+	}
+	if _, err := f.Machine(g.Gateway); err != nil {
+		return err
+	}
+	if name := hookSite(f); name != "" {
+		return fmt.Errorf("%s belongs to site %s. Give the site another address first", hook.Host(f), name)
+	}
+	return nil
+}
+
 func hasPublic(f settings.Files) bool {
+	if domainHooks(f) {
+		return true
+	}
 	for _, s := range All(f) {
 		if s.Public && active(s) {
 			return true

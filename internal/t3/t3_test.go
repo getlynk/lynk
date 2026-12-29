@@ -49,6 +49,15 @@ func TestRead(t *testing.T) {
 	if w, e := Worktrees(ctx, n); e != nil || !w["/tree"] {
 		t.Fatal(w, e)
 	}
+	if state, tree, e := LatestRun(ctx, n, "1"); e != nil || state != "running" || tree != "/tree" {
+		t.Fatal(state, tree, e)
+	}
+	if _, e := db.Exec("insert into " + runs + " values ('1','completed','2026-01-03T03:04:05Z')"); e != nil {
+		t.Fatal(e)
+	}
+	if state, _, e := LatestRun(ctx, n, "1"); e != nil || state != "completed" {
+		t.Fatal(state, e)
+	}
 	if _, e := db.Exec("alter table " + threads + " rename column payload_json to moved"); e != nil {
 		t.Fatal(e)
 	}

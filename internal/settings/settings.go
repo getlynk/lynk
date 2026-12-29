@@ -171,6 +171,28 @@ func (f Files) Runners() []Runner {
 	return out
 }
 
+func (f Files) Hook(name string) (h Hook, err error) {
+	err = f.Read("hooks", name, &h)
+	h.Name, h.Readme = name, f.Data["hooks/"+name+".md"]
+	return h, err
+}
+
+func (f Files) Hooks() []Hook {
+	var out []Hook
+	for _, n := range f.Names("hooks") {
+		if h, err := f.Hook(n); err == nil {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (f Files) PostHog(name string) (p PostHog, err error) {
+	err = f.Read("posthog", name, &p)
+	p.Name = name
+	return p, err
+}
+
 // RunsJobs says whether GitHub jobs may come to a machine: code that nobody here has looked at.
 func (f Files) RunsJobs(m Machine) bool {
 	for _, r := range f.Runners() {

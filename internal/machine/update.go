@@ -303,6 +303,22 @@ func restart(n *node.Node, path string) error {
 		}
 	}
 }
+
+// storeOpens finds a hub that runs without its store. An older program refuses the database of a newer one, but serves
+// the rest as if nothing were wrong.
+func storeOpens(ctx context.Context, n *node.Node) error {
+	if !n.IsHub() {
+		return nil
+	}
+	answer, e := n.Peer(ctx, n.Name, "GET", "/artifact/api/now", nil, nil)
+	if e == nil {
+		answer.Body.Close()
+	}
+	if failed := (*node.Failed)(nil); errors.As(e, &failed) && failed.Status == http.StatusNotFound {
+		return errors.New("the earlier program cannot open the database of this hub, which a later one has changed")
+	}
+	return nil
+}
 func update(c *cli.Ctx) error {
 	if c.Has("--back") && c.Has("--check") {
 		return errors.New("choose either --check or --back")
@@ -379,7 +395,13 @@ func update(c *cli.Ctx) error {
 		return err
 	}
 	defer end()
-	if e = swap(path, data, func() error { return restart(n, path) }); e != nil {
+	health := func() error {
+		if e := restart(n, path); e != nil || !c.Has("--back") {
+			return e
+		}
+		return storeOpens(c, n)
+	}
+	if e = swap(path, data, health); e != nil {
 		return e
 	}
 	telemetry.Count(n, "update", nil)

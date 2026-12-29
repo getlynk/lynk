@@ -5,6 +5,7 @@ const url = process.argv[2];
 async function walk(browser, width) {
   const page = await browser.newPage({
     viewport: { width, height: width < 720 ? 844 : 900 },
+    colorScheme: process.env.PAGE_SCHEME || 'light',
     reducedMotion: width < 720 ? 'reduce' : 'no-preference',
   });
   const tag = browser.browserType().name() + '-' + width;
@@ -39,7 +40,9 @@ async function walk(browser, width) {
     await page.locator('aside').getByRole('button', { name, exact: true }).first().click();
   };
   const shot = async name => {
-    await page.waitForTimeout(240);
+    await page.evaluate(() => document.fonts.ready.then(() => Promise.allSettled(
+      document.getAnimations().filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished)
+    )));
     if (process.env.PAGE_SHOTS)
       await page.screenshot({ path: process.env.PAGE_SHOTS + '/' + tag + '-' + name + '.png' });
     const overflow = await page.evaluate(() =>
@@ -77,6 +80,143 @@ async function walk(browser, width) {
     await page.goto(url);
     await page.locator('h1').waitFor();
     await shot('home');
+    await nav('Hooks');
+    await shot('hooks');
+    await resource('deploy-orchard');
+    await page.getByText('<b>push-42</b>', { exact: true }).waitFor();
+    assert.equal(await page.locator('main b').filter({ hasText: 'push-42' }).count(), 0);
+    await shot('hook');
+    await click('What arrived');
+    await page.locator('#edit .output').filter({ hasText: '<p>orchard</p>' }).waitFor();
+    assert.equal(await page.locator('#edit .output :is(p,b)').count(), 0);
+    await shot('delivery');
+    await close();
+    await click('Output');
+    await page.locator('#edit .output').filter({ hasText: '<strong>Deploy complete</strong>' }).waitFor();
+    assert.equal(await page.locator('#edit strong').count(), 0);
+    await close();
+    await click('Edit');
+    assert.equal(await field('command').inputValue(), 'set -e\n./deploy');
+    await shot('hook-edit');
+    await field('timeout').evaluate(x => { x.value = '11m'; x.dispatchEvent(new Event('input', { bubbles: true })); });
+    await click('Save');
+    await page.locator('main').getByText('11m').waitFor();
+    assert((await page.locator('main').textContent()).includes('set -e\n./deploy'));
+    await click('Repeat');
+    assert((await page.locator('#edit details pre').textContent()).includes('hook run deploy-orchard --id latest'));
+    await click('Confirm');
+    await page.locator('#edit .output').filter({ hasText: '<strong>Deploy complete</strong>' }).waitFor();
+    await close();
+    await click('New secret');
+    await click('Confirm');
+    await page.getByText('Copy secret', { exact: true }).waitFor();
+    await close();
+    await page.locator('#edit .copyline').first().waitFor({ state: 'detached' });
+    await nav('Hooks');
+    await resource('weather');
+    await page.getByText('https://hub.example.test:8446/weather/[secret]').waitFor();
+    await page.getByText('The private address does not answer.').first().waitFor();
+    await click('New secret');
+    await click('Confirm');
+    await page.locator('#edit code').filter({ hasText: '/weather/demo-only' }).waitFor();
+    await close();
+    await page.locator('#edit .copyline').first().waitFor({ state: 'detached' });
+    assert(!(await page.locator('body').textContent()).includes('demo-only'));
+    await nav('Hooks');
+    await click('Create a hook');
+    assert.equal(await field('verify').inputValue(), 'standard');
+    assert.equal(await field('access').inputValue(), 'private');
+    assert(await field('timeout').isHidden());
+    await shot('hook-form');
+    const hookName = 'report-' + tag;
+    await field('name').fill(hookName);
+    await field('command').fill('make report');
+    await field('readme').fill('Build the garden report when data arrives. If it fails check the output and repeat the delivery.');
+    await field('access').selectOption('public');
+    let first;
+    await page.route('**/api/run', route => {
+      const request = route.request().postData();
+      if (!first) {
+        first = request;
+        return route.fulfill({
+          contentType: 'application/x-ndjson',
+          body: JSON.stringify({ out: 'Open https://login.tailscale.com/f/funnel?node=demo and approve it' }) +
+            '\n{"exit":3}\n',
+        });
+      }
+      assert.equal(request, first);
+      return route.continue();
+    });
+    await click('Create');
+    await page.locator('#edit a[href="https://login.tailscale.com/f/funnel?node=demo"]').waitFor();
+    await shot('approve');
+    await click('Try again');
+    await page.getByText('Copy secret', { exact: true }).waitFor();
+    await page.unroute('**/api/run');
+    await close();
+    await resource(hookName);
+    await click('Edit');
+    await field('command').fill('make new-report');
+    await click('Save');
+    await page.getByText('make new-report', { exact: true }).waitFor();
+    await click('Make private');
+    await click('Confirm');
+    await page.locator('#edit code').filter({ hasText: ':8446/' + hookName }).waitFor();
+    await close();
+    await click('Make public');
+    await click('Confirm');
+    await page.locator('#edit code').filter({ hasText: 'https://hooks.garden.example.test/' + hookName }).waitFor();
+    await close();
+    await click('Run now');
+    await field('body').fill('{"name":"test"}');
+    await field('headers').fill('X-Event:push');
+    await click('Run');
+    await page.locator('#edit .output').filter({ hasText: '<strong>Deploy complete</strong>' }).waitFor();
+    await close();
+    await click('Stop');
+    await click('Start');
+    await click('Run now');
+    await close();
+    await click('Move');
+    await field('to').selectOption('studio');
+    await page.locator('#edit button.k').click();
+    await page.getByText(/No report · studio/).waitFor();
+    await click('Remove');
+    await click('Confirm');
+    await page.getByRole('heading', { name: 'Hook removed' }).waitFor();
+    await close();
+    await page.getByRole('heading', { name: 'Needs a look' }).waitFor();
+    await nav('Work');
+    await shot('work');
+    await page.locator('a[href="t3-thread://v2/hub/harvest"]').waitFor();
+    await page.locator('[data-go="work:harvest/check-42"]').click();
+    await page.getByText('worktrees/harvest').waitFor();
+    await shot('work-detail');
+    await click('Show attempts');
+    await page.locator('#edit').getByText('Attempt 1 · completed').waitFor();
+    await close();
+    await click('Retry');
+    await page.getByText(/two agents/).waitFor();
+    await close();
+    await page.keyboard.press('Control+k');
+    await page.getByRole('combobox').fill('weather-review');
+    await page.keyboard.press('Enter');
+    await page.getByText('T3 Code on studio did not confirm the start.').waitFor();
+    await shot('work-unconfirmed');
+    await nav('Settings');
+    await page.getByText('PostHog', { exact: true }).scrollIntoViewIfNeeded();
+    await shot('posthog');
+    await click('Add connection');
+    await shot('posthog-form');
+    await field('name').fill(hookName);
+    await field('id').fill('123');
+    await field('secret').fill('demo-only');
+    assert(!(await page.locator('#edit details pre').textContent()).includes('demo-only'));
+    await click('Connect');
+    await page.locator('[id="posthog:' + hookName + '"]').getByText('Check').click();
+    await page.getByText('Query access works.').waitFor();
+    await close();
+    await nav('Home');
     assert.equal(
       await page.evaluate(() => {
         const timer = window.setTimeout;

@@ -35,10 +35,17 @@ func sameSchema(db *sql.DB) error {
 	}
 	defer fresh.Close()
 	fresh.SetMaxOpenConns(1) // each connection would get a memory of its own
-	if err := migrate(fresh); err != nil {
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	const all = "SELECT coalesce(group_concat(type || name || coalesce(sql, ''), char(0)), '') FROM (SELECT * FROM sqlite_master WHERE name NOT LIKE 'sqlite_stat%' ORDER BY type, name)"
+	if version < 4 || version > len(migrations) {
+		return Bad("unsupported artifact backup version")
+	}
+	if err := migrateTo(fresh, version); err != nil {
+		return err
+	}
+	const all = "SELECT coalesce(group_concat(type || name || coalesce(sql, ''), char(0)), '') FROM (SELECT * FROM sqlite_master WHERE name NOT IN ('sqlite_stat1','sqlite_stat2','sqlite_stat3','sqlite_stat4') ORDER BY type, name)"
 	var want, got string
 	if err := errors.Join(fresh.QueryRow(all).Scan(&want), db.QueryRow(all).Scan(&got)); err != nil {
 		return err

@@ -555,7 +555,7 @@ func TestReceive(t *testing.T) {
 func TestAddSyncsSelectedMachines(t *testing.T) {
 	w := testnet.New(t, "hub", "two", "skip")
 	d := w.Start("hub", Start)
-	w.Start("two", Start)
+	peer := w.Start("two", Start)
 	w.Start("skip", Start)
 	t.Setenv("LYNK_HOME", d.Home)
 	old := saveProject
@@ -577,6 +577,19 @@ func TestAddSyncsSelectedMachines(t *testing.T) {
 	for _, m := range []string{"hub", "two", "skip"} {
 		if missing(filepath.Join(p.dir(w.Node[m]), "tracked")) != (m == "skip") {
 			t.Errorf("wrong checkout on %s", m)
+		}
+	}
+	for _, verb := range []string{"add", "sync"} {
+		if verb == "sync" {
+			call("", "sync")
+		}
+		for _, machine := range []*node.Daemon{d, peer} {
+			var projects Projects
+			machine.Looks()[machine.Name].Part("projects", &projects)
+			if co := projects["shop"]; co.Dir != p.dir(machine.Node) || co.Problem != "" {
+				t.Errorf("%s did not report the checkout during %s: %+v", machine.Name, verb, co)
+			}
+			must(t, machine.Tell("projects", Projects{}))
 		}
 	}
 	data, _ := json.Marshal(Project{Repo: src, Ports: map[int]string{3000: "web"}})

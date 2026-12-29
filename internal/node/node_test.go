@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/testnet"
@@ -142,7 +143,36 @@ func TestLooks(t *testing.T) {
 
 func TestOnlyOurMachines(t *testing.T) {
 	w := testnet.New(t, "one", "two")
-	one := w.Start("one", nil)
+	one := w.Start("one", func(d *node.Daemon) {
+		d.Own("POST", "/hook/deliver", hook.Token(d.Key), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(202) })
+	})
+	for _, test := range []struct {
+		method, path, key string
+		want              int
+	}{
+		{"POST", "/hook/deliver", hook.Token(one.Key), 202},
+		{"POST", "/hook/deliver", one.Key, 401},
+		{"GET", "/hook/deliver", hook.Token(one.Key), 401},
+		{"POST", "/hook%2Fdeliver", hook.Token(one.Key), 401},
+		{"GET", "/look", hook.Token(one.Key), 401},
+		{"GET", "/settings", hook.Token(one.Key), 401},
+		{"POST", "/run", hook.Token(one.Key), 401},
+		{"POST", "/hook/send", hook.Token(one.Key), 401},
+	} {
+		r, err := http.NewRequest(test.method, "http://"+one.Me().Address+test.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Bearer "+test.key)
+		answer, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+		if answer.StatusCode != test.want {
+			t.Fatalf("%s %s: %d, want %d", test.method, test.path, answer.StatusCode, test.want)
+		}
+	}
 	for _, path := range []string{"/settings", "/look", "/looks", "/run", "/nothing"} {
 		answer, err := http.Get("http://" + one.Me().Address + path)
 		if err != nil || answer.StatusCode != http.StatusUnauthorized {

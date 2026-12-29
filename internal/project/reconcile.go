@@ -167,6 +167,10 @@ func MergeVault(ctx context.Context, n *node.Node, dir string) error {
 		return e
 	}
 	defer done()
+	secrets, e := secretVersions(ctx, n, dir)
+	if e != nil {
+		return e
+	}
 	names := n.Settings().Names("projects")
 	backups := map[string]reply{}
 	for _, name := range names {
@@ -190,6 +194,22 @@ func MergeVault(ctx context.Context, n *node.Node, dir string) error {
 	if !damaged {
 		_, e = git(ctx, local, "fsck", "--full", "--strict")
 		damaged = e != nil
+	}
+	if !damaged {
+		versions, e := secretVersions(ctx, n, local)
+		damaged = e != nil
+		for name, version := range versions {
+			if version <= secrets[name] {
+				continue
+			}
+			s, e := localVault(local, secretDir+name)
+			if e != nil {
+				return e
+			}
+			if e = commitVault(ctx, dir, secretDir+name, s.Data, "Recover secret "+name); e != nil {
+				return e
+			}
+		}
 	}
 	for _, name := range names {
 		if damaged {

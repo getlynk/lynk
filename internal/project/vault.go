@@ -97,7 +97,11 @@ func vaultGit(dir string) string {
 }
 
 func localVault(dir, name string) (snapshot, error) {
-	if settings.GoodName(name) != nil {
+	if id, ok := strings.CutPrefix(name, secretDir); ok {
+		if !goodSecret(id) {
+			return snapshot{}, errors.New("use KIND/ID with two valid names for a secret")
+		}
+	} else if settings.GoodName(name) != nil {
 		return snapshot{}, errVault
 	}
 	if missing(dir) {
@@ -145,6 +149,9 @@ func storeVault(ctx context.Context, n *node.Node, name string, s snapshot, hub 
 	if !hub && bytes.Equal(s.Data, old.Data) {
 		return nil
 	}
+	if id, ok := strings.CutPrefix(name, secretDir); ok {
+		return storeSecret(ctx, n, id, old, s, hub)
+	}
 	if s.Rev != old.Rev {
 		return errConflict
 	}
@@ -165,7 +172,7 @@ func storeVault(ctx context.Context, n *node.Node, name string, s snapshot, hub 
 	return commitVault(ctx, n.Data("vault"), name, s.Data, "Update "+name)
 }
 
-// commitVault writes one project's keys as a new commit, all or nothing.
+// commitVault writes one vault file as a new commit, all or nothing.
 func commitVault(ctx context.Context, dir, name string, data []byte, why string) error {
 	file := name + ".age"
 	if e := os.MkdirAll(dir, 0700); e != nil {
@@ -225,7 +232,8 @@ func commitVault(ctx context.Context, dir, name string, data []byte, why string)
 }
 
 func registerVault(d *node.Daemon) {
-	d.Mux.HandleFunc("PUT /vault-copy/{name}", func(w http.ResponseWriter, r *http.Request) {
+	registerSecrets(d)
+	d.Mux.HandleFunc("PUT /vault-copy/{name...}", func(w http.ResponseWriter, r *http.Request) {
 		if d.IsHub() || r.Header.Get("X-Lynk-From") != d.Settings().Network().Hub {
 			http.Error(w, "only the hub sends copies", 409)
 			return
@@ -238,7 +246,7 @@ func registerVault(d *node.Daemon) {
 		}
 		node.Reply(w, true)
 	})
-	d.Mux.HandleFunc("GET /vault/{name}", func(w http.ResponseWriter, r *http.Request) {
+	d.Mux.HandleFunc("GET /vault/{name...}", func(w http.ResponseWriter, r *http.Request) {
 		if !d.IsHub() {
 			http.Error(w, "the hub moved", 503)
 			return
@@ -258,6 +266,10 @@ func registerVault(d *node.Daemon) {
 			node.Reply(w, s)
 			return
 		}
+		if strings.HasPrefix(r.PathValue("name"), secretDir) {
+			node.Reply(w, s)
+			return
+		}
 		reply, e := describe(r.Context(), d.Data("vault"), r.PathValue("name"), s)
 		if e != nil {
 			http.Error(w, "vault unavailable", 500)
@@ -265,7 +277,7 @@ func registerVault(d *node.Daemon) {
 		}
 		node.Reply(w, reply)
 	})
-	d.Mux.HandleFunc("PUT /vault/{name}", func(w http.ResponseWriter, r *http.Request) {
+	d.Mux.HandleFunc("PUT /vault/{name...}", func(w http.ResponseWriter, r *http.Request) {
 		if !d.IsHub() {
 			http.Error(w, "the hub moved", 503)
 			return
@@ -282,10 +294,10 @@ func registerVault(d *node.Daemon) {
 			return
 		}
 		if e = storeVault(r.Context(), d.Node, r.PathValue("name"), s, true); e != nil {
-			if errors.Is(e, errConflict) {
+			if errors.Is(e, errConflict) || errors.Is(e, errSecretConflict) {
 				http.Error(w, e.Error(), 409)
 			} else {
-				http.Error(w, "could not save the encrypted project", 500)
+				http.Error(w, "could not save the encrypted vault record", 500)
 			}
 			return
 		}
@@ -379,12 +391,15 @@ func publishBook(ctx context.Context, n *node.Node, v book, rev string) error {
 	if e != nil {
 		return e
 	}
-	s := snapshot{rev, b}
-	if e = n.JSON(ctx, n.Settings().Network().Hub, "PUT", "/vault/"+v.Project, s, nil); e != nil {
+	return publishVault(ctx, n, v.Project, snapshot{rev, b})
+}
+
+func publishVault(ctx context.Context, n *node.Node, name string, s snapshot) error {
+	if e := n.JSON(ctx, n.Settings().Network().Hub, "PUT", "/vault/"+name, s, nil); e != nil {
 		return e
 	}
 	if !n.IsHub() {
-		return storeVault(ctx, n, v.Project, s, false)
+		return storeVault(ctx, n, name, s, false)
 	}
 	return nil
 }

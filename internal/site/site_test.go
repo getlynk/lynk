@@ -525,3 +525,94 @@ func TestContainerUserCanEnter(t *testing.T) {
 		}
 	}
 }
+
+func TestHookGateway(t *testing.T) {
+	n := testnet.New(t, "hub", "edge").Node["edge"]
+	f := n.Settings()
+	g := f.Network()
+	g.Gateway, g.Domain = "edge", "example.org"
+	h := settings.Hook{Name: "receive", ID: "one", Via: "domain", On: "edge", Verify: "url", Command: "true"}
+	f.Data["hooks/receive.yaml"] = settings.Encode(h)
+	f.Data["hooks/receive.md"] = "When something arrives, run this test command. Check the logs and repeat the delivery if any step fails."
+	servers := func() object {
+		t.Helper()
+		f.Data["network.yaml"] = settings.Encode(g)
+		must(t, node.WriteJSON(n.Data("settings.json"), f))
+		next, err := node.OpenAt(n.Home)
+		must(t, err)
+		b, err := config(next)
+		must(t, err)
+		var cfg object
+		must(t, json.Unmarshal(b, &cfg))
+		return cfg["apps"].(object)["http"].(object)["servers"].(object)
+	}
+	for _, route := range []string{"port", "tunnel"} {
+		g.Route = route
+		cfg := servers()
+		public := cfg["public"].(object)
+		expected := ":443"
+		if route == "tunnel" {
+			expected = local(tunnelPort)
+		}
+		if public["listen"].([]any)[0] != expected || !hasPublic(f) {
+			t.Fatal("missing public hooks listener")
+		}
+		for key, host := range map[string]string{"public": "hooks.example.org", "private8446": n.Me().Host} {
+			srv := cfg[key].(object)
+			routes := srv["routes"].([]any)
+			rule := routes[0].(object)
+			hosts := rule["match"].([]any)[0].(object)["host"].([]any)
+			handler := rule["handle"].([]any)[0].(object)
+			if len(routes) != 1 || len(hosts) != 1 || hosts[0] != host || handler["Hooks"] != true || handler["Target"] != "" || handler["Home"] != n.Home {
+				t.Fatal("wrong hook listener", key)
+			}
+		}
+	}
+	must(t, f.Valid([]string{"network.yaml", "hooks/receive.yaml"}))
+	s := Site{Kind: "static", Port: 8501, On: "hub", Public: true}
+	for _, name := range []string{"hooks", "custom"} {
+		s.Name = name
+		if name == "custom" {
+			s.Host = "hooks.example.org"
+		}
+		file := "sites/" + name + ".yaml"
+		f.Data[file] = settings.Encode(s)
+		for _, path := range []string{file, "network.yaml", "hooks/receive.yaml"} {
+			if e := f.Valid([]string{path}); e == nil || !strings.Contains(e.Error(), "hooks.example.org") {
+				t.Fatal("did not prevent shared public address", path, e)
+			}
+		}
+		public := servers()["public"].(object)
+		routes := public["routes"].([]any)
+		if len(routes) != 1 || routes[0].(object)["handle"].([]any)[0].(object)["Forward"] != true {
+			t.Fatal("existing site lost its address")
+		}
+		delete(f.Data, file)
+	}
+	h.Via = "funnel"
+	h.On = "hub"
+	f.Data["hooks/receive.yaml"] = settings.Encode(h)
+	g.Funnel = &settings.Funnel{On: "edge", Port: 443}
+	if cfg := servers(); cfg["public"] != nil || cfg["private8446"] != nil {
+		t.Fatal("a remote Funnel hook created a Caddy route")
+	}
+	must(t, f.Valid([]string{"network.yaml"}))
+	g.Route = "port"
+	f.Data["network.yaml"] = settings.Encode(g)
+	if e := f.Valid([]string{"network.yaml"}); e == nil || !strings.Contains(e.Error(), "443") {
+		t.Fatal("Funnel port conflict", e)
+	}
+	g.Gateway = "hub"
+	f.Data["network.yaml"] = settings.Encode(g)
+	must(t, f.Valid([]string{"network.yaml"}))
+	for _, port := range []int{8446, 8944} {
+		s := Site{Name: "app", Kind: "static", On: "edge", Port: port}
+		if validate(f, s) == nil {
+			t.Fatal("reserved site listener", port)
+		}
+		s.Kind, s.Port, s.To = "proxy", 8501, local(port)
+		if validate(f, s) == nil {
+			t.Fatal("reserved site target", port)
+		}
+	}
+}

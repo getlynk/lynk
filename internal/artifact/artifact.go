@@ -17,6 +17,15 @@ import (
 type Service struct {
 	API     http.Handler // for the page's own origin: /api/artifacts…
 	Content http.Handler // for the other origin: published files, by signed address
+	store   *store.Store
+}
+
+// Hub is the hub's database, for what else belongs there. Nil on other machines.
+func (s *Service) Hub() *store.Store {
+	if s == nil {
+		return nil
+	}
+	return s.store
 }
 
 func Start(d *node.Daemon) *Service {
@@ -94,5 +103,5 @@ func start(d *node.Daemon, minFree uint64) *Service {
 		}
 		api.ServeHTTP(w, r)
 	})
-	return &Service{API: page, Content: h.Content()}
+	return &Service{API: page, Content: h.Content(), store: s}
 }

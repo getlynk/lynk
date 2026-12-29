@@ -157,15 +157,17 @@ func safeVersion(db *sql.DB) error {
 	return nil
 }
 
-func migrate(db *sql.DB) error {
+func migrate(db *sql.DB) error { return migrateTo(db, len(migrations)) }
+
+func migrateTo(db *sql.DB, version int) error {
 	var have int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&have); err != nil {
 		return err
 	}
-	if have > len(migrations) {
+	if have < 0 || have > version {
 		return fmt.Errorf("the database has version %d and this program only knows %d: run a newer program", have, len(migrations))
 	}
-	for i := have; i < len(migrations); i++ {
+	for i := have; i < version; i++ {
 		tx, err := db.Begin()
 		if err != nil {
 			return err

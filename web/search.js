@@ -51,14 +51,18 @@ const searchContents = query => {
 
 function results() {
   const query = $('input', searchDialog).value.trim().toLowerCase();
-  const labels = { site: 'Site', art: 'Artifact', cron: 'Cron', runner: 'Runner', server: 'Server', project: 'Project' };
+  const labels = {
+    site: 'Site', art: 'Artifact', cron: 'Cron', hook: 'Hook', work: 'Work', posthog: 'PostHog',
+    runner: 'Runner', server: 'Server', project: 'Project',
+  };
+  const icons = { cron: 'calendar-clock', hook: 'webhook', work: 'message-square', posthog: 'link', runner: 'workflow' };
   const all = [
     ...snapshot.machines.map(host => [host.id, host.always ? 'server' : 'laptop', 'Machine']),
     ...Object.keys(snapshot.resources)
       .filter(id => !snapshot.resources[id].inside)
       .map(id => [
         id,
-        { cron: 'calendar-clock', runner: 'workflow' }[typeOf(id)] || symbol(id) || 'app-window',
+        icons[typeOf(id)] || symbol(id) || 'app-window',
         labels[typeOf(id)] + (thing(id).stopped || thing(id).down ? ' · Stopped' : ''),
       ]),
   ];
@@ -68,7 +72,7 @@ function results() {
           query
             .split(/\s+/)
             .every(w =>
-              `${thing(id).name} ${thing(id).machine || ''} ${thing(id).key || ''} ${thing(id).title || ''}`
+              `${thing(id).name} ${thing(id).machine || ''} ${thing(id).key || ''} ${thing(id).title || ''} ${thing(id).project || ''} ${typeOf(id)}`
                 .toLowerCase()
                 .includes(w)
             )
@@ -103,7 +107,13 @@ function results() {
 export function selectResult(n) {
   const hit = hits[n];
   searchDialog.close();
-  if (hit) machine(hit[0]) ? showPage(hit[0]) : openItem(hit[0]);
+  if (!hit) return;
+  const id = hit[0];
+  if (typeOf(id) === 'posthog') {
+    showPage('settings');
+    document.getElementById(id)?.scrollIntoView({ block: 'center' });
+  } else if (machine(id)) showPage(id);
+  else openItem(id);
 }
 searchDialog.onkeydown = event => {
   if (hits.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {

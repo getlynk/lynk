@@ -126,7 +126,8 @@ func Commands() []cli.Command {
 
 var simple = regexp.MustCompile(`^[a-zA-Z0-9_./:@%+,=-]+$`)
 
-func command(argv []string) string {
+// Line quotes arguments for the shell. A single argument is a shell command.
+func Line(argv []string) string {
 	if len(argv) == 1 {
 		return argv[0]
 	}
@@ -159,7 +160,7 @@ func edit(c *cli.Ctx, verb string) error {
 	}
 	def := old
 	if verb == "add" {
-		def.Command = command(c.Rest)
+		def.Command = Line(c.Rest)
 		if !c.Has("--project") && !c.Has("--dir") {
 			if p, ok := project.Of(c, c.Node, c.Dir); ok {
 				def.Project = p.Name

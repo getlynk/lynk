@@ -11,7 +11,7 @@ One Go program, `lynk`, on every machine.
 - **One pool.** No machine has a fixed job. Work goes to a machine that can do it and has the most room. No fixed orders.
 - **Every button runs a command.** The page calls the same command an agent would, through `POST /api/run`. There is no second API for actions.
 - **Nothing hidden.** What LYNK detects, decides and generates can be shown: why this machine, which route, which container, which file.
-- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
+- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, hook, work, posthog, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
 - No Python. The page is plain JavaScript without a build step. No owner names, addresses or projects in the code; tests use made-up ones.
 - Simple code. Few packages, few dependencies, comments only for what is surprising. Plain English in every message, and say what to do next.
 
@@ -34,6 +34,10 @@ Both are user services: systemd user units with lingering, LaunchAgents on macOS
   Writes need the header `X-Lynk: 1` and an Origin of the page itself.
 - **T3 Code** of each machine is on `https://HOST:8443`, tailnet only, with its own pairing. Browsers send cookies to every port of a machine, so the gateway keeps
   the sign-ins of the page and of T3 away from sites.
+- **Hooks** are answered by the gateway process and by nothing else. The listener says which way in it is, never the request: port 8446 on the hook's machine for the tailnet,
+  `hooks.BASE` on the gateway machine, and `127.0.0.1:8944` behind Tailscale Funnel on the machine and port that `network.yaml` names. A hook that is public answers on its own way in and the private one.
+  Funnel runs as a foreground session, a child of the gateway: Tailscale refuses that on a port in use, and it ends with the gateway. LYNK never uses `--bg`, `reset` or `off`.
+  The gateway checks the proof and passes the delivery on with a token that opens `POST /hook/deliver` and nothing else. The network key does not open that path.
 - **Private sites** get `https://HOST:PORT` with the certificate Tailscale gives. **Public sites** get `https://NAME.BASE` through the one gateway machine,
   by an open port (Caddy gets the certificate) or a Cloudflare tunnel. The gateway passes on to the machine that has the site.
 
@@ -48,6 +52,8 @@ machines/NAME.yaml    address, always on, groups, watched services, backup check
 projects/NAME.yaml    repositories, install, services, database
 sites/NAME.yaml       a permanent or temporary site and where it runs
 crons/NAME.yaml       and crons/NAME.md, its readme
+hooks/NAME.yaml       and hooks/NAME.md, its readme. Its secret is in the vault
+posthog/NAME.yaml     a project at PostHog. Its key is in the vault
 runners/NAME.yaml     whose GitHub jobs run here, and runners/NAME.Dockerfile, its own tools
 agents/AGENTS.md      the owner's own rules for agents, added after the short part LYNK writes
 agents/MACHINE.md     more of them, for one machine
@@ -57,6 +63,7 @@ skills/  bin/         the owner's own skills and scripts
 The owner's scripts, skills and the files beside a project (such as `projects/NAME.sql`) are also written to `~/.local/share/lynk/own/` on every machine.
 
 Secrets never go there. Shared `.env` keys are in the **vault** on the hub, encrypted with the network's age key, which every machine has. So losing the hub loses no key.
+Secrets of hooks and keys of PostHog are sealed records of their own there, `KIND/ID`, with a version. Removing one leaves an empty record. They are part of no `.env` file.
 
 Whatever changes something that only the hub has (settings, vault, artifacts) is wrapped in `Daemon.BeginWrite`, so that the hub can stop changes while it moves to another machine.
 
@@ -75,6 +82,9 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/node` | who this machine is, paths, peers, the daemon and what modules hook into |
 | `internal/machine` | facts, groups, placement, join, doctor, services, update, watching, cleanup |
 | `internal/cron` | schedules, runs, history, notifications |
+| `internal/hook` | who may call, the ways in, Funnel, the queue and runs of hooks. Shares only the executor of a command with `cron` |
+| `internal/work` | tasks for agents, each once: the ledger in the hub's database, receipts on the machine that starts the thread, isolated repositories |
+| `internal/posthog` | questions to PostHog, without an opinion about the answer |
 | `internal/runner` | GitHub jobs: listening for them on the hub, one runner per job on a machine |
 | `internal/site` | detection, plan, deploy, versions, gateway, domain setup, site data and its backup |
 | `internal/project` | projects, vault and `.env` files, databases, dev servers |
@@ -89,6 +99,14 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 
 A module exports `Commands() []cli.Command` and `Start(*node.Daemon)`; `cmd/lynk` puts them together. Modules use each other only through exported functions.
 What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `runner.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, nothing else.
+
+## Deliveries and work
+
+A hook runs **at least once** for what it accepted, a work starts **at most once** by itself.
+
+- The daemon of the hook's machine stores a delivery and the sender's id in one transaction of `Data/hooks/hooks.db` before the sender hears yes. A run is counted before it starts. One that was cut off runs a second time, then never again.
+- What comes from outside is data: on standard input and in variables, never in a command line, a notice or a prompt.
+- The hub reserves key and daily allowance of a work in one transaction. The machine writes a receipt before it asks T3. If nobody can tell whether the thread started, the work is `unconfirmed`, and only a person or a script that says `retry` starts another.
 
 ## Machine groups
 
@@ -109,6 +127,9 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | site | `publish NAME [FOLDER\|PORT] [--on] [--dry-run] …` `list` `show` `logs` `env` `public` `private` `keep` `set` `rollback NAME [VERSION]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
 | artifact | `publish list show read diff get rollback rename keep asks answer rm restore` |
 | cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |
+| hook | `add NAME --readme FILE [--public] [--verify standard\|github\|url] [--only FIELD=VALUE] [--queue all\|latest] [--on] [--timeout] [--on-fail] [--secret-file] -- COMMAND` `set NAME … [--new-secret]` `public` `private` `list` `show NAME [--id]` `logs NAME [--id]` `run NAME [--id \| --data FILE --header K:V]` `stop` `start` `move NAME MACHINE [--gone]` `rm` |
+| work | `add KEY --project NAME --prompt FILE [--base REF \| --from KEY] [--model] [--on] [--isolated] [--then HOOK]` `list` `show KEY` `retry KEY` `rm KEY` |
+| posthog | `add NAME --id N --key-file FILE [--region us\|eu \| --host URL]` `set` `list` `show` `query NAME [ENDPOINT] [--var K=V] [--sql FILE] [--fresh]` `rm` |
 | runner | `add NAME [--repo OWNER/NAME\|ORGANISATION] [--label] [--on] [--system linux\|mac] [--arch] [--most] [--cores] [--memory] [--dockerfile FILE] [--docker on\|off] [--public yes\|no]` `set NAME …` `list` `show` `logs NAME [--id]` `stop` `start` `rm NAME [--now]` |
 | machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `clean (on) [--dry-run]` `rm NAME` |
 | phone | `send` `list` |

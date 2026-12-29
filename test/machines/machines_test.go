@@ -1,6 +1,10 @@
 package machines
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,7 +31,7 @@ func TestMachines(t *testing.T) {
 		name string
 		walk func(one, two *machine)
 	}{
-		{"first", first}, {"second", second}, {"use", use}, {"reboot", reboot}, {"update", update}, {"trouble", trouble}, {"hub", hub}, {"third", third}, {"away", away}, {"moved", moved}, {"lost", lost}, {"leave", leave},
+		{"first", first}, {"second", second}, {"use", use}, {"hooks", hooks}, {"reboot", reboot}, {"update", update}, {"trouble", trouble}, {"hub", hub}, {"third", third}, {"away", away}, {"moved", moved}, {"lost", lost}, {"leave", leave},
 	} {
 		start := time.Now()
 		if !t.Run(part.name, func(t *testing.T) { // what fails in a part ends that part
@@ -221,6 +225,212 @@ echo 'This job writes the date into a file in the home folder every minute, so t
 	one.do(0, "cd ~/code/shop && lynk project ready && grep -q '^DEMO_KEY=.*from-cellar' .env")
 }
 
+// deliver sends what a service on the internet would send, signed, and gives the answer.
+func (m *machine) deliver(address, id, body string) string {
+	m.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(m.dir, "hook-secret"))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	key, _ := base64.StdEncoding.DecodeString(string(raw))
+	stamp := fmt.Sprint(time.Now().Unix())
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + stamp + "." + body))
+	out, _ := m.sh(fmt.Sprintf(`curl -sS -m 10 -o /dev/null -w '%%{http_code}' -H 'webhook-id: %s' -H 'webhook-timestamp: %s' -H 'webhook-signature: v1,%s' --data-binary '%s' %s`,
+		id, stamp, base64.StdEncoding.EncodeToString(mac.Sum(nil)), body, address))
+	return out
+}
+
+const hookURL = "https://cellar.tail0test.ts.net:8446/"
+const arrive = hookURL + "arrive"
+
+// arrives checks that a delivery still gets through, and that its command runs once.
+func arrives(from, to *machine, address string) {
+	from.t.Helper()
+	id := fmt.Sprint("event-", time.Now().UnixNano())
+	from.until("a delivery to "+address, 90*time.Second, func() bool { return from.deliver(address, id, `{"kind":"crash","id":"`+id+`"}`) == "202" })
+	to.until("its command", 30*time.Second, func() bool { return strings.TrimSpace(to.do(0, "grep -c "+id+" ~/arrived; true")) == "1" })
+	if got := from.deliver(address, id, `{"kind":"crash","id":"`+id+`"}`); got != "202" {
+		from.t.Fatal("a repeat got", got)
+	}
+}
+
+// hooks takes deliveries by every way in, and lets one start an agent whose work a second one looks at.
+func hooks(one, two *machine) {
+	t := one.t
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	secret := base64.StdEncoding.EncodeToString(key)
+	one.write("hook-secret", []byte(secret))
+	two.do(0, `rm -f ~/arrived; echo 'When a crash arrives, this writes the body into a file in the home folder, so that somebody can see that it came. It fails only when the disk is full.' > arrive.md`)
+	if out, code := two.shInput(`lynk hook add arrive --on cellar --verify standard --only kind=crash --secret-file - --readme arrive.md -- 'cat >> $HOME/arrived; echo >> $HOME/arrived'`, secret); code != 0 {
+		t.Fatalf("add arrive: exit %d: %s", code, out)
+	}
+	arrives(one, two, arrive)
+	for _, kind := range []string{"other", "crash"} {
+		if got := one.deliver(arrive, "id-"+kind, `{"kind":"`+kind+`"}`); got != "202" {
+			t.Fatal(kind, got)
+		}
+	}
+	if out := one.do(0, "curl -sS -o /dev/null -w '%{http_code}' -d '{\"kind\":\"crash\"}' "+arrive); out != "404" {
+		t.Fatal("without a signature:", out)
+	}
+	one.until("what was refused and left out", 20*time.Second, func() bool {
+		return regexp.MustCompile(`[1-9]\d* refused  1 left out`).MatchString(one.do(0, "lynk hook show arrive"))
+	})
+	if out := two.do(0, "cat ~/arrived"); strings.Contains(out, "other") || strings.Count(out, "crash") != 2 {
+		t.Fatal(out)
+	}
+
+	// Funnel: not before somebody said yes, never a port that is used, and closed again afterwards.
+	const public = "https://" + hubName
+	status := func(address string) string {
+		out, _ := two.sh("curl -sS -m 3 -o /dev/null -w '%{http_code}' " + address + " 2>/dev/null")
+		return out
+	}
+	if out := two.do(3, "lynk hook public arrive"); !strings.Contains(out, "https://login.tailscale.com/f/funnel") {
+		t.Fatal(out)
+	}
+	if out := two.do(0, "lynk hook show arrive"); !strings.Contains(out, arrive) || strings.Contains(out, "via: funnel") {
+		t.Fatal(out)
+	}
+	two.do(0, "curl -fsS https://login.tailscale.com/f/funnel")
+	one.root(`echo '{"TCP":{"443":{"HTTPS":true}}}' > /run/tailscale/serve.json`)
+	two.until("the permission", 20*time.Second, func() bool {
+		out, code := two.sh("lynk hook public arrive")
+		return code == 0 && strings.Contains(out, public+":10000/arrive")
+	})
+	arrives(two, two, public+":10000/arrive")
+	if got := status(public + "/arrive"); got != "000" {
+		t.Fatal("443 was opened:", got)
+	}
+	two.do(0, "lynk hook private arrive")
+	two.until("the end of Funnel", 20*time.Second, func() bool { return status(public+":10000/arrive") == "000" })
+	one.root("rm /run/tailscale/serve.json")
+	two.do(0, "lynk hook public arrive")
+	arrives(two, two, public+"/arrive")
+	arrives(one, two, arrive)
+	for _, path := range []string{"/", "/arrive", "/other", "/api"} { // a wrong name and a wrong proof look the same
+		if out := two.do(0, "curl -sS -o /dev/null -w '%{http_code}' -d x "+public+path); out != "404" {
+			t.Fatal(path, out)
+		}
+	}
+	one.do(0, "pkill -9 -f '[a]dmin gateway'")
+	arrives(two, two, public+"/arrive")
+	two.do(0, "lynk hook private arrive")
+	two.until("the end of Funnel", 20*time.Second, func() bool { return status(public+"/arrive") == "000" })
+
+	// Hold the first command while three more wait. Only the runner gets SIGTERM.
+	two.do(0, `rm -f ~/release ~/queue
+lynk hook set arrive --command 'echo "start $LYNK_HOOK_ID" >> ~/queue
+while [ ! -f ~/release ]; do sleep 0.1; done
+echo "end $LYNK_HOOK_ID" >> ~/queue'`)
+	var want string
+	for _, id := range []string{"a", "b", "c", "d"} {
+		if got := one.deliver(arrive, id, `{"kind":"crash"}`); got != "202" {
+			t.Fatal(id, got)
+		}
+		want += "start " + id + "\nend " + id + "\n"
+	}
+	two.until("one running and three waiting", 20*time.Second, func() bool {
+		return strings.Contains(two.do(0, "lynk hook list"), "3 waiting  running") && two.do(0, "cat ~/queue 2>/dev/null; true") == "start a\n"
+	})
+	start := time.Now()
+	two.do(0, "pkill -TERM -f '[a]dmin hook-run arrive$' && touch ~/release")
+	two.until("all four commands after SIGTERM", 70*time.Second, func() bool {
+		return strings.Contains(two.do(0, "lynk hook list"), "0 waiting  last exit 0") && strings.Contains(two.do(0, "cat ~/queue"), "end d")
+	})
+	if got := two.do(0, "cat ~/queue"); got != want {
+		t.Fatal(got)
+	}
+	t.Logf("all four deliveries finished %s after SIGTERM", time.Since(start).Round(time.Millisecond))
+	turns(one, two, secret)
+
+	// A crash starts an agent, once. When it is done, another one starts from its commit.
+	two.do(0, `echo 'Fix it.' > fix.md; echo 'Look at it.' > look.md
+echo 'When an agent is done, this starts another one that looks at what it left. It needs T3 Code. When it fails, start the review by hand from the same work.' > review.md
+lynk hook add review --json --on cellar --readme review.md -- 'key=$(sed "s/.*\"key\":\"\([^\"]*\)\".*/\1/"); lynk work add review/$key --project shop --from $key --isolated --prompt $HOME/look.md' &&
+lynk hook set arrive --command 'lynk work add fix-1 --project shop --isolated --then review --prompt $HOME/fix.md'`)
+	for _, id := range []string{"crash-1", "crash-2"} {
+		if got := one.deliver(arrive, id, `{"kind":"crash"}`); got != "202" {
+			t.Fatal(id, got)
+		}
+	}
+	task := func(key string) (w struct{ Commit, Base, Status, Machine, Folder string }) {
+		out, _ := one.sh("lynk work show " + key + " --json 2>/dev/null")
+		_ = json.Unmarshal([]byte(out), &w)
+		return w
+	}
+	// Show asks the worker directly. The hub updates the list once a minute.
+	one.until("both agents to finish on the hub", 3*time.Minute, func() bool {
+		return strings.Count(one.do(0, "lynk work list"), "completed") == 2
+	})
+	fix, review := task("fix-1"), task("review/fix-1")
+	if fix.Status != "completed" || review.Status != "completed" || fix.Commit == "" || review.Commit == "" || review.Base != fix.Commit || review.Commit == fix.Commit || review.Machine != fix.Machine {
+		t.Fatal(fix, review)
+	}
+	worker := one
+	if review.Machine == two.name {
+		worker = two
+	}
+	// The stand-in has already added its review commit. HEAD^ is what it started with.
+	inReview := "cd " + quote(review.Folder) + " && "
+	if log := worker.do(0, inReview+"git log --format=%H HEAD^"); log != fix.Commit+"\n"+fix.Base+"\n" {
+		t.Fatal("unexpected review history", log)
+	}
+	if worker.do(0, inReview+"git rev-parse before") != fix.Base+"\n" || !strings.Contains(worker.do(0, inReview+"git diff before"), "\n+fix-1\n") {
+		t.Fatal("the review cannot see the fix against its base")
+	}
+	if out := one.do(0, "lynk hook show arrive"); strings.Count(out, "exit 0") < 2 || strings.Contains(out, "exit 1") {
+		t.Fatal(out)
+	}
+	one.do(0, "lynk work rm review/fix-1 && lynk work rm fix-1 && lynk hook rm review")
+	for _, m := range []*machine{one, two} {
+		if out := m.do(0, "ls ~/.local/share/lynk/work 2>/dev/null; true"); out != "" {
+			t.Fatal("left behind:", out)
+		}
+	}
+	two.do(0, `lynk hook set arrive --command 'cat >> $HOME/arrived; echo >> $HOME/arrived'`)
+	arrives(one, two, arrive)
+}
+
+// Fill the four places, then let only the first runner finish a command.
+// The fifth hook must get a turn while all four others still have work.
+func turns(from, to *machine, secret string) {
+	names := []string{"turn1", "turn2", "turn3", "turn4", "turn5"}
+	to.do(0, "rm -f ~/turns ~/go-turn{1..5}")
+	for _, name := range names {
+		line := `echo "$LYNK_HOOK_ID" >> ~/turns; while [ ! -f ~/go-` + name + ` ]; do sleep 0.1; done`
+		if out, code := to.shInput("lynk hook add "+name+" --on cellar --readme arrive.md --secret-file - -- "+quote(line), secret); code != 0 {
+			to.t.Fatal(name, code, out)
+		}
+		for _, id := range []string{name + "-1", name + "-2", name + "-3"} {
+			if got := from.deliver(hookURL+name, id, `{}`); got != "202" {
+				to.t.Fatal(id, got)
+			}
+		}
+	}
+	to.until("four busy hooks and a fifth waiting", 20*time.Second, func() bool {
+		list := to.do(0, "lynk hook list")
+		return strings.Count(list, "2 waiting  running") == 4 && strings.Contains(list, hookURL+"turn5  3 waiting")
+	})
+	to.do(0, "touch ~/go-turn1")
+	to.until("the fifth hook to run", 20*time.Second, func() bool {
+		return strings.Contains(to.do(0, "cat ~/turns"), "turn5-1")
+	})
+	got := to.do(0, "cat ~/turns")
+	to.t.Log("runs when the fifth hook started", strings.Fields(got))
+	if strings.Contains(got, "-3\n") {
+		to.t.Fatal("a queue emptied before the fifth hook ran", got)
+	}
+	to.do(0, "touch ~/go-turn{2..5}")
+	to.until("all five queues to finish", 20*time.Second, func() bool {
+		return strings.Count(to.do(0, "lynk hook list | grep '^turn'"), "0 waiting  last exit 0") == len(names)
+	})
+	to.do(0, `test "$(sort -u ~/turns | wc -l)" = 15 && test "$(wc -l < ~/turns)" = 15`)
+	to.do(0, "set -e; for name in turn{1..5}; do lynk hook rm $name; done")
+}
+
 type look struct {
 	Looks map[string]struct {
 		Away    bool
@@ -266,6 +476,7 @@ func reboot(one, two *machine) {
 		}
 		one.t.Logf("restarted%s", names)
 		well(one, two)
+		arrives(one, two, arrive)
 	}
 }
 
@@ -385,6 +596,7 @@ setsid sh -c 'lynk site publish app ~/app; echo exit $?' > ~/publish.out 2>&1 < 
 	one.do(0, "lynk admin update")
 	runs(one, "v0.1.3")
 	well(one, two)
+	arrives(one, two, arrive)
 }
 
 // runs checks the program and both services.
@@ -511,6 +723,7 @@ func hub(one, two *machine) {
 		t.Helper()
 		one.until("the hub on "+m.name, 2*time.Minute, func() bool { return one.list().Hub == m.name && two.list().Hub == m.name })
 		well(one, two)
+		arrives(one, two, arrive)
 		for _, x := range []*machine{one, two} {
 			x.do(0, "lynk machine set "+x.name+" --about 'hub on "+m.name+"'")
 			x.until("the page", 30*time.Second, func() bool {
@@ -654,6 +867,7 @@ func moved(one, two *machine) {
 			return one.list().Hub == name && two.list().Hub == name && three.list().Hub == name
 		})
 		well(one, two)
+		arrives(one, two, arrive)
 	}
 	hubIs("attic")
 
@@ -725,6 +939,7 @@ func lost(one, two *machine) {
 	three := &machine{one.world, "loft", "debian"}
 	three.until("the new hub on loft", time.Minute, func() bool { return three.list().Hub == "cellar" })
 	three.do(0, "lynk machine set loft --about 'under the new hub'")
+	arrives(three, two, arrive)
 
 	// Its sites come back elsewhere, and then it is forgotten.
 	out := two.do(1, "lynk machine rm attic")

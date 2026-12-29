@@ -493,3 +493,21 @@ func TestHubWaitsForSettings(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestHubWithoutStore(t *testing.T) {
+	w := testnet.New(t, "hub", "peer")
+	w.Start("hub", func(*node.Daemon) {})
+	if storeOpens(t.Context(), w.Node["hub"]) == nil {
+		t.Fatal("took a hub without its store for a healthy one")
+	}
+	if err := storeOpens(t.Context(), w.Node["peer"]); err != nil {
+		t.Fatal(err)
+	}
+	w.Stop("hub")
+	w.Start("hub", func(d *node.Daemon) {
+		d.Mux.HandleFunc("/artifact/", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "who are you", 401) })
+	})
+	if err := storeOpens(t.Context(), w.Node["hub"]); err != nil {
+		t.Fatal(err)
+	}
+}

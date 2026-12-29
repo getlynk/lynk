@@ -62,6 +62,7 @@ func t3(args []string) int {
 		return fail("%s", err)
 	}
 	defer db.Close()
+	run := exec.Command
 	exec := func(q string, a ...any) int {
 		if _, err := db.Exec(q, a...); err != nil {
 			return fail("T3 Code is not running: %s", err)
@@ -104,11 +105,32 @@ func t3(args []string) int {
 		return exec("UPDATE projection_projects SET deleted_at='now' WHERE workspace_root=?", last)
 	case has("thread", "start"):
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		id := rand.Text()
-		if code := exec("INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,payload_json) VALUES (?,'',?,?)", id, option("--title"), `{"worktreePath":null}`); code != 0 {
+		id, tree := rand.Text(), any(nil)
+		if base := option("--worktree"); base != "" { // this agent leaves a commit at once, and is done
+			dir := args[len(args)-2]
+			path := filepath.Join(filepath.Dir(t3Data("")), "worktrees", id)
+			tree = path
+			if out, err := run("git", "-C", dir, "worktree", "add", "-q", "--detach", path, base).CombinedOutput(); err != nil {
+				return fail("git: %s", out)
+			}
+			if err := os.WriteFile(filepath.Join(path, id+".txt"), []byte(option("--title")+"\n"), 0o644); err != nil {
+				return fail("write result: %s", err)
+			}
+			for _, a := range [][]string{{"-C", path, "add", id + ".txt"},
+				{"-C", path, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "-q", "-m", "What " + option("--title") + " asked for"}} {
+				if out, err := run("git", a...).CombinedOutput(); err != nil {
+					return fail("git: %s", out)
+				}
+			}
+			if code := exec("INSERT INTO orchestration_v2_projection_runs VALUES (?,?,'completed',?)", rand.Text(), id, time.Now().UTC().Format(time.RFC3339)); code != 0 {
+				return code
+			}
+		}
+		payload, _ := json.Marshal(map[string]any{"worktreePath": tree})
+		if code := exec("INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,payload_json) VALUES (?,'',?,?)", id, option("--title"), string(payload)); code != 0 {
 			return code
 		}
-		return print(map[string]any{"threadId": id})
+		return print(map[string]any{"threadId": id, "worktreePath": tree})
 	case has("thread", "send"), has("thread", "settle"):
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return 0

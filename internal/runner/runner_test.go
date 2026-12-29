@@ -71,10 +71,14 @@ func (g *hubtest) tell(t *testing.T, w *testnet.Net, name string, n news) {
 	say(n)
 }
 
+// Once for all tests: a daemon that ends still reads them. Real jobs, see TestGitHub, keep the real ones.
+func init() {
+	if os.Getenv("LYNK_RUNNER_TRY") == "" {
+		beat, settle, recheck = 50*time.Millisecond, 200*time.Millisecond, 100*time.Millisecond
+	}
+}
+
 func network(t *testing.T, g *hubtest) (*testnet.Net, *node.Daemon, func(string) *node.Daemon) {
-	oldBeat, oldSettle, oldRecheck := beat, settle, recheck
-	beat, settle, recheck = 50*time.Millisecond, 200*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { beat, settle, recheck = oldBeat, oldSettle, oldRecheck })
 	g.say = map[string]func(news){}
 	bin := t.TempDir() // never the real Docker: LYNK clears away there what the settings don't know. And as slow as it is
 	if err := os.WriteFile(bin+"/docker", []byte("#!/bin/sh\nsleep 0.02\n"), 0700); err != nil {
@@ -94,7 +98,7 @@ func network(t *testing.T, g *hubtest) (*testnet.Net, *node.Daemon, func(string)
 				if err := os.MkdirAll(dir, 0700); err != nil {
 					return err
 				}
-				return work.launch(o, dir, "sh", "-c", `echo "Running job"; until [ -e end ]; do sleep 0.05; done`)
+				return work.launch(o, dir, "sh", "-c", `echo "Running job"; while [ -d "$PWD" ] && [ ! -e end ]; do sleep 0.05; done`)
 			}
 			_ = d.Tell("machine", machine.Facts{OS: "linux", Arch: "amd64", Cores: 8, Memory: 64 << 30, MemFree: free[name], DiskFree: 100 << 30, Tools: map[string]machine.Tool{"docker": {OK: true}}})
 		})
@@ -104,7 +108,7 @@ func network(t *testing.T, g *hubtest) (*testnet.Net, *node.Daemon, func(string)
 	begin("three")
 	t.Cleanup(func() {
 		for _, n := range w.Node {
-			for _, p := range (&worker{d: node.NewDaemon(n)}).processes() {
+			for _, p := range (&worker{d: &node.Daemon{Node: n}}).processes() {
 				_ = os.WriteFile(n.Data("runner", "runs", p.ID, "end"), nil, 0600)
 			}
 		}

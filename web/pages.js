@@ -187,7 +187,7 @@ const trash = () =>
 
 export function drawSidebar() {
   const cur = x =>
-    ((ui.at === x || ui.at.startsWith(x.slice(0, -1) + ':')) && !ui.open) ||
+    ((ui.at === x || ui.at.startsWith(x.replace(/s$/, '') + ':')) && !ui.open) ||
     (ui.open && x === (isArtifact(ui.open) ? 'artifacts' : 'sites'))
       ? 'aria-current="page"'
       : '';
@@ -210,6 +210,8 @@ export function drawSidebar() {
           ${nav('sites', 'globe', 'Sites')}
           ${nav('artifacts', 'file-text', 'Artifacts', waiting.news.length ? 'fresh' : '')}
           ${nav('crons', 'calendar-clock', 'Crons')}
+          ${nav('hooks', 'webhook', 'Hooks')}
+          ${nav('work', 'message-square', 'Work')}
           ${nav('runners', 'workflow', 'Runners')}
           ${nav('projects', 'app-window', 'Projects')}
           ${nav('servers', 'server', 'Servers')}

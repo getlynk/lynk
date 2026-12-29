@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/project"
@@ -69,7 +70,12 @@ func (j *job) send(f frame) {
 	defer j.mu.Unlock()
 	j.frames = append(j.frames, f)
 	j.bytes += len(f.Out) + len(f.Err)
-	for (j.bytes > 512<<10 || len(j.frames) > 4096) && len(j.frames) > 1 {
+	limit := 512 << 10
+	if j.Command == "hook show" {
+		// A single delivery can have a 5 MB body, plus the headers.
+		limit = 6 << 20
+	}
+	for (j.bytes > limit || len(j.frames) > 4096) && len(j.frames) > 1 {
 		j.bytes -= len(j.frames[0].Out) + len(j.frames[0].Err)
 		j.frames[0] = frame{}
 		j.frames = j.frames[1:]
@@ -127,9 +133,28 @@ func (p *page) replay(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
+// Secrets, deliveries and their output go only to the tab that asked.
+func keepJob(argv []string) bool {
+	if slices.Contains(argv, "--password") || argv[0] == "help" || argv[1] == "help" {
+		return false
+	}
+	switch strings.Join(argv[:2], " ") {
+	case "admin settings", "cron logs", "hook add", "hook logs", "hook run":
+		return false
+	case "hook set":
+		return !slices.Contains(argv, "--new-secret")
+	case "hook show":
+		return !slices.ContainsFunc(argv, func(arg string) bool {
+			return arg == "--id" || strings.HasPrefix(arg, "--id=")
+		})
+	}
+	return true
+}
+
 func (p *page) start(w http.ResponseWriter, r *http.Request) {
 	var o order
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	// Leave room for a 5 MB hook body and JSON escaping.
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&o) != nil || dec.Decode(new(any)) != io.EOF || len(o.Argv) < 2 || settings.GoodName(o.Argv[0]) != nil || settings.GoodName(o.Argv[1]) != nil {
 		http.Error(w, "Give a LYNK command and its arguments.", 400)
@@ -205,8 +230,7 @@ func (p *page) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Too many commands running.", 429)
 		return
 	}
-	// A generated password is delivered once, never through history.
-	if !slices.Contains(o.Argv, "--password") && j.Command != "admin settings" && j.Command != "cron logs" {
+	if keepJob(o.Argv) {
 		p.jobs = append(p.jobs, j)
 	}
 	p.mu.Unlock()
@@ -260,11 +284,32 @@ func (p *page) snapshot() map[string]any {
 	for _, x := range crons {
 		descriptions[x.When], _ = cron.Describe(x.When)
 	}
+	hooks := f.Hooks()
+	hookAddresses := map[string]string{}
+	for _, x := range hooks {
+		hookAddresses[x.Name] = hook.Address(f, x, "")
+	}
+	var connections []settings.PostHog
+	for _, name := range f.Names("posthog") {
+		if conn, err := f.PostHog(name); err == nil {
+			connections = append(connections, conn)
+		}
+	}
 	runners := []map[string]any{}
 	for _, r := range f.Runners() {
 		runners = append(runners, map[string]any{"runner": r, "dockerfile": f.Data["runners/"+r.Name+".Dockerfile"]})
 	}
-	return map[string]any{"runners": runners, "channels": channels, "network": n, "machines": f.Machines(), "looks": p.looks(), "groups": settings.Groups, "sites": sites, "addresses": addresses, "passwords": protected, "projects": projects, "crons": crons, "descriptions": descriptions, "jobs": jobs, "rev": f.Rev, "origin": p.origin}
+	return map[string]any{
+		"runners": runners, "channels": channels, "network": n, "machines": f.Machines(), "looks": p.looks(),
+		"groups": settings.Groups, "sites": sites, "addresses": addresses, "passwords": protected,
+		"projects": projects, "crons": crons, "descriptions": descriptions, "jobs": jobs, "rev": f.Rev, "origin": p.origin,
+		"hooks": hooks, "hookAddresses": hookAddresses, "posthog": connections,
+		"proofs": map[string]string{
+			"standard": "Standard Webhooks signature",
+			"github":   "GitHub signature, JSON body",
+			"url":      "Anyone with the full address",
+		},
+	}
 }
 func (p *page) state(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

@@ -23,6 +23,9 @@ const ICONS = {
     '<path d="M16 2v3" /> <path d="M17 15.5v1.7l1 .625" />' +
     ' <path d="M21 8.936V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.935" />' +
     ' <path d="M3 9h9.873" /> <path d="M8 2v3" /> <circle cx="17" cy="17" r="5" />',
+  webhook:
+    '<path d="M18 7a6 6 0 1 0-10 4l-3 6"/><path d="M7 13a4.5 4.5 0 1 0 3 5h8"/>' +
+    '<path d="M14 20a4.5 4.5 0 1 0 2-7l-4-7"/>',
   workflow:
     '<rect width="8" height="8" x="3" y="3" rx="2" /> <path d="M7 11v4a2 2 0 0 0 2 2h4" />' +
     ' <rect width="8" height="8" x="13" y="13" rx="2" />',

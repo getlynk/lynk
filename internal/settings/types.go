@@ -19,6 +19,13 @@ type Network struct {
 	Telemetry   *bool             `yaml:"telemetry,omitempty" json:"telemetry,omitempty"`
 	TelemetryID string            `yaml:"telemetry_id,omitempty" json:"telemetry_id,omitempty"`
 	Extensions  map[string]string `yaml:"extensions,omitempty" json:"extensions,omitempty"` // name: Git address
+	Funnel      *Funnel           `yaml:"funnel,omitempty" json:"funnel,omitempty"`         // where hooks come in that are public without a domain
+}
+
+// Funnel is the public port of one machine at Tailscale. It stays the same as long as a hook uses it: senders know the address.
+type Funnel struct {
+	On   string `yaml:"on" json:"on"`
+	Port int    `yaml:"port" json:"port"` // 443 or 10000
 }
 
 // Notify says how a message reaches a person. Every channel that is set gets it.
@@ -34,6 +41,7 @@ type Agents struct {
 	Diagnose string `yaml:"diagnose,omitempty" json:"diagnose,omitempty"`
 	Repair   string `yaml:"repair,omitempty" json:"repair,omitempty"`
 	Notice   string `yaml:"notice,omitempty" json:"notice,omitempty"`
+	WorkADay int    `yaml:"work_a_day,omitempty" json:"work_a_day,omitempty"` // how many agents lynk work may start in 24 hours, default 20
 }
 
 // Machine is machines/NAME.yaml.
@@ -93,6 +101,31 @@ type Runner struct {
 	NoDocker bool     `yaml:"no_docker,omitempty" json:"no_docker"`     // jobs get no Docker of their own
 	Public   bool     `yaml:"public,omitempty" json:"public"`           // the person allowed a public repository
 	Paused   bool     `yaml:"paused,omitempty" json:"paused"`
+}
+
+// Hook is hooks/NAME.yaml: a command that runs when something arrives. Its secret is in the vault, see project.Secret.
+type Hook struct {
+	Name    string   `yaml:"-" json:"name"`
+	ID      string   `yaml:"id" json:"id"` // never changes. A new hook with an old name has nothing of the old one
+	On      string   `yaml:"on" json:"on"`
+	Project string   `yaml:"project,omitempty" json:"project,omitempty"`
+	Dir     string   `yaml:"dir,omitempty" json:"dir"` // in the project, or from the home folder
+	Command string   `yaml:"command" json:"command"`
+	Timeout string   `yaml:"timeout,omitempty" json:"timeout"`
+	OnFail  string   `yaml:"on_fail,omitempty" json:"on_fail"`     // tell or nothing
+	Verify  string   `yaml:"verify" json:"verify"`                 // standard, github or url
+	Only    []string `yaml:"only,omitempty" json:"only,omitempty"` // FIELD=VALUE, all must match
+	Queue   string   `yaml:"queue,omitempty" json:"queue"`         // all or latest
+	Via     string   `yaml:"via,omitempty" json:"via,omitempty"`   // domain or funnel. Empty: only the tailnet
+	Paused  bool     `yaml:"paused,omitempty" json:"paused"`
+	Readme  string   `yaml:"-" json:"readme"` // hooks/NAME.md
+}
+
+// PostHog is posthog/NAME.yaml: a project at PostHog. Its key is in the vault.
+type PostHog struct {
+	Name    string `yaml:"-" json:"name"`
+	Project int    `yaml:"project" json:"project"` // its number there
+	Host    string `yaml:"host" json:"host"`       // https://us.posthog.com, https://eu.posthog.com or one's own
 }
 
 // Groups of machines, in the order people see them.

@@ -223,4 +223,19 @@ ALTER TABLE items ADD COLUMN expires_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE items ADD COLUMN lifetime_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE items ADD COLUMN delete_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE versions ADD COLUMN from_trash INTEGER NOT NULL DEFAULT 0;
+`, `
+-- One row per start. Forgetting a key leaves its starts counting against the network allowance.
+CREATE TABLE work (
+    id TEXT PRIMARY KEY,
+    key TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    started INTEGER NOT NULL,
+    latest INTEGER NOT NULL,
+    ended INTEGER,
+    pending INTEGER NOT NULL,
+    record TEXT,
+    UNIQUE(key, attempt)
+) STRICT;
+CREATE UNIQUE INDEX work_latest ON work(key) WHERE latest;
+CREATE INDEX work_started ON work(started);
 `}

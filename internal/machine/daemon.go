@@ -41,6 +41,10 @@ func diagnosis(ctx context.Context, n *node.Node, fix bool) checklist {
 		}
 		l.add("page certificate", ok, "check Tailscale HTTPS and lynk-gateway", false)
 	}
+	problems := node.HookProblems(n)
+	for _, at := range slices.Sorted(maps.Keys(problems)) {
+		l.add("hook gateway "+at, false, problems[at], false)
+	}
 	return append(l, peerChecks(ctx, n, fix)...)
 }
 func peerChecks(ctx context.Context, n *node.Node, fix bool) checklist {

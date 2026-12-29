@@ -2472,6 +2472,13 @@ details p {
   color: var(--ink2);
   margin: 12px 0;
 }
+#edit [role=status] a {
+  color: var(--focus);
+  text-decoration: underline;
+}
+.network .facts + .tools {
+  margin-top: 20px;
+}
 .tools,
 .entry,
 .resource,

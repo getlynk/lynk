@@ -289,7 +289,7 @@ func compare(ctx context.Context, dir, previous string, snap *snapshot, accept b
 		if part == "vault" {
 			names, e := exec.CommandContext(ctx, "git", "-C", filepath.Join(dir, part), "diff", "--name-only", "--diff-filter=D", fields[0], "HEAD", "--", "*.age").Output()
 			if e != nil || len(names) > 0 {
-				return errors.New("project files disappeared from the vault")
+				return errors.New("files disappeared from the vault")
 			}
 		}
 	}
