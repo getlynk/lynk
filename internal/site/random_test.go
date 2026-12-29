@@ -14,6 +14,7 @@ import (
 
 // Run a seed against disposable peer daemons and the real data helper.
 func TestRandomRecovery(t *testing.T) {
+	slow(t)
 	seed, e := strconv.ParseInt(os.Getenv("LYNK_RANDOM_SEED"), 10, 64)
 	if e != nil {
 		t.Skip("set LYNK_RANDOM_SEED for the long recovery test")
@@ -124,6 +125,7 @@ func TestRandomRecovery(t *testing.T) {
 }
 
 func TestMoveNestedThroughCLI(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	n := threeMachines(t)
 	src, dst := t.TempDir(), t.TempDir()

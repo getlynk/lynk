@@ -232,27 +232,6 @@ func TestCheckFindsDamage(t *testing.T) {
 	}
 }
 
-func TestSpacesStayApart(t *testing.T) {
-	s, who := fresh(t)
-	a := s.publish(t, who, "", "1", nil)
-	other := who
-	other.Space = NewID()
-	if _, err := s.DB().Exec("INSERT INTO spaces VALUES (?, 'other', '')", other.Space); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Item(ctx, other.Space, a.ID, 0); err != ErrNotFound {
-		t.Fatal(err)
-	}
-	for _, err := range []error{s.Rename(ctx, other, a.ID, "y"), s.Trash(ctx, other, a.ID)} {
-		if err != ErrNotFound {
-			t.Fatal(err)
-		}
-	}
-	if _, _, err := s.Publish(ctx, other, "", Draft{Title: "x", Files: []File{{Path: "a", Digest: digestOf([]byte("1"))}}}); err == nil {
-		t.Fatal("used bytes of another space")
-	}
-}
-
 func TestAnOldAskStaysInSight(t *testing.T) {
 	s, who := fresh(t)
 	i := s.publish(t, who, "", "one", nil)

@@ -60,6 +60,7 @@ func TestSharedFolders(t *testing.T) {
 }
 
 func TestRestoreFoldersInAnotherOrder(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	a, b := t.TempDir(), t.TempDir()
@@ -97,6 +98,7 @@ func TestFolderOrder(t *testing.T) {
 
 // The system makes a disk read-only after an error, or a folder is gone. The machine still answers.
 func TestLeaveBrokenFolder(t *testing.T) {
+	slow(t)
 	for _, how := range []string{"", "--skip-damaged", "--gone", "vanished"} {
 		t.Run("move "+how, func(t *testing.T) {
 			nw, src, dst := moveFixture(t)
@@ -162,6 +164,7 @@ func TestStoppedReceiverSaysSo(t *testing.T) {
 }
 
 func TestForeignContainerOnFolder(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	data := t.TempDir()

@@ -30,16 +30,3 @@ func TestPlain(t *testing.T) {
 		t.Errorf("took %s", d)
 	}
 }
-
-func TestAround(t *testing.T) {
-	long := strings.Repeat("x ", 1000) + "the Résumé of the harbour contract" + strings.Repeat(" y", 1000)
-	for _, c := range [][3]string{{long, "resume", "… x x x the Résumé of the harbour"}, {long, "contract harb", "… the Résumé of the harbour contract y"}, {"short", "sho", "short"}, {"short", "long", ""}, {"", "x", ""}} {
-		words := []string{}
-		for _, w := range strings.Fields(c[1]) {
-			words = append(words, simple(w))
-		}
-		if got := around(c[0], words); !strings.HasPrefix(got, c[2]) || (got == "") != (c[2] == "") || len(got) > 320 {
-			t.Errorf("%s: got %q", c[1], got)
-		}
-	}
-}

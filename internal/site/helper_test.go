@@ -1,7 +1,6 @@
 package site
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -71,28 +70,8 @@ func delayDocker(t *testing.T, match, do string) (off func()) {
 	return func() { t.Setenv("PATH", path) }
 }
 
-func TestRecoveryUndoParentOwner(t *testing.T) {
-	testHelper(t)
-	nw := setup(t)
-	host := t.TempDir()
-	child := filepath.Join(host, "app", "cache")
-	j, _ := stackFixture(t, nw, host, child)
-	defer j.unlock()
-	must(t, j.volume(t.Context(), host, true, nil, nil, `mkdir -p app/cache; for i in 1 2 3 4; do echo x > app/f$i; done; chown -R 999:999 app; chmod 750 app`))
-	dirs := []string{host, child}
-	stage := ".lynk-before-20260101T000000.000000000Z"
-	must(t, j.volume(t.Context(), host, true, nil, nil, `mkdir -p "$1/new" "$1/old"`, "x", stage))
-	cut := "n=0; mv(){ n=$((n+1)); test $n -gt 3 && exit 137; command mv \"$@\"; }\n" + swapScript
-	t.Log(j.volume(t.Context(), host, true, strings.NewReader(""), nil, stageArgs(cut, stage, host, dirs, false)...) != nil)
-	must(t, j.volume(t.Context(), host, true, nil, nil, stageArgs("test -d \"$1/old\" || exit 0\n"+undoScript, stage, host, dirs, false)...))
-	var b bytes.Buffer
-	must(t, j.volume(t.Context(), host, false, nil, &b, `stat -c '%u:%g %a' app; ls app`))
-	if !strings.HasPrefix(b.String(), "999:999 750") {
-		t.Fatal("after the undo the app cannot write to its folder. It was 999:999 750 and is", b.String())
-	}
-}
-
 func TestRecoveryLateHelper(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -134,5 +113,13 @@ func TestRecoveryLateHelper(t *testing.T) {
 	time.Sleep(10 * time.Second)
 	if got := string(fileBytes(filepath.Join(host, "photo"))); got != "current" {
 		t.Fatalf("the helper swapped after recovery had finished: photo is %q, journal: %v, copies LYNK lists: %d", got, exists(j.path(journal)), len(j.st.Before))
+	}
+}
+
+// slow marks what runs before a release only: `go test -short` leaves it out.
+func slow(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("runs before a release")
 	}
 }

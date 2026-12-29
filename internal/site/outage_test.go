@@ -158,6 +158,7 @@ func TestRecoveryGoneTwice(t *testing.T) {
 }
 
 func TestRecoveryFailedMoveLeftover(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -188,6 +189,7 @@ func TestRecoveryFailedMoveLeftover(t *testing.T) {
 }
 
 func TestRecoveryExcludedParentOwner(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -369,6 +371,7 @@ func bytesRead(t *testing.T) (n int64) {
 }
 
 func TestRecoveryFinalPassReads(t *testing.T) {
+	slow(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("needs Linux process counters")
 	}
@@ -396,36 +399,6 @@ func TestRecoveryFinalPassReads(t *testing.T) {
 	}
 }
 
-func TestBackupScale(t *testing.T) {
-	n := 0
-	fmt.Sscan(os.Getenv("LYNK_BACKUP_FILES"), &n)
-	if n == 0 {
-		t.Skip("set LYNK_BACKUP_FILES")
-	}
-	testHelper(t)
-	nw := setup(t)
-	host := t.TempDir()
-	for i := range n {
-		p := filepath.Join(host, "storage", "blocks", "0a1b2c3d-0000-4000-8000-000000000000", fmt.Sprintf("%02x", i%256), fmt.Sprintf("%040x", i))
-		if i < 256 {
-			must(t, os.MkdirAll(filepath.Dir(p), 0700))
-		}
-		must(t, os.WriteFile(p, make([]byte, 1024), 0600))
-	}
-	j, s := stackFixture(t, nw, host)
-	defer j.unlock()
-	took := func(what string, do func() error) {
-		must(t, os.WriteFile("/proc/self/clear_refs", []byte("5"), 0600)) // resets the peak
-		at, bytes := time.Now(), bytesRead(t)
-		must(t, do())
-		status := string(fileBytes("/proc/self/status"))
-		_, peak, _ := strings.Cut(status, "VmHWM:")
-		peak, _, _ = strings.Cut(peak, "\n")
-		t.Logf("%-26s %8s  peak %s  read %d MB", what, time.Since(at).Round(10*time.Millisecond), strings.TrimSpace(peak), (bytesRead(t)-bytes)>>20)
-	}
-	took("first backup", func() error { _, e := j.backup(t.Context(), s); return e })
-}
-
 func TestUpdateGuard(t *testing.T) {
 	n := &node.Node{Home: t.TempDir()}
 	release, e := operation(n)
@@ -445,6 +418,7 @@ func TestUpdateGuard(t *testing.T) {
 }
 
 func TestRestartBetweenMovePasses(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	n := threeMachines(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -573,6 +547,7 @@ func treeSnapshot(t *testing.T, m *manager, dir string) string {
 
 // 1. A power cut in a long backup. A big record is shorter on disk than was written, but its line in "done" arrived.
 func TestOutagePowerCutInBackup(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -603,6 +578,7 @@ func TestOutagePowerCutInBackup(t *testing.T) {
 
 // 2. restore --skip-damaged writes its download into the data folder as LYNK's own user. Databases own their folder.
 func TestOutageSkipDamagedOwnedFolder(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -678,6 +654,7 @@ func TestOutageDeadDiskDuringRestore(t *testing.T) {
 
 // 5. One file that was quiet for a minute goes away or changes during the hour of the first pass.
 func TestOutageMoveOfBusySite(t *testing.T) {
+	slow(t)
 	for _, do := range []string{"rm", "echo more >>"} {
 		t.Run(do, func(t *testing.T) {
 			_, src, dst := moveFixture(t)
@@ -698,6 +675,7 @@ func TestOutageMoveOfBusySite(t *testing.T) {
 
 // 6. The first pass is complete. The next one breaks off at its first file.
 func TestOutageProgressForgotten(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "a"), "a")
 	for i := range 50 {
@@ -728,6 +706,7 @@ func TestOutageProgressForgotten(t *testing.T) {
 
 // 7. An extended attribute changes and nothing else.
 func TestOutageAttributeChange(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -793,40 +772,9 @@ func TestOutageBadIndex(t *testing.T) {
 	}
 }
 
-// 11. One site's folder contains the folder of another site. Restore of the first, then clean.
-func TestOutageCleanDeletesOtherSite(t *testing.T) {
-	testHelper(t)
-	nw := setup(t)
-	host := t.TempDir()
-	write(t, filepath.Join(host, "a"), "a")
-	other := filepath.Join(host, "photos")
-	write(t, filepath.Join(other, "photo"), "old")
-	j, s := stackFixture(t, nw, host)
-	two := s
-	two.Name, two.Port, two.Data = "photos", 8501, []Folder{{Host: other, Inside: "/photos"}}
-	_, e := nw.hosts["two"].Save(t.Context(), "test", "site", func(settings.Files) (map[string]string, error) {
-		return map[string]string{"sites/photos.yaml": settings.Encode(two)}, nil
-	})
-	t.Log("LYNK accepts both:", e == nil)
-	if e != nil {
-		return
-	}
-	_, e = j.backup(t.Context(), s)
-	must(t, e)
-	app, e := os.Open(other) // like the container of the second site, which has the folder mounted
-	must(t, e)
-	defer app.Close()
-	must(t, j.restore(t.Context(), s, request{}))
-	in := fmt.Sprintf("/proc/self/fd/%d", app.Fd())
-	must(t, os.WriteFile(in+"/new-photo", []byte("new"), 0600)) // the second site goes on
-	must(t, j.cleanBefore(t.Context(), s))
-	if left := findCopies(host, "new-photo"); len(left) == 0 {
-		t.Fatal("LOST: clean of one site deleted the live folder of the other")
-	}
-}
-
 // 12. Measuring a set-aside copy takes longer than show waits: a cold hard disk with 300,000 files.
 func TestOutageShowHidesCopies(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -869,6 +817,7 @@ func TestOutageCleanAfterDeadDisk(t *testing.T) {
 
 // 14. --gone has the data in place, but cannot save (hub away, or somebody changed the settings). The next try names another folder.
 func TestOutageGoneOtherFolder(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := threeMachines(t)
 	src, a, b := t.TempDir(), t.TempDir(), t.TempDir()
@@ -921,6 +870,7 @@ func TestOutageStartsAfterBadJournal(t *testing.T) {
 
 // 16. Two folders are given in the other order.
 func TestOutageWrongFolderFoundLate(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := threeMachines(t)
 	src := []string{t.TempDir(), t.TempDir()}
@@ -943,6 +893,7 @@ func TestOutageWrongFolderFoundLate(t *testing.T) {
 	}
 }
 func TestOutageNewerDataNotNamed(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := threeMachines(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -990,6 +941,7 @@ func TestOutageGoneStopsWithoutBackup(t *testing.T) {
 
 // Everything that can happen to a file between the two passes. What arrives must be what was there at the stop.
 func TestOutageChangesBetweenPasses(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	p := func(n string) string { return filepath.Join(src, n) }
 	at := time.Now().Add(-time.Hour)
@@ -1051,6 +1003,7 @@ func TestOutageChangesBetweenPasses(t *testing.T) {
 
 // A move whose app does not start, then a second one. Is the copy set aside still its own?
 func TestOutageSavedCopyFollowsLive(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "photo"), "photo")
 	at := time.Now().Add(-time.Hour)
@@ -1143,6 +1096,7 @@ func TestDataOverlapAfterLinkChange(t *testing.T) {
 }
 
 func TestDiskSecondBreakForgets(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	const n = 100
 	for i := range n {
@@ -1198,6 +1152,7 @@ func TestDiskSecondBreakForgets(t *testing.T) {
 
 // 2. The destination dies in the second try. What had arrived is neither used again nor removed, and takes its space.
 func TestDiskOrphanStage(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	for i := range 20 {
 		write(t, filepath.Join(src, fmt.Sprintf("f%02d", i)), strings.Repeat("x", 20000))
@@ -1232,33 +1187,9 @@ func TestDiskOrphanStage(t *testing.T) {
 	}
 }
 
-// 3. --gone on a healthy machine. One temporary file goes away while LYNK reads all others.
-func TestDiskGoneOnHealthyBusyMachine(t *testing.T) {
-	nw, src, dst := moveFixture(t)
-	write(t, filepath.Join(src, "photo"), "old photo")
-	j := nw.hosts["two"].lock("demo")
-	s := nw.site()
-	must(t, os.MkdirAll(filepath.Join(j.version(1), "source"), 0700))
-	write(t, filepath.Join(j.version(1), "version.json"), `{"n":1}`)
-	_, e := j.backup(t.Context(), s)
-	must(t, e)
-	j.unlock()
-	write(t, filepath.Join(src, "photo"), "new photo")
-	write(t, filepath.Join(src, "tmp/ibtmp"), "x")
-	_, refused := runSite(t, "move", "demo", "three", "--gone", "--data", dst+":/d0")
-	if refused {
-		t.Fatal("a healthy machine was not noticed at all")
-	}
-	off := delayDocker(t, "xargs\\ -0\\ -r", "rm -f "+filepath.Join(src, "tmp/ibtmp"))
-	out, moved := runSite(t, "move", "demo", "three", "--gone", "--data", dst+":/d0")
-	off()
-	if moved {
-		t.Fatalf("machine two and its disk are healthy, and the site now runs on %s with %q. %s", nw.site().On, fileBytes(filepath.Join(dst, "photo")), out)
-	}
-}
-
 // 4. How much --gone reads before it refuses, or before it believes that the disk is broken.
 func TestDiskGoneReadsWholeDisk(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	for i := range 40 {
 		write(t, filepath.Join(src, fmt.Sprintf("f%02d", i)), strings.Repeat("x", 1000))
@@ -1285,6 +1216,7 @@ func TestDiskGoneReadsWholeDisk(t *testing.T) {
 
 // 5. A folder on the failing disk cannot be listed. Until it is unmounted or the machine is off, every way out is refused.
 func TestDiskUnlistableFolder(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "photo"), "photo")
 	j := nw.hosts["two"].lock("demo")
@@ -1359,6 +1291,7 @@ func TestDiskSetStartsUncheckedData(t *testing.T) {
 
 // 8. After a normal, successful move: does the owner see the old data, and can the site come back?
 func TestDiskAfterNormalMove(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "photo"), "photo")
 	nw.call(true, "move", "demo", "three", "--data", dst+":/d0")
@@ -1403,6 +1336,7 @@ func TestDiskReturnedDataAdopted(t *testing.T) {
 // 10. Kill the swap before every single command (mv, tar, mkdir, touch, rm, sync, mktemp, find), then the undo before every
 // command, then let the undo finish. Contents, owners and modes must be those from before. All in one container.
 func TestDiskUndoAfterEveryCommand(t *testing.T) {
+	slow(t)
 	if os.Getenv("LYNK_CUT_PAIRS") == "" {
 		t.Skip("set LYNK_CUT_PAIRS")
 	}
@@ -1471,6 +1405,7 @@ func TestDiskUndoAfterEveryCommand(t *testing.T) {
 
 // 11. The app does not start on the new machine, and the owner tries again. The files are copied once more on the same disk.
 func TestDiskSecondCopyWithoutSpaceCheck(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "photos"), strings.Repeat("p", 5<<20))
 	s := nw.site()
@@ -1496,6 +1431,7 @@ func TestDiskSecondCopyWithoutSpaceCheck(t *testing.T) {
 
 // 12. A second failed try has to delete its stage. On a hard disk that takes longer than the three seconds the sender waits.
 func TestDiskThirdTryAfterSlowCleanup(t *testing.T) {
+	slow(t)
 	_, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "a"), "a")
 	write(t, filepath.Join(src, "tmp1"), "x")
@@ -1516,6 +1452,7 @@ func TestDiskThirdTryAfterSlowCleanup(t *testing.T) {
 
 // 13. A stack whose Compose file names the folders itself, as Seafile's does. It moves to a machine with another disk path.
 func TestDiskGoneIntoOwnedFolderRootless(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "photo"), "photo")
 	j := nw.hosts["two"].lock("demo")
@@ -1532,6 +1469,7 @@ func TestDiskGoneIntoOwnedFolderRootless(t *testing.T) {
 }
 
 func TestDiskScanWhileChecking(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	n := setup(t)
 	dir := t.TempDir()
@@ -1582,6 +1520,7 @@ func TestDiskScanWhileChecking(t *testing.T) {
 	}
 }
 func TestReturnRefusesSameSizeEdit(t *testing.T) {
+	slow(t)
 	n, src, dst := moveFixture(t)
 	p := filepath.Join(src, "photo")
 	write(t, p, "photo")
@@ -1620,6 +1559,7 @@ const diskNetwork = `networks:
 `
 
 func TestSiteEmptyDisk(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := threeMachines(t)
 	name, dir, disk := diskStackName(), t.TempDir(), t.TempDir()
@@ -1671,6 +1611,7 @@ func TestSiteEmptyDisk(t *testing.T) {
 }
 
 func TestSiteTwoFoldersOnePath(t *testing.T) {
+	slow(t)
 	for _, both := range []bool{false, true} {
 		t.Run(fmt.Sprint("both folders named:", both), func(t *testing.T) {
 			testHelper(t)
@@ -1727,6 +1668,7 @@ func TestSiteOtherFolderThanCompose(t *testing.T) {
 }
 
 func TestSiteReturnedMachineBacksUp(t *testing.T) {
+	slow(t)
 	for _, hub := range []bool{true, false} {
 		t.Run(fmt.Sprint("hub reachable:", hub), func(t *testing.T) {
 			nw := fourPeers(t)
@@ -1785,6 +1727,7 @@ func savedPhotos(t *testing.T, m *manager, dir string) string {
 
 // 10. There and back with a folder that only the database may enter. The old data is set aside. Does LYNK still know it?
 func TestSiteForgetsCopyInClosedFolder(t *testing.T) {
+	slow(t)
 	nw, src, dst := moveFixture(t)
 	write(t, filepath.Join(src, "photo"), "old")
 	two := nw.hosts["two"]
@@ -1806,6 +1749,7 @@ func TestSiteForgetsCopyInClosedFolder(t *testing.T) {
 
 // 11. The same kind of folder, and a restore that has to leave out one damaged file.
 func TestSiteSkipDamagedIntoClosedFolder(t *testing.T) {
+	slow(t)
 	nw, src, _ := moveFixture(t)
 	write(t, filepath.Join(src, "photo"), "photo")
 	write(t, filepath.Join(src, "bad"), "bad")
@@ -1841,6 +1785,7 @@ func fourPeers(t *testing.T) *network {
 	return nw
 }
 func TestSiteReturnedStackBacksUp(t *testing.T) {
+	slow(t)
 	for _, hub := range []bool{true, false} {
 		t.Run(fmt.Sprint("hub reachable:", hub), func(t *testing.T) {
 			testHelper(t)

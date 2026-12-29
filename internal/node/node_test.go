@@ -236,6 +236,9 @@ func TestPauseWrites(t *testing.T) {
 }
 
 func TestStopThere(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	w := testnet.New(t, "one", "two")
 	one, two := w.Start("one", nil), w.Start("two", nil)
 	script := two.Home + "/program"

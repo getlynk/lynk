@@ -162,6 +162,7 @@ func TestLateBackupAndHealth(t *testing.T) {
 	}
 }
 func TestComposeOptions(t *testing.T) {
+	slow(t)
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("needs Compose")
 	}

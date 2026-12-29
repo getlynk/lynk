@@ -12,6 +12,9 @@ import (
 
 // Opt in because this registers a real job in the logged-in user's GUI domain.
 func TestRealLaunchAgent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	if os.Getenv("LYNK_TEST_LAUNCHD") != "1" {
 		t.Skip("set LYNK_TEST_LAUNCHD=1 in a Mac login session")
 	}
@@ -68,6 +71,9 @@ func TestRealLaunchAgent(t *testing.T) {
 }
 
 func TestRealLaunchExitStatus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	if os.Getenv("LYNK_TEST_LAUNCHD") != "1" {
 		t.Skip("needs a Mac login session")
 	}
@@ -106,6 +112,9 @@ func TestRealLaunchExitStatus(t *testing.T) {
 }
 
 func TestRemoveDuringRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	if os.Getenv("LYNK_TEST_LAUNCHD") != "1" {
 		t.Skip("needs a Mac login session")
 	}

@@ -67,6 +67,9 @@ func TestBackupProcess(t *testing.T) {
 }
 
 func TestBackupProcessDeath(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	for _, part := range []string{"objects", "vault"} {
 		for _, victim := range []string{"hub", "peer"} {
 			t.Run(part+"/"+victim, func(t *testing.T) {

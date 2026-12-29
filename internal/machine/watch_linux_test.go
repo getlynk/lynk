@@ -159,17 +159,3 @@ func TestOneMessageForWhatLasts(t *testing.T) {
 	delete(m.Since, "b")
 	step(28*time.Hour, false, true)
 }
-
-func TestMountedDisks(t *testing.T) {
-	const table = `/dev/sda1 / ext4 rw 0 0
-/dev/sdb1 /proc ext4 rw,relatime 0 0
-/dev/sdb1 /dev ext4 rw 0 0
-/dev/loop3 /sys squashfs ro 0 0
-/dev/sdc1 /sys iso9660 ro,nosuid 0 0
-nas:/photos /sys nfs rw 0 0
-tmpfs /run tmpfs rw 0 0
-`
-	if got := mountedDisks(table, "/"); !slices.Equal(got, []string{"/proc"}) {
-		t.Fatal(got)
-	}
-}

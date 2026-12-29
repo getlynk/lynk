@@ -31,6 +31,7 @@ func testHelper(t *testing.T) {
 	t.Cleanup(func() { volumeImage, helperPrefix = before, prefix })
 }
 func TestDatabaseCopies(t *testing.T) {
+	slow(t)
 	for _, db := range []string{"postgres", "mariadb"} {
 		t.Run(db, func(t *testing.T) {
 			testHelper(t)
@@ -136,6 +137,7 @@ func TestDatabaseCopies(t *testing.T) {
 }
 
 func TestContainerMetadata(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	ctx := t.Context()

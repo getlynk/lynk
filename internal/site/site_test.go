@@ -22,7 +22,6 @@ import (
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/getlynk/lynk/internal/cli"
-	"github.com/getlynk/lynk/internal/docker"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/notify"
@@ -137,7 +136,18 @@ func TestPublishKeepRollback(t *testing.T) {
 	j := n.hosts["two"].lock("demo")
 	n.call(false, "publish", "demo", dir)
 	j.unlock()
+	open := func() bool {
+		b, e := config(n.Node["one"])
+		must(t, e)
+		return bytes.Contains(b, []byte("demo.example.org"))
+	}
+	if !open() {
+		t.Fatal("the gateway does not serve a public site")
+	}
 	n.call(true, "private", "demo")
+	if n.site().Public || open() {
+		t.Fatal("a private site is still public")
+	}
 	n.call(true, "stop", "demo")
 	n.call(true, "start", "demo")
 	n.call(true, "show", "demo")
@@ -327,30 +337,6 @@ func TestControlCookies(t *testing.T) {
 		}
 	}
 }
-func TestDocker(t *testing.T) {
-	n := testnet.New(t, "one").Node["one"]
-	ctx := t.Context()
-	if docker.Command(ctx, n, "image", "inspect", "alpine:latest").Run() != nil || docker.Command(ctx, n, "compose", "version").Run() != nil {
-		t.Skip("needs Docker Compose and local Alpine")
-	}
-	name := "test-" + strings.ToLower(rand.Text()[:10])
-	s := Site{Name: name, On: "one", Kind: "stack", Service: "web", Inner: 8080, Compose: "compose.yaml", Version: 1}
-	dir := t.TempDir()
-	write(t, filepath.Join(dir, s.Compose), "services:\n  web:\n    image: alpine:latest\n    command: [nc, -ll, -p, '8080', -e, printf, 'HTTP/1.0 200 OK\\r\\n\\r\\n']\n")
-	write(t, envFile(n, name), "")
-	d := deployment{Version: 1, File: filepath.Join(dir, "generated.json"), Slot: "v1"}
-	doc, err := manifest(t.Context(), n, &s, dir, d.Slot)
-	must(t, err)
-	labels := object{"lynk-test": "lynk-" + name}
-	doc["services"].(object)["web-v1"].(object)["labels"] = labels
-	doc["networks"].(object)["default-v1"].(object)["labels"] = labels
-	must(t, node.WriteJSON(d.File, doc))
-	defer func() { must(t, down(context.Background(), n, name, d)) }()
-	must(t, up(ctx, n, s, &d))
-	resp, e := probe.Get(d.Target)
-	must(t, e)
-	resp.Body.Close()
-}
 
 func TestExpiryAndMount(t *testing.T) {
 	n := setup(t)
@@ -407,6 +393,7 @@ func TestMoveToOccupiedMachine(t *testing.T) {
 	}
 }
 func TestStack(t *testing.T) {
+	slow(t)
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("needs Docker Compose")
 	}

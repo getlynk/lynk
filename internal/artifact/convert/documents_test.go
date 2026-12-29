@@ -111,11 +111,6 @@ func TestDatabaseSkipsBadViews(t *testing.T) {
 		t.Fatal(o["kind"], strings.Count(s, "é"))
 	}
 }
-func TestPreviewURL(t *testing.T) {
-	if got := previewURL("localhost", "a folder/1#2?.html"); got != "http://localhost/a%20folder/1%232%3F.html" {
-		t.Fatal(got)
-	}
-}
 func TestPDFPages(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

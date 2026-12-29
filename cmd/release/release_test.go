@@ -15,6 +15,9 @@ import (
 
 // The whole way of a release: build, sign, install, with a damaged download and another program of the same name.
 func TestReleaseAndInstall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds every program")
+	}
 	public, private, _ := ed25519.GenerateKey(nil)
 	t.Setenv("LYNK_SIGNING_KEY", base64.StdEncoding.EncodeToString(private.Seed()))
 	t.Chdir("../..")

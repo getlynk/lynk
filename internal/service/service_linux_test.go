@@ -51,6 +51,9 @@ esac`), 0700); e != nil {
 
 // A service that restarts itself while it is removed.
 func TestRemoveDuringRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	home, e := os.UserHomeDir()
 	if e != nil || exec.Command("systemctl", "--user", "show-environment").Run() != nil {
 		t.Skip("needs a systemd user session")

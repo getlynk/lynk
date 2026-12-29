@@ -12,6 +12,7 @@ import (
 
 // A program that is not root must be able to write to its new data folder, and find there what its image has.
 func TestNewFolderComesFromImage(t *testing.T) {
+	slow(t)
 	if os.Getenv("LYNK_TEST_DOCKER") == "" && docker.Command(t.Context(), testnet.New(t, "probe").Node["probe"], "info").Run() != nil {
 		t.Skip("needs Docker")
 	}

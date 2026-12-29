@@ -93,6 +93,7 @@ func findCopies(dir, name string) (found []string) {
 }
 
 func TestRecoveryUndoKeepsNewFiles(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -125,6 +126,7 @@ func TestRecoveryUndoKeepsNewFiles(t *testing.T) {
 }
 
 func TestRecoveryUndoRefusedAfterMove(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -160,6 +162,7 @@ func TestRecoveryUndoRefusedAfterMove(t *testing.T) {
 }
 
 func TestRecoveryHardLinkAcrossResume(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -178,6 +181,7 @@ func TestRecoveryHardLinkAcrossResume(t *testing.T) {
 }
 
 func TestRecoveryHardLinkOutside(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	for _, kind := range []string{"excluded", "nested folder", "elsewhere"} {
 		t.Run(kind, func(t *testing.T) {
@@ -213,6 +217,7 @@ func TestRecoveryHardLinkOutside(t *testing.T) {
 }
 
 func TestRecoveryTouchedDuringBackup(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	for _, what := range []string{"touch", "same size write", "new file beside it"} {
 		t.Run(what, func(t *testing.T) {
@@ -354,6 +359,7 @@ func trySite(t *testing.T, b *bytes.Buffer, args ...string) int {
 }
 
 func TestRecoveryExcludedNestedFolder(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -376,6 +382,7 @@ func TestRecoveryExcludedNestedFolder(t *testing.T) {
 }
 
 func TestRecoveryCancelDuringSwap(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	for _, kind := range []string{"nested", "flat"} {
 		t.Run(kind, func(t *testing.T) {
@@ -441,6 +448,7 @@ func TestRecoveryCancelDuringSwap(t *testing.T) {
 }
 
 func TestRecoveryOneDamagedRecord(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -474,6 +482,7 @@ func TestRecoveryOneDamagedRecord(t *testing.T) {
 }
 
 func TestRecoveryCommandsDuringBrokenRestore(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	for _, verb := range []string{"backup", "rm"} {
 		t.Run(verb, func(t *testing.T) {
@@ -540,6 +549,7 @@ func TestRecoveryMoveHubBlip(t *testing.T) {
 }
 
 func TestRecoverySocket(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host, e := os.MkdirTemp("", "z")
@@ -559,6 +569,7 @@ func TestRecoverySocket(t *testing.T) {
 }
 
 func TestRecoveryResendAfterRestore(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -588,25 +599,8 @@ func TestRecoveryResendAfterRestore(t *testing.T) {
 	}
 }
 
-func TestRecoveryStartSchedulesCleanup(t *testing.T) {
-	nw := setup(t)
-	m := nw.hosts["two"]
-	saveFixture(t, m, Site{Name: "demo", On: "two", Kind: "stack", Version: 1, Port: 8500, Inner: 80, Service: "web", Stopped: time.Now()})
-	dir := t.TempDir()
-	must(t, os.MkdirAll(m.Data("sites", "demo"), 0700))
-	must(t, node.WriteJSON(m.Data("sites", "demo", journal), restoreRecord{Step: "swapping", Stage: ".lynk-before-20260101T000000.000000000Z", Folders: []string{dir}}))
-	bin := t.TempDir()
-	write(t, filepath.Join(bin, "docker"), "#!/bin/sh\nsleep 4\n") // rm -rf of a big stage on a hard disk
-	must(t, os.Chmod(filepath.Join(bin, "docker"), 0700))
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	at := time.Now()
-	m.cleanInBackground()
-	if took := time.Since(at); took > 3*time.Second {
-		t.Fatal("start blocked for", took, "(limit in the code: one hour for each site)")
-	}
-}
-
 func TestRecoveryOrphanStage(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	host := t.TempDir()
@@ -627,6 +621,7 @@ func TestRecoveryOrphanStage(t *testing.T) {
 }
 
 func TestRecoveryCutRootTar(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	for _, size := range []int64{0, 100, 512, 1024} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {

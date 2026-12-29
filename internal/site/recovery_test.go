@@ -17,6 +17,7 @@ import (
 )
 
 func TestLiveDatabase(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	m := nw.hosts["two"]
@@ -209,6 +210,7 @@ func TestUncertainSwitch(t *testing.T) {
 }
 
 func TestInterruptedSwaps(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	ctx := t.Context()
@@ -364,6 +366,7 @@ func cleanupStack(t *testing.T, n *network, name string) {
 const serveAfter = `exec nc -ll -p 80 -e printf "HTTP/1.0 200 OK\r\n\r\n"`
 
 func TestAppRestartsOnce(t *testing.T) {
+	slow(t)
 	n, name, dir := startupFixture(t, "if ! test -e /work/retry; then touch /work/retry; echo waiting; sleep 2; exit 1; fi; "+serveAfter)
 	if out, ok := runSite(t, "publish", name, dir, "--on", "two"); !ok {
 		t.Fatal(out)
@@ -371,6 +374,7 @@ func TestAppRestartsOnce(t *testing.T) {
 	n.call(true, "stop", name)
 }
 func TestStopWhileStarting(t *testing.T) {
+	slow(t)
 	n, name, dir := startupFixture(t, "echo upgrading tables; sleep 6; "+serveAfter)
 	if out, ok := runSite(t, "publish", name, dir, "--on", "two"); !ok {
 		t.Fatal(out)
@@ -389,6 +393,7 @@ func TestStopWhileStarting(t *testing.T) {
 	}
 }
 func TestFailedAppLog(t *testing.T) {
+	slow(t)
 	_, name, dir := startupFixture(t, "echo cannot open table users; sleep 1; exit 1")
 	old := startupLimit
 	startupLimit = 6 * time.Second
@@ -402,6 +407,7 @@ func TestFailedAppLog(t *testing.T) {
 }
 
 func TestFamilyStack(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	db, cache := os.Getenv("LYNK_TEST_MARIADB_IMAGE"), os.Getenv("LYNK_TEST_MEMCACHED_IMAGE")
 	if db == "" || cache == "" {
@@ -519,6 +525,7 @@ networks:
 }
 
 func TestMoveComposeFolders(t *testing.T) {
+	slow(t)
 	for _, gone := range []bool{false, true} {
 		t.Run(map[bool]string{true: "recovery", false: "move"}[gone], func(t *testing.T) {
 			testHelper(t)
@@ -579,6 +586,7 @@ networks:
 }
 
 func TestGuardedRouteAndFolderAccess(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	n := setup(t)
 	j := n.hosts["two"].lock("demo")

@@ -35,6 +35,7 @@ func TestMacChangeTime(t *testing.T) {
 	}
 }
 func TestMacFolderAccess(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	n := setup(t)
 	j := n.hosts["two"].lock("demo")

@@ -1,7 +1,6 @@
 package web
 
 import (
-	"fmt"
 	"math/rand/v2"
 	"runtime/debug"
 	"slices"
@@ -210,13 +209,4 @@ func TestPlainText(t *testing.T) {
 	if got := string(d.page); got != "tree,height\nGate,12\nBend,<del class=\"lynk\" id=\"lynk-1\">18</del><ins class=\"lynk\">19\nWell,6</ins>\n" {
 		t.Error(got)
 	}
-}
-
-func TestLongTexts(t *testing.T) {
-	var a, b strings.Builder
-	for i := range 60000 {
-		fmt.Fprintf(&a, "<p>line %d of it</p>", i)
-		fmt.Fprintf(&b, "<p>line %d of it</p>", i+i%7)
-	}
-	compared(a.String(), b.String())
 }

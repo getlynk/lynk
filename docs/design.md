@@ -129,7 +129,7 @@ The document converter is the image `ghcr.io/getlynk/lynk-convert:vX.Y.Z`, built
 ## Working on it
 
 - One owner per package. Types and function signatures in the first commit are the contract: add to them, don't rename or remove. A change that others must follow goes in the commit message under "Contract:".
-- Tests: `go test ./...`. Use `internal/testnet` for more than one machine. Before a release: `LYNK_MACHINES=1 go test ./test/machines -count=1 -v -timeout 40m` walks from the first install to the uninstall on three fresh Linux machines in Docker, in about a quarter of an hour. Never touch the real `~/.config/lynk`, the running LYNK, or services and containers you did not start.
+- Tests: GitHub runs the quick ones, `go test -short ./...`: on Linux for a pull request, also on a Mac after merging. Use `internal/testnet` for more than one machine. Before a release, once, on a Linux machine with Docker: `go test -race -timeout 40m ./...`, then `LYNK_MACHINES=1 go test ./test/machines -count=1 -v -timeout 40m`, which walks from the first install to the uninstall on three fresh Linux machines in Docker, in about a quarter of an hour. Never touch the real `~/.config/lynk`, the running LYNK, or services and containers you did not start.
 - A build with `GOOS=darwin GOARCH=arm64` and one with `GOOS=linux GOARCH=arm64` must pass, both with `CGO_ENABLED=0`.
 
 ## Setup

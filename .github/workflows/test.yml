@@ -1,20 +1,20 @@
 name: test
+# Quick on purpose: the slow tests run before a release, on a machine of our own. See docs/design.md.
 on:
   push: { branches: [main] }
-  pull_request:
+  pull_request: { paths-ignore: ["docs/**", "brand/**", "*.md"] }
 permissions: { contents: read }
+concurrency: { group: "test-${{ github.ref }}", cancel-in-progress: true } # only the newest push counts
 jobs:
   test:
     strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest] }
+      matrix: { os: "${{ fromJSON(github.event_name == 'push' && '[\"ubuntu-latest\", \"macos-latest\"]' || '[\"ubuntu-latest\"]') }}" }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 10
+    env: { CGO_ENABLED: "0" }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
       - run: git config --global user.name test && git config --global user.email test@example.com
-      - run: test -z "$(gofmt -l .)"
-      - run: go vet ./...
-      - run: go test -race -timeout 30m ./...
+      - run: test -z "$(gofmt -l .)" && go vet ./... && go test -short -vet=off -timeout 5m ./...

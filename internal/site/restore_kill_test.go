@@ -18,6 +18,7 @@ import (
 // LYNK_TEST_RESTORE_KILL_MS=all go test -timeout 20m -count=1 -v -run '^TestRestoreKillRetry$' ./internal/site
 // Set a single delay in milliseconds instead of all to repeat a specific case.
 func TestRestoreKillRetry(t *testing.T) {
+	slow(t)
 	setting := os.Getenv("LYNK_TEST_RESTORE_KILL_MS")
 	if setting == "" {
 		t.Skip("set LYNK_TEST_RESTORE_KILL_MS to all or 0..170 for real daemon kills")

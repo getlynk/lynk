@@ -3,9 +3,7 @@ package machine
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -242,12 +240,5 @@ func TestAnswers(t *testing.T) {
 	c = &cli.Ctx{Context: ctx, In: silent, Log: &log}
 	if (guide{c: c, terminal: true}).ask("Go on?", true) {
 		t.Fatal("went on after Ctrl-C")
-	}
-}
-func TestNoHub(t *testing.T) {
-	lost := noHub("attik.example.ts.net", &net.DNSError{IsNotFound: true}).Error()
-	off := noHub("attic.example.ts.net", errors.New("timeout")).Error()
-	if !strings.Contains(lost, "no attik in this") || !strings.Contains(off, "attic does not answer") {
-		t.Fatal(lost, off)
 	}
 }

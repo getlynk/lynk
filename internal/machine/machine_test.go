@@ -168,6 +168,9 @@ func TestPlacement(t *testing.T) {
 	}
 }
 func TestFirstMachine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	fake(t, "tailscale", `case "$1" in status) echo '{"BackendState":"Running","CertDomains":["host.example.ts.net"],"Self":{"DNSName":"host.example.ts.net.","ID":"device","TailscaleIPs":["100.64.2.1"]}}';; esac`)

@@ -1,17 +1,19 @@
 name: release
 on:
   push: { tags: ["v*"] }
-permissions: { contents: write, packages: write }
+permissions: { contents: write, packages: write, actions: read }
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
     environment: release # has the signing key; a person approves
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
-      - run: go vet ./... && go test -timeout 30m ./...
+      # The same commit passed the tests on main: not again here.
+      - run: test -n "$(gh run list --workflow test.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[0].databaseId')"
+        env: { GH_TOKEN: "${{ github.token }}" }
       - run: test -n "$LYNK_PUBLIC_KEY" && go run ./cmd/release "$GITHUB_REF_NAME"
         env:
           LYNK_SIGNING_KEY: ${{ secrets.LYNK_SIGNING_KEY }}

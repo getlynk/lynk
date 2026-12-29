@@ -159,6 +159,7 @@ func TestGone(t *testing.T) {
 }
 
 func TestRestoreKeepsNewer(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	j := nw.hosts["two"].lock("demo")
@@ -183,6 +184,7 @@ func TestRestoreKeepsNewer(t *testing.T) {
 }
 
 func TestLargeRecovery(t *testing.T) {
+	slow(t)
 	if os.Getenv("LYNK_TEST_LARGE") == "" {
 		t.Skip("set LYNK_TEST_LARGE to exercise sparse files")
 	}
@@ -393,6 +395,7 @@ func TestBadSideAndRemoval(t *testing.T) {
 	}
 }
 func TestFailedRestoreRollsBack(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	j := nw.hosts["two"].lock("demo")

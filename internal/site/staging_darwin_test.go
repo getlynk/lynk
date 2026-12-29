@@ -16,6 +16,7 @@ import (
 )
 
 func TestDesktopACLRestore(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	ctx := t.Context()
@@ -68,6 +69,7 @@ func checkOriginal(t *testing.T, dir, want string, stamp time.Time) {
 }
 
 func TestDesktopUndo(t *testing.T) {
+	slow(t)
 	testHelper(t)
 	nw := setup(t)
 	m := nw.hosts["two"]
@@ -150,6 +152,7 @@ func TestDesktopInterruptedStaging(t *testing.T) {
 }
 
 func TestDesktopSkipUnreadable(t *testing.T) {
+	slow(t)
 	n, src, dst := moveFixture(t)
 	j := n.hosts["two"].lock("demo")
 	desktop, e := j.desktop(t.Context(), src)
@@ -207,6 +210,7 @@ func TestDesktopSkipUnreadable(t *testing.T) {
 }
 
 func TestDesktopReadOnlyFolders(t *testing.T) {
+	slow(t)
 	n, src, dst := moveFixture(t)
 	ctx := t.Context()
 	j := n.hosts["two"].lock("demo")

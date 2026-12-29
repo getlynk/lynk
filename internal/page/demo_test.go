@@ -31,6 +31,9 @@ import (
 )
 
 func TestDemo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs before a release")
+	}
 	mode := os.Getenv("LYNK_PAGE_DEMO")
 	if mode == "" {
 		t.Skip("set LYNK_PAGE_DEMO=serve or browser")
