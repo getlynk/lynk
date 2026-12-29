@@ -248,7 +248,7 @@ let fetching = false;
 function prepare(data) {
   const resources = { ...artifacts };
   const gb = bytes => +(bytes / 2 ** 30).toFixed(1);
-  for (const key of ['projects', 'sites', 'crons', 'hooks', 'posthog', 'runners', 'jobs', 'machines']) data[key] ||= [];
+  for (const key of ['projects', 'sites', 'crons', 'hooks', 'tasks', 'posthog', 'runners', 'jobs', 'machines']) data[key] ||= [];
   for (const m of data.machines) {
     const look = data.looks[m.name];
     const parts = look?.parts || {};
@@ -287,7 +287,7 @@ function prepare(data) {
         };
       }
   }
-  for (const type of ['site', 'cron', 'hook', 'project'])
+  for (const type of ['site', 'cron', 'hook', 'task', 'project'])
     for (const entry of data[type + 's']) {
       const state = data.looks[entry.on]?.parts?.[type + 's']?.[entry.name] || {};
       resources[type + ':' + entry.name] = { ...entry, type, state, machine: entry.on };

@@ -166,7 +166,7 @@ func run(c *cli.Ctx, p settings.PostHog, path string, body map[string]any) (answ
 		return answer{}, e
 	}
 	if !bearer.Match(key) {
-		return answer{}, fmt.Errorf("no usable PostHog key. Run lynk posthog set %s --key-file -", p.Name)
+		return answer{}, cli.Fix("posthog_key", "no usable PostHog key", "lynk posthog set "+p.Name+" --key-file -", true)
 	}
 	address := fmt.Sprintf("%s/api/projects/%d/%s", strings.TrimSuffix(p.Host, "/"), p.Project, path)
 	b, e := json.Marshal(body)
@@ -190,18 +190,18 @@ func run(c *cli.Ctx, p settings.PostHog, path string, body map[string]any) (answ
 	case http.StatusBadRequest:
 		return answer{}, fmt.Errorf("PostHog cannot run this query: %s", reason(res.Body, key))
 	case 401, 403:
-		return answer{}, fmt.Errorf("PostHog refused access. Check endpoint:read and query:read or replace the key with lynk posthog set %s --key-file -", p.Name)
+		return answer{}, cli.Fix("posthog_key", "PostHog refused access. Check endpoint:read and query:read before replacing the key", "lynk posthog set "+p.Name+" --key-file -", true)
 	case 404:
 		return answer{}, errors.New("check the PostHog host, project ID and endpoint name")
 	case 429:
 		retry := res.Header.Get("Retry-After")
 		if n, e := strconv.ParseUint(retry, 10, 32); e == nil {
-			return answer{}, fmt.Errorf("PostHog rate limit reached. Try again in %d seconds", n)
+			return answer{}, &cli.Problem{Code: "rate_limit", Later: true, Text: fmt.Sprintf("PostHog rate limit reached. Try again in %d seconds", n)}
 		}
 		if t, e := http.ParseTime(retry); e == nil {
-			return answer{}, fmt.Errorf("PostHog rate limit reached. Try again at %s", t.UTC().Format(time.RFC3339))
+			return answer{}, &cli.Problem{Code: "rate_limit", Later: true, Text: fmt.Sprintf("PostHog rate limit reached. Try again at %s", t.UTC().Format(time.RFC3339))}
 		}
-		return answer{}, errors.New("PostHog rate limit reached. Try again in a minute")
+		return answer{}, &cli.Problem{Code: "rate_limit", Later: true, Text: "PostHog rate limit reached. Try again in a minute"}
 	}
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		return answer{}, errors.New("PostHog redirected the request. Set the correct HTTPS host")

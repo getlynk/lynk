@@ -11,7 +11,7 @@ One Go program, `lynk`, on every machine.
 - **One pool.** No machine has a fixed job. Work goes to a machine that can do it and has the most room. No fixed orders.
 - **Every button runs a command.** The page calls the same command an agent would, through `POST /api/run`. There is no second API for actions.
 - **Nothing hidden.** What LYNK detects, decides and generates can be shown: why this machine, which route, which container, which file.
-- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, hook, work, posthog, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
+- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, hook, work, task, posthog, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
 - No Python. The page is plain JavaScript without a build step. No owner names, addresses or projects in the code; tests use made-up ones.
 - Simple code. Few packages, few dependencies, comments only for what is surprising. Plain English in every message, and say what to do next.
 
@@ -19,8 +19,8 @@ One Go program, `lynk`, on every machine.
 
 | Process | Where | Does |
 |---|---|---|
-| `lynk admin serve` | every machine | the daemon: peers, reports, crons, upkeep, keys, projects, watching. On the hub also the page, the artifact store and the settings |
-| `lynk admin gateway` | every machine that shows something | Caddy, built in: HTTPS for the page and for sites. Separate, so that an update of the daemon does not cut traffic |
+| Daemon (`serve`) | every machine | the daemon: peers, reports, crons, upkeep, keys, projects, watching. On the hub also the page, the artifact store and the settings |
+| Gateway (`gateway`) | every machine that shows something | Caddy, built in: HTTPS for the page and for sites. Separate, so that an update of the daemon does not cut traffic |
 
 Both are user services: systemd user units with lingering, LaunchAgents on macOS. Cron jobs and GitHub jobs outlive a restart of the daemon.
 
@@ -53,6 +53,7 @@ projects/NAME.yaml    repositories, install, services, database
 sites/NAME.yaml       a permanent or temporary site and where it runs
 crons/NAME.yaml       and crons/NAME.md, its readme
 hooks/NAME.yaml       and hooks/NAME.md, its readme. Its secret is in the vault
+tasks/NAME.yaml       and tasks/NAME.md, what an agent is told. What apps may ask for
 posthog/NAME.yaml     a project at PostHog. Its key is in the vault
 runners/NAME.yaml     whose GitHub jobs run here, and runners/NAME.Dockerfile, its own tools
 agents/AGENTS.md      the owner's own rules for agents, added after the short part LYNK writes
@@ -78,12 +79,14 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 |---|---|
 | `cmd/lynk` | main: puts the modules together |
 | `internal/cli` | the command table, parser, help, `--json`, `--on` |
+| `internal/status` | fixes and suggestions from settings and machine reports, shared by the page and `admin status` |
 | `internal/settings` | the files above as Go types, the repository on the hub, the copy elsewhere |
 | `internal/node` | who this machine is, paths, peers, the daemon and what modules hook into |
 | `internal/machine` | facts, groups, placement, join, doctor, services, update, watching, cleanup |
 | `internal/cron` | schedules, runs, history, notifications |
 | `internal/hook` | who may call, the ways in, Funnel, the queue and runs of hooks. Shares only the executor of a command with `cron` |
 | `internal/work` | tasks for agents, each once: the ledger in the hub's database, receipts on the machine that starts the thread, isolated repositories |
+| `internal/task` | what apps, crons and scripts may ask an agent for: the ledger with the answers, the locked desk, the door for sites |
 | `internal/posthog` | questions to PostHog, without an opinion about the answer |
 | `internal/runner` | GitHub jobs: listening for them on the hub, one runner per job on a machine |
 | `internal/site` | detection, plan, deploy, versions, gateway, domain setup, site data and its backup |
@@ -108,6 +111,23 @@ A hook runs **at least once** for what it accepted, a work starts **at most once
 - What comes from outside is data: on standard input and in variables, never in a command line, a notice or a prompt.
 - The hub reserves key and daily allowance of a work in one transaction. The machine writes a receipt before it asks T3. If nobody can tell whether the thread started, the work is `unconfirmed`, and only a person or a script that says `retry` starts another.
 
+## Apps
+
+A site can ask LYNK for things, and LYNK can ask the site. Both use the **site key** (`site.Key`), worked out from the network key, the name and a salt in `sites/NAME.yaml`. It opens nothing else.
+
+- **A site asks** at `https://HOST:8447`, on its own machine, answered by the gateway process: `Authorization: Bearer KEY`. The gateway checks that the key belongs to a live site on this machine and passes on with a token that opens `POST /task/site` and nothing else. The network key does not open that path, and the site key opens no other.
+  `POST /ask` `{task, key, title, say, data, after}` answers 202 with `{key, status}`. `GET /ask/KEY?wait=SECONDS` answers `{key, status, thread, link, answer, problem}`. `status` is `waiting`, `running`, `question`, `done`, `failed` or `unconfirmed`. The same key never starts a second agent.
+- **What it may ask** is a task: `tasks/NAME.yaml` names the sites. `kind: text` is a locked agent: no tools, no files, only an answer in the task's shape. `kind: agent` is a full agent in a project, and only a private site may ask for one. `data` is always marked as text from outside. `say` is what a person typed in the app; it counts as an instruction only for `kind: agent`.
+- **A site learns its address and key** from `LYNK_URL` and `LYNK_KEY`: containers get them, and an app on a port reads them from `~/.local/share/lynk/sites/NAME/app.env`, mode 600.
+- **LYNK asks a site** only on the host, at the site's own target: `GET /.lynk/tools` names lookups as `[{name, about, input}]`, `POST /.lynk/tools/NAME` answers one. Both carry the site key. The gateway answers `/.lynk/` with 404 to everyone else. A tool works after the owner allowed it, and only while the app still describes it the same way.
+  Before a site has a key, only discovery may go without one. The first approval gives it a key. Tools only read. Agents see them in LYNK's MCP server as `SITE_TOOL` (site dashes stay, up to 64 characters total). Listing reads saved settings. Calls check the current declaration. What comes back is text from outside.
+- **Who is asking.** A private site with `who: true` gets `X-Lynk-User`, `X-Lynk-Device`, `X-Lynk-Time` and `X-Lynk-Sign`, the hex HMAC-SHA256 with the site key over `time\nuser\ndevice\nMETHOD\nhost\npath-with-query`. The gateway always removes what a visitor sent under these names.
+  It proves the device's Tailscale account, not who sits there. Requests from machines that run sites or GitHub jobs get none, because a container could have sent them. Never on a public site.
+
+## Errors in JSON
+
+`cli.Problem` adds `code`, `later` and `next` to `error`. `next` is a list of `{command, why, ask}`. `ask: true` means the command can destroy or take over something, so an agent asks the person first. See [the codes](../internal/cli/codes.go). Commands that worked can set `next` too. The CLI and daemon share these types through aliases. A peer sends the details in `X-Lynk-Problem` alongside a plain error body so older machines can still read it. `/run` streams the command’s own JSON.
+
 ## Machine groups
 
 `sites crons databases runners heavy ios android backup`, each `auto`, `allow`, `prefer` or `deny` per machine. Facts are detected and never edited.
@@ -124,16 +144,17 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | env (on) | `list` `set KEY` `share KEY…` `take KEY…` `keep KEY…` `local KEY…` `rm KEY…` `pull`, all with `--file` |
 | db (on) | `list` `add [NAME] [--days]` `reset [NAME]` `start` `rm [NAME]` `refresh [--from] [--to]` |
 | server (on) | `list` `show` `logs` `stop` `start` `move NAME MACHINE [--copy]` `rm` |
-| site | `publish NAME [FOLDER\|PORT] [--on] [--dry-run] …` `list` `show` `logs` `env` `public` `private` `keep` `set` `rollback NAME [VERSION]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
+| site | `publish NAME [FOLDER\|PORT\|OWNER/REPO[#REF]] [--dir PATH] [--trust] [--drop-data NAME] [--no-backup] [--on] [--dry-run] …` `list` `show` `logs` `env NAME [FILE\|-] [--ask] [--rm KEY]` `tools NAME [--allow TOOL] [--deny TOOL]` `call NAME TOOL [--data FILE\|-]` `public` `private` `keep` `set NAME [--who on\|off] [--drop-data NAME] [--no-backup] …` `rollback NAME [VERSION] [--drop-data NAME] [--no-backup]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start NAME [--drop-data NAME]` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
 | artifact | `publish list show read diff get rollback rename keep asks answer rm restore` |
 | cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |
 | hook | `add NAME --readme FILE [--public] [--verify standard\|github\|url] [--only FIELD=VALUE] [--queue all\|latest] [--on] [--timeout] [--on-fail] [--secret-file] -- COMMAND` `set NAME … [--new-secret]` `public` `private` `list` `show NAME [--id]` `logs NAME [--id]` `run NAME [--id \| --data FILE --header K:V]` `stop` `start` `move NAME MACHINE [--gone]` `rm` |
 | work | `add KEY --project NAME --prompt FILE [--base REF \| --from KEY] [--model] [--on] [--isolated] [--then HOOK]` `list` `show KEY` `retry KEY` `rm KEY` |
+| task | `add NAME --prompt FILE [--kind text\|agent] [--project NAME] [--shape FILE] [--model] [--site NAME]… [--a-day N] [--timeout]` `set NAME …` `list` `show NAME [--key]` `run NAME [--key KEY] [--say TEXT] [--data FILE\|-] [--after KEY] [--wait]` `stop` `start` `rm` |
 | posthog | `add NAME --id N --key-file FILE [--region us\|eu \| --host URL]` `set` `list` `show` `query NAME [ENDPOINT] [--var K=V] [--sql FILE] [--fresh]` `rm` |
 | runner | `add NAME [--repo OWNER/NAME\|ORGANISATION] [--label] [--on] [--system linux\|mac] [--arch] [--most] [--cores] [--memory] [--dockerfile FILE] [--docker on\|off] [--public yes\|no]` `set NAME …` `list` `show` `logs NAME [--id]` `stop` `start` `rm NAME [--now]` |
 | machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `clean (on) [--dry-run]` `rm NAME` |
 | phone | `send` `list` |
-| admin | `status` `open` `update [--back]` `agents` `settings [FILE] [--write\|--rm]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |
+| admin | `status` (machines, fixes in order of severity and up to three suggestions, exit 3 for fixes) `open` `update [--back]` `agents` `settings [FILE] [--write\|--rm]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |
 
 ## Releases
 
@@ -163,7 +184,7 @@ Next machine: the same line with `join HUB`, as shown on the page. The hub gives
 (not to containers, see Network), so there is no code to type and nothing to approve. It needs two machines, one always on; until then sites and crons say what is missing.
 `lynk machine doctor` checks everything setup did, repairs what it can and names the rest.
 
-Site settings record the source machine and folder for a repeat publish. Resolve ~/ on the machine that owns the path. Site show returns masked generated files and a list of backups. Env merges a file or stdin and removes keys with --rm. Domain prompts for missing choices in a terminal and returns DNS records and ports in JSON. Tokens can come from stdin. Removal reports what it kept.
+Site settings record the source machine and folder or a Git repository, ref and folder. The site machine fetches the repository on each publish. Resolve ~/ on the machine that owns the path. Site show returns masked generated files and a list of backups. Env merges a file or stdin and removes keys with --rm. Domain prompts for missing choices in a terminal and returns DNS records and ports in JSON. Tokens can come from stdin. Removal reports what it kept.
 
 Site backups save the version, settings and data. Seal keys with the vault when available. Reuse complete and interrupted copies, check a share of records each day and name damaged files on restore. A lost host can be replaced from the backup. Leave the site stopped if it needs missing keys.
 

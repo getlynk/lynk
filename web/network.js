@@ -2,7 +2,7 @@ import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, many, new
 import { tile, usageMeters } from './pages.js';
 import { section, pageHeading, card, asks, nothing } from './parts.js';
 import { esc as e } from './dom.js';
-import { button, run, line, group, time, files, route, address, markdown, words, link } from './controls.js';
+import { button, run, follow, line, group, time, files, route, address, markdown, words, link } from './controls.js';
 
 const join = list => list.join('');
 const go = (label, id) => `<button class="sb" data-go="${e(id)}">${e(label)}</button>`;
@@ -147,50 +147,32 @@ function guide(m) {
   );
 }
 
+// Where the page explains what a command is about.
+function place(command) {
+  const [, noun, , name, ...rest] = command.split(' ');
+  const id = noun + ':' + name;
+  if (['site', 'cron', 'hook', 'runner', 'work', 'task'].includes(noun) && thing(id)) return go('Details', id);
+  const on = rest.includes('--on') ? rest[rest.indexOf('--on') + 1] : name;
+  const m = noun === 'machine' && s.machines.find(m => m.name === on);
+  return m ? go(m.name, m.id) : '';
+}
+
 function home() {
   // Only a network that can't work yet starts with setup. What is unfinished later is one line among the rest.
   const missing = s.machines.length < 2 || !s.machines.some(m => m.always);
-  if (missing) return head('Set up ' + s.network.name) + setup(true);
-  const issues = s.machines.flatMap(m =>
-    !m.online && m.always
-      ? [line(m.name, 'Not answering', go('Check', m.id))]
-      : [
-          ...(m.online && tasks(m).length
-            ? [
-                line(
-                  'Finish setup on ' + m.name,
-                  tasks(m)
-                    .map(t => t.name)
-                    .join(', '),
-                  go('Show', m.id)
-                ),
-              ]
-            : []),
-          ...problems(m).map(p => line(p.what, p.do, go(m.name, m.id))),
-          ...m.watched.filter(w => !w.ok && !w.hidden).map(w => line(w.name, needs(w), go(m.name, m.id))),
-        ]
-  );
-  for (const x of items('cron'))
-    if (x.state.problem || x.state.last?.[0]?.exit)
-      issues.push(line(x.name, x.state.problem || outcome(x.state.last[0]), go('Runs', 'cron:' + x.name)));
-  for (const x of items('hook'))
-    if (x.problem || x.state.last?.[0]?.exit)
-      issues.push(line(x.name, x.problem || outcome(x.state.last[0]), go('Runs', 'hook:' + x.name)));
-  for (const w of items('work'))
-    if (['unconfirmed', 'failed', 'waiting'].includes(w.status))
-      issues.push(line(w.key, cap(w.status) + ' · ' + w.machine, go('Work', 'work:' + w.key)));
-  for (const x of items('runner'))
-    if (x.state.problem) issues.push(line(x.name, x.state.problem, go('Details', 'runner:' + x.name)));
-  for (const x of items('site')) {
-    const st = x.state;
-    const why = ['failed', 'unhealthy', 'waiting'].includes(st.state) ? st.text || st.state : st.disk_error ? badDisk : '';
-    if (why) issues.push(line(x.name, why, go('Details', 'site:' + x.name)));
-  }
+  const issues = (s.fixes || []).map(fix => {
+    const where = place(fix.command);
+    // The page of a thing already says what `show` prints.
+    if (where && /^lynk [a-z]+ show /.test(fix.command)) return line(fix.what, fix.about, where);
+    return line(fix.what, fix.about, where + (follow(fix) || `<code>${e(fix.command)}</code>`));
+  });
+  if (missing) return head('Set up ' + s.network.name) + setup(true) + join(issues);
   const arts = sorted(idsOf('art')),
     fresh = arts.filter(newsFor);
   return (
     head(issues.length ? 'Needs a look' : 'Everything is running well') +
     join(issues) +
+    (s.next?.length ? section('Next', join(s.next.map(n => line(n.why, n.command)))) : '') +
     `<div class="tiles">${join(s.machines.map(tile))}</div>` +
     section('Being worked on', asks()) +
     section(
@@ -670,6 +652,35 @@ function hookPage(x) {
   );
 }
 
+const taskRows = items =>
+  join(items.map(x =>
+    row('task:' + x.name, x.name, [x.kind || 'text', ...(x.sites || [])].join(' · '),
+      x.paused ? 'Stopped' : (x.a_day || 50) + ' a day')
+  ));
+
+function taskPage(x) {
+  const recent = (s.looks[s.network.hub]?.parts?.tasks || []).filter(r => r.task === x.name);
+  return (
+    detail('tasks', x) +
+    line(x.kind === 'agent' ? 'Full agent · ' + x.project : 'Locked text', x.paused ? 'Stopped' : 'Ready',
+      button('Edit', 'task', x.name) + (x.paused ? run('Start', ['task', 'start', x.name]) :
+        button('Try it out', 'taskRun', x.name) + run('Stop', ['task', 'stop', x.name]))) +
+    facts({
+      Sites: x.sites?.join(', ') || 'Only commands',
+      Limit: (x.a_day || 50) + ' in 24 hours',
+      Timeout: x.timeout || (x.kind === 'agent' ? '4h' : '20m'),
+      Model: x.model || 'Default',
+    }) +
+    section('Instructions', markdown(x.prompt)) +
+    files({ 'Answer shape': x.shape || '{"text":"…"}' }) +
+    section('Recent requests', join(recent.map(r =>
+      line(r.key, [[r.site || r.by, time(r.made), cap(r.status), r.machine].filter(Boolean).join(' · '), r.problem].filter(Boolean),
+        link(r.link, 'Open thread'))
+    )) || line('No recent requests', 'Try the task or ask from an app.')) +
+    separate(remove('task', x))
+  );
+}
+
 const workRows = items =>
   join(items.map(w =>
     line(
@@ -715,6 +726,7 @@ function sitePage(x) {
     },
   ];
   if (gateway !== x.on) hops.push({ what: 'Machine', name: x.on, text: 'HTTPS over Tailscale on port ' + x.port });
+  const live = st.versions?.find(v => v.n === x.version);
   const folder = x.kind === 'static';
   const target =
     x.to ||
@@ -765,6 +777,12 @@ function sitePage(x) {
         .join(' · '),
       link(address(x)) + cmd('Logs', 'logs')
     ) +
+    (x.repo
+      ? line('Repository', [x.repo + '#' + (x.ref || 'HEAD'), x.dir].filter(Boolean))
+      : x.source_folder && !x.to
+        ? line('Source folder', x.source_folder + ' on ' + x.source_machine)
+        : '') +
+    (live?.repo ? line('Live commit', [live.repo + '#' + live.ref, live.dir, live.commit].filter(Boolean)) : '') +
     group(
       cmd('Publish again', 'publish'),
       button('Edit site', 'siteSettings', x.name),
@@ -810,7 +828,9 @@ function sitePage(x) {
         (st.versions || []).map(v =>
           line(
             'Version ' + v.n,
-            [v.commit, v.dirty ? 'Local changes' : '', time(v.at), v.by, v.note].filter(Boolean).join(' · '),
+            [v.commit, v.dirty ? 'Local changes' : '', time(v.at), v.by, v.note, v.copy && 'Backup before upgrade ' + v.copy]
+              .filter(Boolean)
+              .join(' · '),
             v.n === x.version ? 'Live' : cmd('Go back', 'rollback', String(v.n))
           )
         )
@@ -818,7 +838,8 @@ function sitePage(x) {
     ) +
     section(
       'Environment',
-      line('Keys', (st.env || []).join(', ') || 'No keys', button('Set keys', 'siteKey', x.name))
+      line('Keys', (st.env || []).join(', ') || 'No keys', button('Set keys', 'siteKey', x.name)) +
+        join((st.keys || []).filter(k => !k.set).map(k => line(k.name, ['Missing · ' + k.need, k.why].filter(Boolean).join(' · '))))
     ) +
     section(
       'Storage',
@@ -836,6 +857,7 @@ function sitePage(x) {
           (x.backup?.to ? cmd('Back up', 'backup') + button('Restore', 'restore', x.name) : '')
       ) +
         join((x.data || []).map(f => line(f.host, f.inside))) +
+        join((st.left || []).map(f => line('Left on disk · ' + f.name, f.host + ' · Previously at ' + f.inside))) +
         line(
           'Backups and saved copies',
           (st.before || []).length
@@ -986,13 +1008,16 @@ const pages = {
   servers: () => head('Servers') + (servers() || empty('No servers', 'Servers appear here when they start.')),
   sites: () =>
     head('Sites', group(button('Domain', 'domain'), button('Create a site', 'site'))) +
-    (siteRows(items('site')) || empty('No sites', alone('Sites') || 'Publish a folder, a project or a server.')),
+    (siteRows(items('site')) || empty('No sites', alone('Sites') || 'Publish a folder, a repository, a project or a server.')),
   crons: () =>
     head('Crons', button('Create a cron', 'cron')) +
     (cronRows(items('cron')) || empty('No crons', alone('Crons') || 'Schedule a command to run here.')),
   hooks: () =>
     head('Hooks', button('Create a hook', 'hook')) +
     (hookRows(items('hook')) || empty('No hooks', alone('Hooks') || 'Run a command when something arrives.')),
+  tasks: () =>
+    head('Tasks', button('Create a task', 'task')) +
+    (taskRows(items('task')) || empty('No tasks yet', 'Give an app a question it can ask an agent.')),
   work: () =>
     head('Work') +
     (workRows(items('work')) || empty('No work yet', 'Tasks started with lynk work add will appear here.')),
@@ -1004,7 +1029,7 @@ const pages = {
     head('Commands') +
     (commandRows() || empty('No commands yet', 'Commands started here will appear as they run.')),
 };
-const details = { cron: cronPage, hook: hookPage, work: workPage, runner: runnerPage, site: sitePage, project: projectPage, server: serverPage };
+const details = { cron: cronPage, hook: hookPage, task: taskPage, work: workPage, runner: runnerPage, site: sitePage, project: projectPage, server: serverPage };
 export const validPage = k =>
   Object.hasOwn(pages, k) || !!machine(k) || Object.hasOwn(details, s.resources[k]?.type);
 export function networkPage() {

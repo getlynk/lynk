@@ -292,6 +292,9 @@ func (b *boss) listen(ctx context.Context, r settings.Runner, good func()) error
 // notPrivate: anyone can propose a change there, and with it run a program here.
 type notPrivate struct{ settings.Runner }
 
+func (e notPrivate) Unwrap() error {
+	return node.Fix("runner_public", e.Error(), "lynk runner set "+e.Name+" --public yes", true)
+}
 func (e notPrivate) Error() string {
 	what := e.Repo + " is public"
 	if !strings.Contains(e.Repo, "/") {

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/getlynk/lynk/internal/docker"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/settings"
 )
@@ -68,6 +69,9 @@ func (j *job) folders(s Site, moving bool) map[string]string {
 var errBackupOwner = errors.New("Backup paused until the hub confirms this machine still hosts the site")
 
 func (j *job) confirmedBackup(ctx context.Context, s Site) (string, error) {
+	return j.backupFor(ctx, s, nil)
+}
+func (j *job) backupFor(ctx context.Context, s Site, paused *bool) (string, error) {
 	f, e := j.Newest(ctx)
 	if e != nil {
 		return "", errBackupOwner
@@ -76,10 +80,18 @@ func (j *job) confirmedBackup(ctx context.Context, s Site) (string, error) {
 	if e != nil || owner.On != j.Name {
 		return "", errBackupOwner
 	}
-	return j.backup(ctx, s)
+	return j.saveBackup(ctx, s, paused)
 }
-func (j *job) backup(ctx context.Context, s Site) (result string, err error) {
+func (j *job) backup(ctx context.Context, s Site) (string, error) { return j.saveBackup(ctx, s, nil) }
+
+// During an upgrade deploy owns the stop and the restart on failure. Keep
+// its lock throughout so inspect cannot retire the candidate during a copy.
+func (j *job) saveBackup(ctx context.Context, s Site, paused *bool) (result string, err error) {
 	defer func() {
+		if failed := err != nil && !errors.Is(err, errBackupOwner); failed != j.st.BackupFailed {
+			j.st.BackupFailed = failed
+			j.tell()
+		}
 		j.diskError(err)
 		if err == nil && len(j.omit) == 0 && j.st.DiskError {
 			j.st.DiskError = false
@@ -99,8 +111,17 @@ func (j *job) backup(ctx context.Context, s Site) (result string, err error) {
 		return "", err
 	}
 	running := containerized(s) && active(s)
+	// Before an upgrade nothing may be running, because the site is stopped or did not come back after a restart. Its data
+	// is at rest then, and the copy needs neither a stop nor the hook.
+	resting := paused != nil && j.live.File == ""
+	if resting {
+		if out, e := docker.Output(ctx, j.Node, "ps", "-q", "--filter", "label=com.docker.compose.project=lynk-"+j.name); e != nil || strings.TrimSpace(out) != "" {
+			return "", node.Fix("site_problem", "cannot identify the running services. Check the site before backup", "lynk site show "+s.Name, false)
+		}
+		running = false
+	}
 	if running && j.live.File == "" {
-		return "", errors.New("cannot identify the running services. Check site show before backup")
+		return "", node.Fix("site_problem", "cannot identify the running services. Check the site before backup", "lynk site show "+s.Name, false)
 	}
 	if running {
 		if _, busy := j.busy.LoadOrStore("warm/"+s.Name, true); busy {
@@ -108,7 +129,9 @@ func (j *job) backup(ctx context.Context, s Site) (result string, err error) {
 		}
 		defer j.busy.Delete("warm/" + s.Name)
 		original := j.Settings().Data["sites/"+s.Name+".yaml"]
-		j.unlock()
+		if paused == nil {
+			j.unlock()
+		}
 		var warmErr error
 		for range 3 {
 			_, warmErr = j.copyData(context.WithValue(ctx, warmKey{}, true), s, "&warm=1")
@@ -118,7 +141,9 @@ func (j *job) backup(ctx context.Context, s Site) (result string, err error) {
 			// A changing or removed file invalidates this inventory. Re-scan and
 			// link completed records before sending the rest.
 		}
-		j.relock()
+		if paused == nil {
+			j.relock()
+		}
 		if warmErr != nil {
 			return "", warmErr
 		}
@@ -130,7 +155,7 @@ func (j *job) backup(ctx context.Context, s Site) (result string, err error) {
 			return "", errors.New("site changed during backup. Retry")
 		}
 	}
-	if b.Before != "" {
+	if b.Before != "" && !resting {
 		svc, cmd, ok := strings.Cut(b.Before, ":")
 		if !ok || !serviceName.MatchString(svc) || j.live.File == "" {
 			return "", errors.New("use SERVICE:COMMAND on a running stack")
@@ -142,20 +167,27 @@ func (j *job) backup(ctx context.Context, s Site) (result string, err error) {
 	mode := ""
 	if running {
 		mode = "&final=1"
-		start := time.Now()
-		defer func() {
-			clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.startupWait()+time.Minute)
-			defer cancel()
-			if e := up(clean, j.Node, s, &j.live); e != nil {
-				err = errors.Join(err, e)
-			} else {
-				err = errors.Join(err, node.WriteJSON(j.path("live.json"), j.live))
-			}
-			result += fmt.Sprintf("  stopped for %s", time.Since(start).Round(time.Second))
-		}()
+		if paused != nil {
+			*paused = true
+		} else {
+			start := time.Now()
+			defer func() {
+				clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.startupWait()+time.Minute)
+				defer cancel()
+				if e := up(clean, j.Node, s, &j.live); e != nil {
+					err = errors.Join(err, e)
+				} else {
+					err = errors.Join(err, node.WriteJSON(j.path("live.json"), j.live))
+				}
+				result += fmt.Sprintf("  stopped for %s", time.Since(start).Round(time.Second))
+			}()
+		}
 		if err = down(ctx, j.Node, j.name, j.live); err != nil {
 			return "", err
 		}
+	}
+	if paused != nil {
+		mode += "&upgrade=1"
 	}
 	for range 3 {
 		result, err = j.copyData(ctx, s, mode)
@@ -163,7 +195,7 @@ func (j *job) backup(ctx context.Context, s Site) (result string, err error) {
 			break
 		}
 	}
-	if err == nil {
+	if err == nil && paused == nil {
 		j.st.LastBackup = time.Now()
 		j.tell()
 	}
@@ -200,6 +232,9 @@ func (j *job) copyData(ctx context.Context, s Site, mode string) (string, error)
 	if _, e := time.Parse(stamp, id); e != nil && !(id == "staged" && strings.Contains(mode, "warm")) {
 		return "", fmt.Errorf("%s did not confirm the backup. Try again", b.To)
 	}
+	if strings.Contains(mode, "&upgrade=") {
+		return id, nil
+	}
 	return b.To + "  " + string(out), nil
 }
 
@@ -234,7 +269,7 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 	}
 	end, e := operation(m.Node)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		node.Reject(w, e, 500)
 		return
 	}
 	defer end()
@@ -254,7 +289,7 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer m.busy.Delete("backup/" + name)
 	if err := m.backupDisk(dir); err != nil {
-		http.Error(w, err.Error(), 400)
+		node.Reject(w, err, 400)
 		return
 	}
 	warm := filepath.Join(dir, ".warm")
@@ -267,7 +302,7 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := os.RemoveAll(filepath.Join(dir, id)); err != nil {
-			http.Error(w, err.Error(), 500)
+			node.Reject(w, err, 500)
 			return
 		}
 		node.Reply(w, true)
@@ -397,12 +432,12 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 	id := time.Now().UTC().Format(stamp)
 	tmp := filepath.Join(dir, ".resume-"+id)
 	if err := os.MkdirAll(tmp, 0700); err != nil {
-		http.Error(w, err.Error(), 500)
+		node.Reject(w, err, 500)
 		return
 	}
 	snap, err := receiveSnapshot(&transferReader{r.Context(), r.Body, &job{manager: m, name: name}, "Backing up"}, tmp, previous, prev, false, false)
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		node.Reject(w, err, 400)
 		return
 	}
 	const stopped = "stopped before the backup was saved"
@@ -411,7 +446,7 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := flushTree(tmp); err != nil {
-		http.Error(w, err.Error(), 500)
+		node.Reject(w, err, 500)
 		return
 	}
 	if r.Context().Err() != nil {
@@ -420,11 +455,11 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Has("warm") {
 		if err := os.RemoveAll(warm); err != nil {
-			http.Error(w, err.Error(), 500)
+			node.Reject(w, err, 500)
 			return
 		}
 		if err := os.Rename(tmp, warm); err != nil {
-			http.Error(w, err.Error(), 500)
+			node.Reject(w, err, 500)
 			return
 		}
 		fmt.Fprint(w, "staged")
@@ -433,12 +468,20 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 	if final {
 		defer os.RemoveAll(warm)
 	}
+	// Each group gets its own Keep slots. Older, unmarked copies are regular backups.
+	upgrade := r.URL.Query().Has("upgrade")
+	if upgrade {
+		if err := node.WriteFile(filepath.Join(tmp, "upgrade"), nil); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+	}
 	if err := os.Rename(tmp, filepath.Join(dir, id)); err != nil {
-		http.Error(w, err.Error(), 500)
+		node.Reject(w, err, 500)
 		return
 	}
 	if err := syncDir(dir); err != nil {
-		http.Error(w, err.Error(), 500)
+		node.Reject(w, err, 500)
 		return
 	}
 	for _, path := range partials {
@@ -447,12 +490,13 @@ func (m *manager) copy(w http.ResponseWriter, r *http.Request) {
 		}
 		os.RemoveAll(path)
 	}
+	names = slices.DeleteFunc(names, func(old string) bool { return exists(filepath.Join(dir, old, "upgrade")) != upgrade })
 	for _, old := range names[:max(0, len(names)+1-keep)] {
 		if r.Context().Err() != nil {
 			break
 		}
 		if err := os.RemoveAll(filepath.Join(dir, old)); err != nil {
-			http.Error(w, err.Error(), 500)
+			node.Reject(w, err, 500)
 			return
 		}
 	}
@@ -482,7 +526,7 @@ func (j *job) restore(ctx context.Context, s Site, q request) error {
 		}
 	}
 	if exists(j.path(journal)) {
-		return errors.New("use site restore " + s.Name + " --undo first")
+		return node.Fix("restore_interrupted", "undo the interrupted restore first", "lynk site restore "+s.Name+" --undo", true)
 	}
 	if q.Dir == "" && s.Backup != nil {
 		q.Dir = s.Backup.Dir
@@ -565,12 +609,12 @@ func inOrder(now, then []Folder) ([]Folder, error) {
 		case was.Read:
 			out = append(out, was) // keeps the count, nothing is written to it
 		default:
-			return nil, fmt.Errorf("this backup has data for %s. Give it a folder with site set --data HOST:%s, or choose another backup with --copy", was.Inside, was.Inside)
+			return nil, node.Fix("backup_folders", fmt.Sprintf("this backup has data for %s. Give it a folder or choose another backup with --copy", was.Inside), "lynk site set NAME --data HOST:INSIDE", true)
 		}
 	}
 	for _, v := range left {
 		if !v.Read {
-			return nil, fmt.Errorf("this backup has no data for %s. Choose a newer one with --copy, or leave that folder out with site set", v.Host)
+			return nil, node.Fix("backup_folders", fmt.Sprintf("this backup has no data for %s. Choose a newer one with --copy, or leave that folder out", v.Host), "lynk site set NAME --data HOST:INSIDE", true)
 		}
 	}
 	return append(out, left...), nil
@@ -612,6 +656,7 @@ func (j *job) receive(ctx context.Context, r io.Reader, s Site) error {
 	if e := flushTree(j.dir); e != nil {
 		return e
 	}
+	j.movedFolders(j.st.Left)
 	j.st.Before = nil
 	j.st.DiskError = false
 	if j.receiving && j.record().Step != "swapped" {

@@ -37,16 +37,21 @@ type source struct {
 }
 
 func scan(ctx context.Context, dir string, include []string) (source, error) {
+	return scanTree(ctx, dir, include, false)
+}
+func scanTree(ctx context.Context, dir string, include []string, repo bool) (source, error) {
 	src := source{dir: dir}
 	git := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = dir
 		return cmd.Output()
 	}
-	if hash, e := git("rev-parse", "HEAD"); e == nil {
-		src.v.Commit = strings.TrimSpace(string(hash))
-		b, _ := git("status", "--porcelain", "--", ".")
-		src.v.Dirty = len(b) > 0
+	if !repo {
+		if hash, e := git("rev-parse", "HEAD"); e == nil {
+			src.v.Commit = strings.TrimSpace(string(hash))
+			b, _ := git("status", "--porcelain", "--", ".")
+			src.v.Dirty = len(b) > 0
+		}
 	}
 	var matchers []*patternmatcher.PatternMatcher
 	for _, file := range []string{".dockerignore", ".gitignore"} {
@@ -97,12 +102,17 @@ func scan(ctx context.Context, dir string, include []string) (source, error) {
 			return nil
 		}
 		rel, _ := filepath.Rel(dir, path)
-		if !slices.Contains(include, rel) {
+		if repo && hidden(rel) {
+			return nil
+		}
+		if repo || !slices.Contains(include, rel) {
 			for _, part := range strings.Split(rel, "/") {
 				if sensitive.MatchString(part) {
 					return nil
 				}
 			}
+		}
+		if !slices.Contains(include, rel) {
 			for _, m := range matchers {
 				skip, e := m.MatchesOrParentMatches(rel)
 				if skip || e != nil {
@@ -119,10 +129,12 @@ func scan(ctx context.Context, dir string, include []string) (source, error) {
 	// Git knows the ignore rules of parent and nested folders.
 	ignored := map[string]bool{}
 	if len(paths) > 0 {
-		cmd := exec.CommandContext(ctx, "git", "check-ignore", "--no-index", "-z", "--stdin")
-		cmd.Dir = dir
+		cmd := repoGit(ctx, dir, "check-ignore", "--no-index", "-z", "--stdin")
 		cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
-		b, _ := cmd.Output()
+		b, err := cmd.Output()
+		if repo && err != nil && (cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1) {
+			return src, errors.New("cannot check Git ignore rules")
+		}
 		for _, p := range bytes.Split(b, []byte{0}) {
 			ignored[string(p)] = true
 		}
@@ -395,12 +407,15 @@ func describe(f settings.Files, s Site) Plan {
 		p.Warnings = append(p.Warnings, "LYNK replaces container names, published ports, restart policies and env files. It uses site env and applies no-new-privileges.")
 	}
 	if len(s.Data) > 0 {
-		p.Warnings = append(p.Warnings, "Services sharing data stop briefly during the switch. Back up before migrations.")
+		p.Warnings = append(p.Warnings, "Services sharing data stop briefly during the switch.")
 	}
 	return p
 }
 func showPlan(c *cli.Ctx, p Plan) {
 	c.Set("plan", p)
+	if p.Keys != nil {
+		showKeys(c, p.Keys)
+	}
 	c.Say("%s  %s  %s", p.Address, p.Who, p.Site.Kind)
 	if !p.Site.Until.IsZero() {
 		c.Say("Stops %s", p.Site.Until.Format(time.RFC3339))
@@ -422,22 +437,22 @@ func showPlan(c *cli.Ctx, p Plan) {
 		c.Say("%s", v)
 	}
 }
-func plan(c *cli.Ctx, f settings.Files, s Site) (Plan, source, error) {
+func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, error) {
 	var src source
 	var found []string
 	var err error
 	path := expandHome(c.Node.Home, c.Text("source"))
 	if path == "" {
 		path = s.SourceFolder
-	} else {
-		s.Include = c.All("--include")
 	}
-	s.SourceMachine = c.Node.Name
-	s.Project, s.Dir = "", ""
+	if s.Repo == "" {
+		s.SourceMachine = c.Node.Name
+		s.Project, s.Dir = "", ""
+	}
 	on := c.Text("--on")
 	if s.On != "" {
 		if on != "" && on != s.On {
-			return Plan{}, src, errors.New("use site move to change machines")
+			return Plan{}, src, cli.Fix("site_location", "move the site to change machines", "lynk site move "+s.Name+" "+on, true)
 		}
 		on = s.On
 	}
@@ -450,19 +465,23 @@ func plan(c *cli.Ctx, f settings.Files, s Site) (Plan, source, error) {
 		s.To = local(port)
 		found = []string{"use the program listening on " + s.To}
 	} else {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(c.Dir, path)
-		}
-		s.SourceFolder = filepath.Clean(path)
-		if p, ok := project.Of(c, c.Node, path); ok {
-			if root, e := project.Folder(c.Node, p.Name); e == nil {
-				s.Project = p.Name
-				s.Dir, _ = filepath.Rel(root, path)
-			}
+		if s.Repo != "" {
+			path = filepath.Join(tree, s.Dir)
 		} else {
-			s.Dir, _ = c.Node.FromHome(path)
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(c.Dir, path)
+			}
+			s.SourceFolder = filepath.Clean(path)
+			if p, ok := project.Of(c, c.Node, path); ok {
+				if root, e := project.Folder(c.Node, p.Name); e == nil {
+					s.Project = p.Name
+					s.Dir, _ = filepath.Rel(root, path)
+				}
+			} else {
+				s.Dir, _ = c.Node.FromHome(path)
+			}
 		}
-		src, err = scan(c, path, s.Include)
+		src, err = scanTree(c, path, s.Include, s.Repo != "")
 		if err != nil {
 			return Plan{}, src, err
 		}
@@ -473,7 +492,7 @@ func plan(c *cli.Ctx, f settings.Files, s Site) (Plan, source, error) {
 			}
 		}
 		found, err = detect(c, c.Node, &s, src)
-		if s.Kind == "static" {
+		if s.Kind == "static" && s.Repo == "" {
 			src.files = slices.DeleteFunc(src.files, func(p string) bool {
 				if hidden(p) {
 					if fi, e := os.Stat(filepath.Join(src.dir, p)); e == nil {
@@ -512,9 +531,13 @@ func plan(c *cli.Ctx, f settings.Files, s Site) (Plan, source, error) {
 	src.v.By = c.By
 	src.v.Note = c.Text("--note")
 	p := describe(f, s)
+	if s.Repo == "" && s.Kind != "proxy" {
+		found = append([]string{"Folder " + s.SourceFolder + " on " + s.SourceMachine}, found...)
+	}
 	p.Found = found
 	p.Upload = src.v.Size
 	p.Why = choice.Why
+	preview(c, f, &p, src)
 	return p, src, nil
 }
 

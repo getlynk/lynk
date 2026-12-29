@@ -52,10 +52,10 @@ const searchContents = query => {
 function results() {
   const query = $('input', searchDialog).value.trim().toLowerCase();
   const labels = {
-    site: 'Site', art: 'Artifact', cron: 'Cron', hook: 'Hook', work: 'Work', posthog: 'PostHog',
+    site: 'Site', art: 'Artifact', cron: 'Cron', hook: 'Hook', task: 'Task', work: 'Work', posthog: 'PostHog',
     runner: 'Runner', server: 'Server', project: 'Project',
   };
-  const icons = { cron: 'calendar-clock', hook: 'webhook', work: 'message-square', posthog: 'link', runner: 'workflow' };
+  const icons = { cron: 'calendar-clock', hook: 'webhook', task: 'list', work: 'message-square', posthog: 'link', runner: 'workflow' };
   const all = [
     ...snapshot.machines.map(host => [host.id, host.always ? 'server' : 'laptop', 'Machine']),
     ...Object.keys(snapshot.resources)

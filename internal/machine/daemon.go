@@ -214,6 +214,9 @@ func Start(d *node.Daemon) {
 		if problem := d.MoveProblem(); problem != "" {
 			f.Problems = append(f.Problems, Problem{"hub move", problem, false})
 		}
+		if _, err := os.Stat(d.Data("writes-paused")); d.IsHub() && err == nil {
+			f.Problems = append(f.Problems, Problem{"hub paused", "writes are paused", false})
+		}
 		if p := steps.Load(); p != nil {
 			f.Steps = *p
 			for _, v := range *p {

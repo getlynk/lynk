@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -63,8 +64,13 @@ func checkIncludes(src, file string, seen map[string]bool) error {
 		Include  any
 		Services map[string]object
 	}
-	if yaml.NewDecoder(f).Decode(&raw) != nil {
+	dec := yaml.NewDecoder(f)
+	if dec.Decode(&raw) != nil {
 		return errors.New("cannot read Compose file")
+	}
+	// Compose merges every document of a file. One that is not checked here could name any file on the host.
+	if dec.Decode(new(any)) != io.EOF {
+		return errors.New("use one YAML document per Compose file")
 	}
 	if raw.Include != nil {
 		return errors.New("use extends instead of include")
@@ -163,7 +169,7 @@ func (s Site) bindPaths(binds []Folder) (map[Folder]string, map[Folder]bool, err
 					return nil, nil, fmt.Errorf("Compose binds %s to %s, but --data gives %s", b.Host, b.Inside, d.Host)
 				}
 			}
-			return nil, nil, fmt.Errorf("authorize %s with --data HOST:INSIDE[:ro]", b.Host)
+			return nil, nil, node.Fix("data_permission", fmt.Sprintf("authorize %s with --data HOST:INSIDE[:ro]", b.Host), "lynk site publish NAME FOLDER --data HOST:INSIDE", true)
 		}
 		paths[b] = filepath.Join(d.Host, strings.TrimPrefix(b.Host, root))
 	}
@@ -174,6 +180,9 @@ func manifest(ctx context.Context, n *node.Node, s *Site, src, slot string) (obj
 	if err != nil {
 		return nil, err
 	}
+	return renderManifest(n, s, src, slot, doc)
+}
+func renderManifest(n *node.Node, s *Site, src, slot string, doc model) (object, error) {
 	out, nets := object{}, object{}
 	result := object{"services": out, "networks": nets}
 	for group, files := range map[string]map[string]object{"secrets": doc.Secrets, "configs": doc.Configs} {
@@ -235,6 +244,9 @@ func manifest(ctx context.Context, n *node.Node, s *Site, src, slot string) (obj
 		}
 		if a["env_file"] != nil {
 			a["env_file"] = []string{envFile(n, s.Name)}
+		}
+		if s.Salt != "" && (key == s.Service || a["env_file"] != nil) {
+			appService(n, *s, a)
 		}
 		if build, ok := a["build"].(object); ok {
 			if err := buildOptions(build, src); err != nil {
@@ -310,9 +322,6 @@ func manifest(ctx context.Context, n *node.Node, s *Site, src, slot string) (obj
 					return nil, errors.New("name each data volume")
 				}
 				host := n.Data("sites", s.Name, "data", source)
-				if err := openFolder(host); err != nil {
-					return nil, err
-				}
 				delete(v, "volume")
 				v["source"] = host
 				v["type"] = "bind"
@@ -324,9 +333,6 @@ func manifest(ctx context.Context, n *node.Node, s *Site, src, slot string) (obj
 					}
 					if v["read_only"] != true {
 						path = managedPath(n, s.Name, "relative", source)
-						if err := openFolder(path); err != nil {
-							return nil, err
-						}
 					}
 					v["source"] = path
 				} else {

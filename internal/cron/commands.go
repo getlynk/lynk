@@ -152,7 +152,7 @@ func edit(c *cli.Ctx, verb string) error {
 	old, err := f.Cron(name)
 	if verb == "add" {
 		if !errors.Is(err, settings.ErrNone) {
-			return errors.New("that cron already exists. Use lynk cron set")
+			return cli.Fix("already_exists", "that cron already exists", "lynk cron set "+name, false)
 		}
 		old = settings.Cron{Name: name}
 	} else if err != nil {
@@ -271,7 +271,7 @@ func saveEdit(c *cli.Ctx, verb string, f settings.Files, old, def settings.Cron)
 				if err != nil {
 					return err
 				}
-				return errors.New("the old machine is online. Repeat without --gone")
+				return c.Gone("cron", nil)
 			}
 		} else {
 			f, err = drain(c, c.Node, f, old, c.By)
@@ -282,7 +282,7 @@ func saveEdit(c *cli.Ctx, verb string, f settings.Files, old, def settings.Cron)
 					return undoPause(c, c.Node, f, old, c.By, err)
 				}
 				if (verb == "move" || verb == "rm") && errors.Is(err, node.ErrAway) {
-					return fmt.Errorf("%w. If that machine is gone for good, add --gone", err)
+					return c.Gone("cron", err)
 				}
 				return err
 			}
@@ -300,7 +300,7 @@ func undoPause(ctx context.Context, n *node.Node, f settings.Files, old settings
 	defer cancel()
 	_, err := n.SaveFrom(ctx, settings.Change{Base: f.Rev, By: by, Why: "Undo pause of " + old.Name, Files: map[string]string{"crons/" + old.Name + ".yaml": settings.Encode(old)}})
 	if err != nil {
-		return fmt.Errorf("%w. %s is paused now. Start it with: lynk cron start %s", cause, old.Name, old.Name)
+		return &cli.Problem{Code: "cron_paused", Text: fmt.Sprintf("%s. %s is paused now. Start it with: lynk cron start %s", cause, old.Name, old.Name), Err: cause, Next: []cli.Next{{Command: "lynk cron start " + old.Name, Ask: true}}}
 	}
 	return fmt.Errorf("%w. Restored the schedule of %s", cause, old.Name)
 }
@@ -337,7 +337,7 @@ func upcoming(c *cli.Ctx, def settings.Cron, f settings.Files) error {
 	if err != nil {
 		return err
 	}
-	c.Set("next", runs)
+	c.Set("upcoming", runs)
 	for _, t := range runs {
 		c.Say("  %s", t.Format("Mon 2006-01-02 15:04 MST -0700"))
 	}
@@ -420,14 +420,7 @@ func route(c *cli.Ctx, action string) error {
 	if c.Has("--id") {
 		args = append(args, "--id", c.Text("--id"))
 	}
-	code, err := c.Node.Run(c, def.On, node.Call{By: c.By, Argv: args}, nil, c.Out, c.Log)
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return cli.Exit(code)
-	}
-	return nil
+	return c.Remote(def.On, args...)
 }
 
 func local(c *cli.Ctx) error {
@@ -436,7 +429,7 @@ func local(c *cli.Ctx) error {
 		return err
 	}
 	if def.On != c.Node.Name {
-		return errors.New("the cron has moved. Check lynk cron show")
+		return cli.Fix("cron_moved", "the cron has moved", "lynk cron show "+def.Name, false)
 	}
 	return perform(c, def, c.Text("action"))
 }
@@ -459,7 +452,7 @@ func perform(c *cli.Ctx, def settings.Cron, action string) error {
 			}
 		}
 		if _, err := time.Parse(idFormat, id); err != nil {
-			return errors.New("use a run id from lynk cron show")
+			return cli.Fix("run_missing", "choose a run ID", "lynk cron show "+def.Name, false)
 		}
 		file, err := os.Open(j.path(id + ".log"))
 		if err != nil {

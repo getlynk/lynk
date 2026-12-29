@@ -10,6 +10,22 @@
 | Move the hub | `lynk admin hub MACHINE` |
 | Remove a machine | `lynk machine rm NAME`, and `lynk admin uninstall` on it |
 
+## What needs attention
+
+`lynk admin status` and the first page use the same machine reports. Fixes come first, most serious first. A sleeping machine counts only if it should stay on. When a machine is away, its last report does not create more warnings. Check again after a repair. Exit 3 means there are fixes. The suggestions under **Next** are optional.
+
+With `--json`, `fixes` lists `code`, `severity` (critical, error or warning), `what`, `about`, `command` and `ask`. A failed command can return `code` and `later: true` when waiting helps. On any command, `next` lists commands with a reason and an optional `ask`. Never run one with `ask: true` without asking the person. Fill in names such as MACHINE first. Cron dates are in `upcoming` and the runner’s next job explanation is in `next_job`.
+
+| Common [codes](../internal/cli/codes.go) | What to do |
+|---|---|
+| `unknown_command`, `unknown_option`, `missing`, `bad_value` | Check the spelling, required arguments and values in the suggested help. |
+| `machine_away`, `hub_away` | Check power, Tailscale and LYNK on that machine. |
+| `hub_paused`, `daily_limit`, `rate_limit` | Wait for the move to finish or the limit to clear. |
+| `settings_conflict` | Read the latest settings before repeating the edit. |
+| `hub_conflict`, `hub_move`, `restore_interrupted` | Check the copies with the owner before recovery. |
+
+## Upkeep
+
 **Updates** are signed. A program that does not start properly is put back by itself. Sites stay up, and crons that run go on. All machines should have the same version. The page says so when they don't.
 
 **Backups** of what the hub has (settings, keys, artifacts) go to a second always-on machine every fifteen minutes, are checked, and are restored once a week as a test. The data of your sites is separate: see [sites](sites.md). [Artifacts and recovery](store.md) has the details.

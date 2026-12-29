@@ -106,7 +106,7 @@ func openQueue(n *node.Node) (*queue, error) {
 func (q *queue) log(id string) string        { return filepath.Join(q.dir, id+".log") }
 func (q *queue) lockPath(hook string) string { return filepath.Join(q.dir, hook+".lock") }
 
-var errStopped = errors.New("could not save a result. Check the disk, then use lynk hook start")
+var errStopped = node.Fix("hook_paused", "could not save a result. Check the disk before you start the hook again", "lynk hook list", false)
 
 // A nonempty lock file stops both admission and execution. Extending the
 // existing inode needs no new file or data block, even on a full disk.

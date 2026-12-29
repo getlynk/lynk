@@ -22,8 +22,13 @@ type attempt = store.WorkAttempt
 
 type worker struct {
 	*node.Node
-	locks [32]sync.Mutex
+	locks Locks
 }
+
+// Locks serialize starts and changes to the same receipt.
+type Locks [32]sync.Mutex
+
+func (l *Locks) For(key string) *sync.Mutex { return &l[sha256.Sum256([]byte(key))[0]%32] }
 
 type task struct {
 	Attempt  attempt
@@ -89,7 +94,7 @@ func (m *worker) serve(w http.ResponseWriter, r *http.Request) {
 			a.Base, err = resolve(ctx, m.Node, a.Project, a.Ref)
 			break
 		}
-		lock := &m.locks[sha256.Sum256([]byte(a.Key))[0]%32]
+		lock := m.locks.For(a.Key)
 		lock.Lock()
 		defer lock.Unlock()
 		if r.PathValue("action") == "start" {
@@ -102,7 +107,7 @@ func (m *worker) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		node.Reject(w, err, 400)
 		return
 	}
 	node.Reply(w, a)

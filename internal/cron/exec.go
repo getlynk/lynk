@@ -52,7 +52,7 @@ func Folder(n *node.Node, projectName, dir string) (string, error) {
 		base = filepath.Join(base, dir)
 	}
 	if info, err := os.Stat(base); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("%s has no folder %s. Check --dir or run lynk project sync", n.Name, base)
+		return "", node.Fix("project_missing", fmt.Sprintf("%s has no folder %s. Check --dir", n.Name, base), "lynk project sync --on "+n.Name, false)
 	}
 	return base, nil
 }

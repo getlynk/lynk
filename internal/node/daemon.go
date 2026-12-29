@@ -359,17 +359,17 @@ func (d *Daemon) getSettings(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) putSettings(w http.ResponseWriter, r *http.Request) {
 	var c settings.Change
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&c); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		Reject(w, err, http.StatusBadRequest)
 		return
 	}
 	repo, err := d.Repo()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusMisdirectedRequest)
+		Reject(w, err, http.StatusMisdirectedRequest)
 		return
 	}
 	end, err := d.BeginWrite()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		Reject(w, err, http.StatusServiceUnavailable)
 		return
 	}
 	defer end()
@@ -380,7 +380,7 @@ func (d *Daemon) putSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "network.yaml: "+err.Error(), http.StatusUnprocessableEntity)
 			return
 		} else if net.Hub != now.Hub || net.Term != now.Term {
-			http.Error(w, "the hub is "+now.Hub+". Move it with: lynk admin hub MACHINE", http.StatusUnprocessableEntity)
+			Reject(w, Fix("move_hub", "the hub is "+now.Hub+". Move it with: lynk admin hub MACHINE", "lynk admin hub MACHINE", true), http.StatusUnprocessableEntity)
 			return
 		}
 	}
@@ -394,11 +394,10 @@ func (d *Daemon) putSettings(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(conflict)
 		return
 	} else if err != nil {
-		text := err.Error()
-		if strings.Contains(text, "No space left on device") {
-			text = "nothing was saved. The disk of the hub " + d.Name + " is full. Make room there, lynk machine clean --dry-run shows what can go"
+		if strings.Contains(err.Error(), "No space left on device") {
+			err = Fix("disk_full", "nothing was saved. The disk of the hub "+d.Name+" is full", "lynk machine clean --dry-run --on "+d.Name, false)
 		}
-		http.Error(w, text, http.StatusUnprocessableEntity)
+		Reject(w, err, http.StatusUnprocessableEntity)
 		return
 	}
 	if err := d.adopt(f); err != nil {
@@ -571,7 +570,7 @@ func (d *Daemon) run(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := filepath.Join(d.Home, c.Dir)
 	if s, err := os.Stat(dir); err != nil || !s.IsDir() {
-		http.Error(w, fmt.Sprintf("%s has no ~/%s. Bring the project there with: lynk project sync", d.Name, c.Dir), http.StatusNotFound)
+		Reject(w, Fix("project_missing", fmt.Sprintf("%s has no ~/%s", d.Name, c.Dir), "lynk project sync --on "+d.Name, false), http.StatusNotFound)
 		return
 	}
 	_ = http.NewResponseController(w).EnableFullDuplex()
@@ -588,7 +587,7 @@ func (d *Daemon) run(w http.ResponseWriter, r *http.Request) {
 		err = cmd.Start()
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		Reject(w, err, http.StatusInternalServerError)
 		return
 	}
 	mu.Lock()

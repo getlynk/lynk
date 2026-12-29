@@ -298,7 +298,7 @@ func checkDomain(f settings.Files) error {
 			return errors.New("choose 443 or 10000 for Funnel")
 		}
 		if g.Route == "port" && g.Gateway == x.On && x.Port == 443 {
-			return fmt.Errorf("Funnel uses 443 on %s. Use --route tunnel or another gateway. Once the domain works, use lynk hook public NAME for each Funnel hook to free 443", x.On)
+			return cli.Fix("funnel_busy", fmt.Sprintf("Funnel uses 443 on %s. Use --route tunnel or another gateway. Once the domain works, move each Funnel hook to free 443", x.On), "lynk hook public NAME", true)
 		}
 	}
 	for _, h := range f.Hooks() {

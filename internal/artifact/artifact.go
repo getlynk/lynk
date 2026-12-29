@@ -86,7 +86,7 @@ func start(d *node.Daemon, minFree uint64) *Service {
 		}
 		end, err := d.BeginWrite()
 		if err != nil {
-			http.Error(w, err.Error(), 503)
+			node.Reject(w, err, 503)
 			return
 		}
 		defer end()

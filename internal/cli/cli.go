@@ -121,6 +121,44 @@ func (e Exit) Error() string { return fmt.Sprintf("exit %d", int(e)) }
 // Detailed is an error that has more to tell in JSON.
 type Detailed interface{ Details() map[string]any }
 
+// Problem and Next also travel in peer responses.
+type Problem = node.Problem
+type Next = node.Next
+
+// Next gives a program or person a follow-up for a completed command.
+func (c *Ctx) Next(command, why string, ask bool) {
+	step := Next{Command: command, Why: why, Ask: ask}
+	if c.JSON {
+		steps, _ := c.details["next"].([]Next)
+		c.Set("next", append(steps, step))
+	} else {
+		showNext(c.Out, "", step)
+	}
+}
+
+func showNext(w io.Writer, text string, n Next) {
+	if n.Ask && text == "" {
+		n.Why = strings.TrimSpace("Ask first. " + n.Why)
+	} else if n.Ask {
+		fmt.Fprintln(w, "  Ask first. This can destroy or take over something.")
+	}
+	if !strings.Contains(text, n.Command) {
+		if text != "" && n.Why != "" {
+			fmt.Fprintln(w, "  "+n.Why)
+		}
+		if text == "" && n.Why != "" {
+			fmt.Fprintf(w, "  %s  %s\n", n.Command, n.Why)
+		} else {
+			fmt.Fprintln(w, "  "+n.Command)
+		}
+	}
+}
+
+// Fix names the next command without putting it into the prose.
+func Fix(code, text, command string, ask bool) *Problem {
+	return node.Fix(code, text, command, ask)
+}
+
 // Main runs one command and returns the exit code.
 func (t Commands) Main(ctx context.Context, argv []string, in io.Reader, out, errs io.Writer) int {
 	line, rest, tail := argv, []string(nil), false
@@ -135,7 +173,11 @@ func (t Commands) Main(ctx context.Context, argv []string, in io.Reader, out, er
 		return 0
 	}
 	if err != nil {
-		return fail(asJSON, 2, err, out, errs)
+		var wrong Wrong
+		if errors.As(err, &wrong) {
+			return fail(asJSON, 2, err, out, errs)
+		}
+		return fail(asJSON, 1, err, out, errs)
 	}
 	c.Context, c.In, c.Out, c.Log, c.JSON = ctx, in, out, errs, asJSON
 	if c.By = os.Getenv("LYNK_BY"); c.By == "" {
@@ -205,13 +247,24 @@ func (c *Ctx) there(machine string, argv []string) (int, error) {
 }
 
 func fail(asJSON bool, code int, err error, out, errs io.Writer) int {
+	p := node.Explain(err)
+	if code == 2 && p == nil {
+		p = &Problem{Code: "bad_value"}
+	}
 	if !asJSON {
 		fmt.Fprintf(errs, "lynk: %s\n", err)
+		if p != nil {
+			for _, step := range p.Next {
+				showNext(errs, err.Error(), step)
+			}
+		}
 		return code
 	}
 	answer := map[string]any{}
 	var more Detailed
-	if errors.As(err, &more) {
+	if p != nil {
+		answer = p.Details()
+	} else if errors.As(err, &more) {
 		answer = more.Details()
 	}
 	answer["ok"], answer["exit"], answer["error"] = false, code, err.Error()
@@ -231,4 +284,48 @@ func lines(s string) []string {
 		return []string{}
 	}
 	return strings.Split(s, "\n")
+}
+
+// Remote forwards a command whose owner was found here. Like --on it passes
+// the complete answer back, including a failure or a request for attention.
+func (c *Ctx) Remote(machine string, args ...string) error {
+	var answer strings.Builder
+	out := c.Out
+	if c.JSON {
+		args = append(args, "--json")
+		out = &answer
+	}
+	code, err := c.Node.Run(c, machine, node.Call{By: c.By, Argv: args}, nil, out, c.Log)
+	if err != nil {
+		return err
+	}
+	if !c.JSON {
+		return Exit(code)
+	}
+	if json.Unmarshal([]byte(answer.String()), &c.details) != nil {
+		return errors.New("could not read the response from " + machine)
+	}
+	if code != 0 {
+		return Exit(code)
+	}
+	return nil
+}
+
+// Gone only applies to move and rm. Never replay other arguments, which can
+// include credentials, and never suggest taking over from a reachable host.
+func (c *Ctx) Gone(noun string, err error) error {
+	if err != nil {
+		if p := node.Explain(err); p != nil && p.Code == "hub_away" {
+			return err
+		}
+	}
+	verb, dest := "rm", ""
+	if c.Has("machine") {
+		verb, dest = "move", " "+c.Text("machine")
+	}
+	cmd := "lynk " + noun + " " + verb + " " + c.Text("name") + dest
+	if c.Has("--gone") {
+		return Fix("machine_online", "the old machine still answers. Repeat without --gone", cmd, true)
+	}
+	return &Problem{Code: "machine_away", Text: err.Error() + ". Wait, or continue only if the old machine is gone for good", Later: true, Err: err, Next: []Next{{Command: cmd + " --gone", Ask: true}}}
 }

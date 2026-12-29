@@ -113,6 +113,7 @@ func TestPublishKeepRollback(t *testing.T) {
 	})
 	must(t, e)
 	n.call(true, "public", "demo", "--password")
+	n.call(false, "set", "demo", "--who", "on")
 	hashed := n.site().Password
 	n.call(true, "keep", "demo")
 	if hashed == "" || n.site().Password != hashed || !n.site().Until.IsZero() {

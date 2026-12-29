@@ -170,6 +170,7 @@ func demoData(p *page, setup bool) *demo {
 					Refused: 1, LastRefused: now.Add(-time.Hour), WhyRefused: "wrong signature",
 					Left: 3, LastLeft: now.Add(-5 * time.Minute), WhyLeft: "did not match --only", LastPing: now.Add(-2 * time.Hour),
 				}})
+				add("tasks", []store.TaskInfo{{Task: "draft-reply", Key: "order-17", Site: "orchard", Status: "done", Machine: "hub", Made: now.Add(-time.Minute), Link: "t3-thread://v2/hub/draft"}})
 				add("work", work.Told{
 					{Key: "harvest/check-42", Project: "orchard", Machine: "hub", Attempt: 1, Status: "completed", Made: now.Add(-time.Hour), Ended: now.Add(-time.Minute), Base: "e00a433", Commit: "b340ca1", Link: "t3-thread://v2/hub/harvest", Dir: "worktrees/harvest", By: "studio"},
 					{Key: "weather-review", Project: "orchard", Machine: "studio", Attempt: 1, Status: "unconfirmed", Problem: "T3 Code on studio did not confirm the start.", Made: now, Base: "b340ca1", Isolated: true},
@@ -195,6 +196,8 @@ func demoData(p *page, setup bool) *demo {
 		d.reports[name] = look
 	}
 	if !setup {
+		f["tasks/draft-reply.yaml"] = settings.Encode(settings.Task{Kind: "text", Sites: []string{"orchard"}, Timeout: "20m", ADay: 50})
+		f["tasks/draft-reply.md"] = "Draft a short reply about the order. Use only facts from the order."
 		f["hooks/deploy-orchard.yaml"] = settings.Encode(settings.Hook{ID: "deploy", On: "hub", Project: "orchard", Command: "set -e\n./deploy", Verify: "github", Via: hook.Domain, Only: []string{"ref=refs/heads/main"}, Queue: "latest", Timeout: "10m"})
 		f["hooks/deploy-orchard.md"] = "# Publish the orchard\nA push to main rebuilds the orchard site. If the build fails, check the output and repeat the delivery."
 		f["hooks/weather.yaml"] = settings.Encode(settings.Hook{ID: "weather", On: "hub", Command: "./weather", Verify: "url", Paused: true})
@@ -223,7 +226,7 @@ func (d *demo) looks() map[string]node.Look {
 	return maps.Clone(d.reports)
 }
 func (d *demo) command(ctx context.Context, m string, c node.Call, in io.Reader, out, log io.Writer) (int, error) {
-	a := c.Argv
+	a := slices.DeleteFunc(slices.Clone(c.Argv), func(s string) bool { return s == "--json" })
 	if a[1] == "move" && len(a) < 4 {
 		return 2, fmt.Errorf("choose a destination machine")
 	}
@@ -245,6 +248,37 @@ func (d *demo) command(ctx context.Context, m string, c node.Call, in io.Reader,
 	n := f.Network()
 	jsonOut := func(v any) { json.NewEncoder(out).Encode(v) }
 	switch a[0] + " " + a[1] {
+	case "task add", "task set", "task start", "task stop", "task rm":
+		x, _ := f.Task(name)
+		base := "tasks/" + name
+		if a[1] == "rm" {
+			delete(f.Data, base+".yaml")
+			delete(f.Data, base+".md")
+			break
+		}
+		if a[1] == "start" || a[1] == "stop" {
+			x.Paused = a[1] == "stop"
+		} else {
+			x.Kind, x.Project, x.Timeout, x.Model, x.Shape = value("--kind"), value("--project"), value("--timeout"), value("--model"), strings.TrimPrefix(value("--shape"), "json:")
+			x.ADay, _ = strconv.Atoi(value("--a-day"))
+			x.Sites = nil
+			for i, arg := range a[:len(a)-1] {
+				if arg == "--site" && a[i+1] != "" {
+					x.Sites = append(x.Sites, a[i+1])
+				}
+			}
+			f.Data[base+".md"] = string(text)
+		}
+		f.Data[base+".yaml"] = settings.Encode(x)
+	case "task run":
+		report := d.reports["hub"]
+		var recent []store.TaskInfo
+		report.Part("tasks", &recent)
+		recent = append([]store.TaskInfo{{Task: name, Key: value("--key"), Status: "done", Machine: "hub", Made: time.Now(), By: "demo", Link: "t3-thread://v2/hub/example"}}, recent...)
+		report.Parts = maps.Clone(report.Parts)
+		report.Parts["tasks"], _ = json.Marshal(recent)
+		d.reports["hub"] = report
+		jsonOut(map[string]string{"text": "Your order will be ready on Friday."})
 	case "hook add", "hook set", "hook stop", "hook start", "hook move", "hook public", "hook private", "hook rm":
 		x, _ := f.Hook(name)
 		base := "hooks/" + name
@@ -287,11 +321,11 @@ func (d *demo) command(ctx context.Context, m string, c node.Call, in io.Reader,
 			break
 		}
 		made := (a[1] == "add" || slices.Contains(a, "--new-secret")) && value("--secret-file") == ""
-		if made && x.Verify == "url" && !slices.Contains(a, "--json") {
+		if made && x.Verify == "url" && !slices.Contains(c.Argv, "--json") {
 			fmt.Fprintln(out, hook.Address(f, x, "demo-only"))
 		} else {
 			fmt.Fprintln(out, hook.Address(f, x, ""))
-			if made && !slices.Contains(a, "--json") {
+			if made && !slices.Contains(c.Argv, "--json") {
 				fmt.Fprintln(out, "Secret (shown once)  demo-only")
 			}
 		}

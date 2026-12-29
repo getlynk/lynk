@@ -51,7 +51,7 @@ func Commands() []cli.Command {
 	add("answer", "close a request with a message", w("ask", "ASK", ""), w("text", "TEXT", ""), y("--done", "mark it done instead of declining"))
 	add("rm", "move to the trash for up to 30 days", link)
 	add("restore", "bring back from the trash", link)
-	return append(all, backupCommand, recoverCommand, convert.Command, cli.Command{Noun: "admin", Verb: "mcp", Summary: "serve the artifact tools over standard input and output", Run: mcp})
+	return append(all, backupCommand, recoverCommand, convert.Command, cli.Command{Noun: "admin", Verb: "mcp", Summary: "serve artifact and site tools over standard input and output", Run: mcp})
 }
 
 type client struct {
@@ -391,7 +391,7 @@ func download(c *cli.Ctx, x client, id string, v store.Version) error {
 		to = filepath.Join(to, filepath.Base(files[0].Path))
 	}
 	if _, e := os.Lstat(to); !errors.Is(e, os.ErrNotExist) && !c.Has("--force") {
-		return errors.New("destination exists. Use --force or -o PATH")
+		return cli.Fix("destination_exists", "destination exists. Choose a different path or replace the files", fmt.Sprintf("lynk artifact get %s/v/%d -o PATH --force", id, v.Number), true)
 	}
 	dir := to
 	if single {

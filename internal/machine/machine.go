@@ -146,7 +146,7 @@ func networkReady(ms []settings.Machine, hub string) error {
 		return errors.New("sites and crons need a second machine. On another computer run: " + Installer(first.Host))
 	}
 	if !slices.ContainsFunc(ms, func(m settings.Machine) bool { return m.AlwaysOn }) {
-		return errors.New("sites and crons need an always-on machine. Use lynk machine set NAME --always-on yes")
+		return node.Fix("always_on_needed", "sites and crons need an always-on machine", "lynk machine set NAME --always-on yes", false)
 	}
 	return nil
 }

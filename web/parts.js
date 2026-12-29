@@ -222,7 +222,7 @@ export function menu(btn, items, side, id) {
   popup.innerHTML =
     (id
       ? `<header>
-          ${['cron', 'hook', 'work', 'runner'].includes(thing(id).type) ? '' : thumb(id)}
+          ${['cron', 'hook', 'task', 'work', 'runner'].includes(thing(id).type) ? '' : thumb(id)}
           <b class="cut">${esc(thing(id).name)}</b>
         </header>`
       : '') +

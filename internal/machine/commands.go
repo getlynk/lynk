@@ -35,11 +35,15 @@ func Commands() []cli.Command {
 		{Noun: "machine", Verb: "clean", Summary: "remove unused generated files", On: true, Args: []cli.Arg{cli.Yes("--dry-run", "show what would go")}, Run: clean},
 		{Noun: "machine", Verb: "rm", Summary: "forget a machine and leave its files", Args: []cli.Arg{cli.Name}, Run: remove},
 		{Noun: "machine", Verb: "watch", Summary: "inspect or retry a watched service", On: true, Args: []cli.Arg{cli.Word("action", "", "").Among("logs", "run", "fix", "hide", "unhide"), cli.Name}, Run: watchCommand},
-		{Noun: "admin", Verb: "status", Summary: "see the hub, versions and services", Run: status},
 		{Noun: "admin", Verb: "agents", Summary: "install instructions, skills and extensions", Args: []cli.Arg{cli.Yes("--check", "only check"), cli.Yes("--replace", "save existing instruction files and replace them")}, Run: func(c *cli.Ctx) error {
 			if e := agents(c, c.Node, c.Has("--check"), c.Has("--replace")); e != nil {
 				c.Attention()
 				c.Say("%s", e)
+				if c.Has("--check") {
+					c.Next("lynk admin agents", "Update the instructions.", false)
+				} else if !c.Has("--replace") && strings.Contains(e.Error(), "left your ") {
+					c.Next("lynk admin agents --replace", "Save existing instructions and replace them.", true)
+				}
 				return nil
 			}
 			c.Say("Agent instructions and skills are up to date.")
@@ -53,27 +57,6 @@ func Commands() []cli.Command {
 		{Noun: "admin", Verb: "update-worker", Hidden: true, Args: []cli.Arg{cli.Word("id", "ID", ""), cli.Yes("--back", "restore previous build")}, Run: updateWorker},
 		{Noun: "admin", Verb: "uninstall", Summary: "remove LYNK services, links and program and keep data", Args: []cli.Arg{cli.Yes("--force", "also on a hub with other machines, or when T3 does not answer")}, Run: uninstall},
 	}
-}
-func status(c *cli.Ctx) error {
-	if e := list(c); e != nil {
-		return e
-	}
-	states := map[string]service.State{}
-	for _, name := range []string{"lynk", "lynk-gateway"} {
-		s, e := service.Look(c, name)
-		if e != nil {
-			s.Why = "cannot reach the service manager"
-		}
-		states[name] = s
-		if s.Running {
-			c.Say("%s running (pid %d)", name, s.PID)
-		} else {
-			c.Say("%s stopped %s", name, s.Why)
-			c.Attention()
-		}
-	}
-	c.Set("services", states)
-	return nil
 }
 func list(c *cli.Ctx) error {
 	n := c.Node
@@ -89,8 +72,18 @@ func list(c *cli.Ctx) error {
 	if problem != "" {
 		c.Set("move_problem", problem)
 		c.Say("%s", problem)
+		if c.JSON {
+			c.Next("lynk admin recover --force", "Only on the old hub, if the new one is lost.", true)
+		}
 		c.Attention()
 	}
+	PrintList(c, looks)
+	return nil
+}
+
+// PrintList prints the machines from the same reports used for admin status.
+func PrintList(c *cli.Ctx, looks map[string]node.Look) {
+	n := c.Node
 	c.Set("looks", looks)
 	c.Set("machines", n.Settings().Machines())
 	c.Set("hub", n.Settings().Network().Hub)
@@ -111,7 +104,6 @@ func list(c *cli.Ctx) error {
 		rows = append(rows, []string{m.Name, state, l.Version, mem, d, m.About})
 	}
 	c.Table(rows)
-	return nil
 }
 func show(c *cli.Ctx) error {
 	name := c.Text("name")
@@ -312,7 +304,7 @@ func uninstall(c *cli.Ctx) error {
 		return errors.New("run uninstall from the owning account")
 	}
 	if n.IsHub() && len(n.Settings().Machines()) > 1 && !c.Has("--force") {
-		return errors.New("move the hub first or use --force to leave the other machines without a hub")
+		return cli.Fix("move_hub", "move the hub first. Forcing removal leaves other machines without a hub", "lynk admin uninstall --force", true)
 	}
 	p := filepath.Join(h, ".local/bin/lynk")
 	if node.Program() == p {
@@ -328,7 +320,7 @@ func uninstall(c *cli.Ctx) error {
 		}
 	}
 	if e := t3.ClearSetup(c, n); e != nil && !c.Has("--force") {
-		return fmt.Errorf("start T3 and repeat uninstall to clear its project setup, or go on without it with --force: %w", e)
+		return cli.Fix("t3_off", fmt.Sprintf("start T3 and repeat uninstall to clear its project setup, or go on without it: %v", e), "lynk admin uninstall --force", true)
 	}
 	var links map[string]string
 	readJSON(n.Data("agent-links.json"), &links)

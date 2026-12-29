@@ -5,6 +5,8 @@ description: Choose a machine for heavy work, move work through T3 Code, and man
 
 # Machines
 
+Run `lynk admin status --json` for fixes in order of severity. Exit 3 means something needs attention. `next` names the command that comes next. Never run one with `ask: true` without asking the person. This also applies to `fixes`.
+
 Use `lynk machine list` to see which machines answer, their versions, free memory, free disk and notes. Choose a reachable machine with the tools, disk and memory the job needs. Keep small edits here. Run long builds, installs and test suites as visible T3 tasks on a suitable server. Use a Mac for Xcode and iOS simulators.
 
 Push the branch first. Use `lynk project sync` if the checkout is missing. Pass the branch, goal, constraints and checks to the destination. Run `lynk project ready` there after switching branches.

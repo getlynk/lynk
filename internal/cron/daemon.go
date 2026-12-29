@@ -144,7 +144,7 @@ func Start(d *node.Daemon) {
 			return
 		}
 		if err := (job{d.Node, c}).check(); err != nil {
-			http.Error(w, err.Error(), 400)
+			node.Reject(w, err, 400)
 			return
 		}
 		node.Reply(w, true)
@@ -158,7 +158,7 @@ func Start(d *node.Daemon) {
 		j := job{d.Node, settings.Cron{Name: name}}
 		lock, err := j.lock()
 		if err != nil {
-			http.Error(w, err.Error(), 409)
+			node.Reject(w, err, 409)
 			return
 		}
 		defer lock.Close()

@@ -62,7 +62,7 @@ func edit(c *cli.Ctx, verb string) error {
 	def := old
 	switch {
 	case verb == "add" && !errors.Is(err, settings.ErrNone):
-		return errors.New("that runner already exists. Use lynk runner set")
+		return cli.Fix("already_exists", "that runner already exists", "lynk runner set "+name, false)
 	case verb == "add":
 		def = settings.Runner{Name: name, Most: 2, Cores: 4, Memory: 8}
 	case err != nil:
@@ -151,6 +151,7 @@ func edit(c *cli.Ctx, verb string) error {
 	if problem := connected(c, def); problem != "" {
 		c.Say("Saved %s, but it takes no jobs yet.", name)
 		c.Note("%s", problem)
+		c.Next("lynk runner show "+name, "Check the runner before retrying.", false)
 		c.Attention()
 		return nil
 	}
@@ -205,7 +206,7 @@ func connected(c *cli.Ctx, def settings.Runner) string {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	return "GitHub has not answered yet. Look again with: lynk runner show " + def.Name
+	return "GitHub has not answered yet."
 }
 
 func kinds(c *cli.Ctx, def settings.Runner) map[string]bool {
@@ -331,7 +332,7 @@ func show(c *cli.Ctx) error {
 	c.Set("state", s)
 	c.Set("runs", runs)
 	c.Set("ready", ready)
-	c.Set("next", why)
+	c.Set("next_job", why)
 	return nil
 }
 
@@ -361,22 +362,18 @@ func logs(c *cli.Ctx) error {
 		i = slices.IndexFunc(all, func(p place) bool { return p.id == id })
 	}
 	if i < 0 || len(all) == 0 {
-		return errors.New("no such run. See lynk runner show " + name)
+		return cli.Fix("run_missing", "no such run", "lynk runner show "+name, false)
 	}
 	if all[i].machine == c.Node.Name {
 		return printLog(c, all[i].id)
 	}
-	code, err := c.Node.Run(c, all[i].machine, node.Call{By: c.By, Argv: []string{"admin", "runner-log", all[i].id}}, nil, c.Out, c.Log)
-	if err == nil && code != 0 {
-		err = cli.Exit(code)
-	}
-	return err
+	return c.Remote(all[i].machine, "admin", "runner-log", all[i].id)
 }
 
 func log(c *cli.Ctx) error { return printLog(c, c.Text("id")) }
 func printLog(c *cli.Ctx, id string) error {
 	if !idName.MatchString(id) {
-		return errors.New("use a run from lynk runner show")
+		return cli.Fix("run_missing", "choose a run from the runner history", "lynk runner show NAME", false)
 	}
 	if file, err := os.Open(logFile(c.Node, id)); err == nil {
 		defer file.Close()
@@ -407,7 +404,7 @@ func rm(c *cli.Ctx) error {
 	}
 	runs = slices.DeleteFunc(runs, func(r Run) bool { return r.Runner != name || r.State == "failed" })
 	if len(runs) > 0 && !c.Has("--now") {
-		return fmt.Errorf("%d of its jobs run now. Wait for them, or end them with --now", len(runs))
+		return cli.Fix("runner_busy", fmt.Sprintf("%d of its jobs run now. Wait for them or end them now", len(runs)), "lynk runner rm "+name+" --now", true)
 	}
 	if _, err := c.Node.SaveFrom(c, settings.Change{Base: f.Rev, By: c.By, Why: "rm runner " + name, Files: map[string]string{"runners/" + name + ".yaml": "", "runners/" + name + ".Dockerfile": ""}}); err != nil {
 		return err

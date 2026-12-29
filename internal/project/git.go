@@ -151,7 +151,7 @@ func Folder(n *node.Node, name string) (string, error) {
 	}
 	dir := p.dir(n)
 	if _, e = os.Stat(filepath.Join(dir, ".git")); e != nil {
-		return "", fmt.Errorf("%s is missing here. Run lynk project sync", name)
+		return "", node.Fix("project_missing", name+" is missing here", "lynk project sync", false)
 	}
 	return dir, nil
 }
@@ -189,7 +189,7 @@ func Of(ctx context.Context, n *node.Node, dir string) (Project, bool) {
 func here(ctx context.Context, n *node.Node, dir string) (Project, string, error) {
 	p, ok := Of(ctx, n, dir)
 	if !ok {
-		return p, "", errors.New("this folder is not in a known project. Use lynk project add REPO")
+		return p, "", node.Fix("project_unknown", "this folder is not in a known project", "lynk project add REPO", false)
 	}
 	root, e := rootOf(ctx, dir)
 	return p, root, e

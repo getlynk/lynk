@@ -26,6 +26,9 @@ func StartThread(ctx context.Context, n *node.Node, t Thread) (Running, error) {
 		}
 	}
 	args := []string{"thread", "start", "--json"}
+	if t.Schema != "" {
+		args = append(args, "--output-schema", t.Schema)
+	}
 	if t.Title != "" {
 		args = append(args, "--title", t.Title)
 	}
@@ -49,20 +52,20 @@ func StartThread(ctx context.Context, n *node.Node, t Thread) (Running, error) {
 	}
 	args = append(args, filepath.Clean(t.Dir), "-")
 	b, e := run(ctx, n, t.Prompt, args...)
-	if e != nil && !t.Worktree && strings.Contains(e.Error(), "--local") { // T3 up to 0.1.18 always works in the folder itself
+	if e != nil && t.Schema == "" && !t.Worktree && strings.Contains(e.Error(), "--local") { // T3 up to 0.1.18 always works in the folder itself
 		b, e = run(ctx, n, t.Prompt, slices.DeleteFunc(args, func(a string) bool { return a == "--local" })...)
 	}
 	if e != nil {
 		return Running{}, e
 	}
-	var x struct{ ThreadID, Link, WorktreePath string }
+	var x struct{ ThreadID, Link, WorktreePath, RunID string }
 	if json.Unmarshal(b, &x) != nil || x.ThreadID == "" {
 		return Running{}, ErrChanged
 	}
 	if x.WorktreePath != "" {
 		t.Dir = x.WorktreePath
 	}
-	r := Running{ID: x.ThreadID, Title: t.Title, Link: x.Link, Dir: t.Dir, Since: time.Now()}
+	r := Running{ID: x.ThreadID, RunID: x.RunID, Title: t.Title, Link: x.Link, Dir: t.Dir, Since: time.Now()}
 	if r.Link == "" {
 		r.Link = threadLink(environment(n), r.ID)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/getlynk/lynk/internal/project"
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/site"
+	"github.com/getlynk/lynk/internal/status"
 )
 
 type order struct {
@@ -71,7 +72,7 @@ func (j *job) send(f frame) {
 	j.frames = append(j.frames, f)
 	j.bytes += len(f.Out) + len(f.Err)
 	limit := 512 << 10
-	if j.Command == "hook show" {
+	if j.Command == "hook show" || j.Command == "site tools" {
 		// A single delivery can have a 5 MB body, plus the headers.
 		limit = 6 << 20
 	}
@@ -139,7 +140,7 @@ func keepJob(argv []string) bool {
 		return false
 	}
 	switch strings.Join(argv[:2], " ") {
-	case "admin settings", "cron logs", "hook add", "hook logs", "hook run":
+	case "task run", "task show", "admin settings", "cron logs", "hook add", "hook logs", "hook run", "site call", "site tools":
 		return false
 	case "hook set":
 		return !slices.Contains(argv, "--new-secret")
@@ -169,7 +170,7 @@ func (p *page) start(w http.ResponseWriter, r *http.Request) {
 		return ok && !l.Away && settings.GoodName(name) == nil
 	}
 	if !check(o.Machine) {
-		http.Error(w, "That machine is away. Try again when it answers.", 503)
+		node.Reject(w, node.ErrAway, http.StatusServiceUnavailable)
 		return
 	}
 	for i, a := range o.Argv {
@@ -180,7 +181,7 @@ func (p *page) start(w http.ResponseWriter, r *http.Request) {
 			a = "--on=" + o.Argv[i+1]
 		}
 		if name, yes := strings.CutPrefix(a, "--on="); yes && !check(name) {
-			http.Error(w, "That machine is away.", 503)
+			node.Reject(w, node.ErrAway, http.StatusServiceUnavailable)
 			return
 		}
 	}
@@ -299,11 +300,14 @@ func (p *page) snapshot() map[string]any {
 	for _, r := range f.Runners() {
 		runners = append(runners, map[string]any{"runner": r, "dockerfile": f.Data["runners/"+r.Name+".Dockerfile"]})
 	}
+	looks := p.looks()
+	report := status.Inspect(f, looks, time.Now())
 	return map[string]any{
-		"runners": runners, "channels": channels, "network": n, "machines": f.Machines(), "looks": p.looks(),
+		"fixes": report.Fixes, "next": report.Next,
+		"runners": runners, "channels": channels, "network": n, "machines": f.Machines(), "looks": looks,
 		"groups": settings.Groups, "sites": sites, "addresses": addresses, "passwords": protected,
 		"projects": projects, "crons": crons, "descriptions": descriptions, "jobs": jobs, "rev": f.Rev, "origin": p.origin,
-		"hooks": hooks, "hookAddresses": hookAddresses, "posthog": connections,
+		"tasks": f.Tasks(), "hooks": hooks, "hookAddresses": hookAddresses, "posthog": connections,
 		"proofs": map[string]string{
 			"standard": "Standard Webhooks signature",
 			"github":   "GitHub signature, JSON body",

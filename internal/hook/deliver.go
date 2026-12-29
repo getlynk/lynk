@@ -121,7 +121,7 @@ func Start(d *node.Daemon) {
 			return
 		}
 		if err := cron.Check(d.Node, h.Project, h.Dir, h.Command); err != nil {
-			http.Error(w, err.Error(), 400)
+			node.Reject(w, err, 400)
 			return
 		}
 		node.Reply(w, true)
@@ -169,7 +169,7 @@ func Start(d *node.Daemon) {
 		}
 		waiting := r.URL.Query().Get("waiting")
 		if err := q.stopped(h.ID); err != nil && waiting != "drop" {
-			http.Error(w, err.Error(), 409)
+			node.Reject(w, err, 409)
 			return
 		}
 		switch waiting {
@@ -182,7 +182,7 @@ func Start(d *node.Daemon) {
 			}
 		default:
 			if s, err := q.state(h.ID); err != nil || s.Waiting > 0 {
-				http.Error(w, "deliveries still wait. Run lynk hook start "+h.Name+" so that they finish, or remove the hook", 409)
+				node.Reject(w, node.Fix("hook_waiting", "deliveries still wait. Start the hook so they finish, or remove it", "lynk hook start "+h.Name, true), 409)
 				return
 			}
 		}

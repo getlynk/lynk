@@ -165,7 +165,7 @@ func (n *Node) Save(ctx context.Context, by, why string, edit func(settings.File
 		}
 		for p, text := range files {
 			if field := now.Newer(p); field != "" && text != "" {
-				return now, fmt.Errorf("%s has %q, which this LYNK is too old for. Update first: lynk admin update", p, field)
+				return now, Fix("update_needed", fmt.Sprintf("%s has %q, which this LYNK is too old for", p, field), "lynk admin update", true)
 			}
 		}
 		if by == "" {

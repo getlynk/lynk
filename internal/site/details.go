@@ -64,18 +64,46 @@ func (m *manager) republish(ctx context.Context, q request) (response, error) {
 	}
 	old, e := Get(f, q.Name)
 	var s Site
-	if e != nil || old.SourceMachine != m.Name || old.SourceFolder == "" || q.Base != f.Data["sites/"+q.Name+".yaml"] || settings.Decode(q.Spec, &s) != nil || s.SourceFolder != old.SourceFolder || s.On != old.On {
+	if q.Base != f.Data["sites/"+q.Name+".yaml"] || settings.Decode(q.Spec, &s) != nil {
 		return response{}, errors.New("source changed. Check site show")
 	}
 	s.Name = q.Name
-	p, src, e := plan(&cli.Ctx{Context: ctx, Node: m.Node, By: q.By}, f, s)
+	var tree string
+	var git Version
+	if q.Action == "repository" {
+		if s.On != m.Name || old.On != "" && old.On != m.Name {
+			return response{}, errors.New("wrong site machine")
+		}
+		if err := validateRepo(s); err != nil {
+			return response{}, err
+		}
+		tmp, err := os.MkdirTemp("", "lynk-repo-")
+		if err != nil {
+			return response{}, err
+		}
+		defer os.RemoveAll(tmp)
+		git, err = fetchTree(ctx, tmp, s)
+		if err != nil {
+			return response{}, err
+		}
+		tree = filepath.Join(tmp, "tree")
+	} else if e != nil || old.SourceMachine != m.Name || old.SourceFolder == "" || s.SourceFolder != old.SourceFolder || s.On != old.On || s.Repo != "" {
+		return response{}, errors.New("source changed. Check site show")
+	}
+	p, src, e := plan(&cli.Ctx{Context: ctx, Node: m.Node, By: q.By}, f, s, tree)
 	if e != nil {
 		return response{}, e
+	}
+	src.v.Note = q.Version.Note
+	if s.Repo != "" {
+		src.v.Repo, src.v.Ref, src.v.Dir = s.Repo, git.Ref, s.Dir
+		src.v.Commit = git.Commit
+		src.v.Note = strings.TrimSpace(git.Note + " " + src.v.Note)
+		p.Found = append([]string{"Repository " + s.Repo + " " + s.Dir, git.Note}, p.Found...)
 	}
 	if q.Dry {
 		return response{Plan: &p}, nil
 	}
-	src.v.Note = q.Version.Note
 	q.Action = "publish"
 	q.Spec = settings.Encode(p.Site)
 	q.Version = src.v
@@ -305,6 +333,14 @@ func showDetails(c *cli.Ctx, s Site, base string, st *State) {
 	} else if ans.Files != nil {
 		files = ans.Files
 		*st = ans.State
+	}
+	for _, v := range st.Versions {
+		if v.N == s.Version && v.Repo != "" {
+			c.Say("Version %d  %s#%s  %s", v.N, v.Repo, v.Ref, v.Commit)
+			c.Set("repo", v.Repo)
+			c.Set("ref", v.Ref)
+			c.Set("commit", v.Commit)
+		}
 	}
 	c.Set("files", files)
 	c.Set("before", st.Before)

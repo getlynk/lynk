@@ -196,7 +196,7 @@ func second(one, two *machine) {
 			t.Fatal(out)
 		}
 	}
-	if out := two.do(0, "lynk admin status"); !strings.Contains(out, "lynk running") || !strings.Contains(out, "Hub attic · here cellar") {
+	if out := two.do(3, "lynk admin status"); !strings.Contains(out, "To fix") || !strings.Contains(out, "lynk running") || !strings.Contains(out, "Hub attic · here cellar") {
 		t.Fatal(out)
 	}
 }
@@ -876,7 +876,7 @@ func moved(one, two *machine) {
 	two.docker("kill", two.at())
 	out := three.do(1, "lynk admin recover")
 	t.Log(out)
-	if !strings.Contains(out, "run lynk admin recover --force on attic") {
+	if !strings.Contains(out, "run lynk admin recover --force on attic") || strings.Count(out, "recover") != 1 { // never offered as the next command here
 		t.Error("this does not lead to the machine that has the data")
 	}
 	t.Log(one.do(0, "lynk admin recover --force"))

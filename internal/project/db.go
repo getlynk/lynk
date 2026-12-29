@@ -363,7 +363,7 @@ func (g *postgres) fresh(r record, load func(string) error) error {
 	query := "CREATE DATABASE " + fresh
 	if name != base {
 		if e := g.verify(base); e != nil {
-			return errors.New("no clean template here. Run lynk db refresh")
+			return node.Fix("db_template", "no clean template here", "lynk db refresh", true)
 		}
 		query += " TEMPLATE " + base
 	}
@@ -561,10 +561,10 @@ func (g *postgres) makeCopy(root, name, verb string, days int) error {
 	id := copyName(root, name)
 	r, exists := g.Copies[id]
 	if !exists && verb != "add" && verb != "ready" {
-		return errors.New("this copy does not exist. Use lynk db add")
+		return node.Fix("db_missing", "this copy does not exist", strings.TrimSpace("lynk db add "+name), false)
 	}
 	if exists && verb == "add" {
-		return errors.New("that copy exists. Use lynk db reset to replace it")
+		return node.Fix("db_exists", "that copy exists. Resetting it replaces its contents", strings.TrimSpace("lynk db reset "+name), true)
 	}
 	if exists && r.For != "" && r.For != root {
 		return errOwnership
@@ -670,7 +670,7 @@ func prepareDB(c *cli.Ctx, p Project, root string) error {
 	return withDB(c, c.Node, p, func(g *postgres) error {
 		if _, ok := g.Copies[base]; !ok {
 			if p.Database.Source != "" || p.Database.Dump != "" {
-				return errors.New("no local template. Run lynk db refresh --from production or choose a machine")
+				return node.Fix("db_template", "no local template. Choose a machine or refresh from production", "lynk db refresh --from production", true)
 			}
 			if e := g.fresh(record{Copy: Copy{Name: base, From: time.Now()}}, func(string) error { return nil }); e != nil {
 				return e

@@ -134,7 +134,7 @@ func TestStreams(t *testing.T) {
 		t.Fatal("no initial event")
 	}
 	p.d.Tell("machine", map[string]int{"cores": 12})
-	if !scanner.Scan() || !scanner.Scan() || !strings.Contains(scanner.Text(), `"cores":12`) {
+	if !scanner.Scan() || !scanner.Scan() || !strings.Contains(scanner.Text(), `"cores":12`) || !strings.Contains(scanner.Text(), `"fixes":[`) || !strings.Contains(scanner.Text(), `"code":"machine_away"`) {
 		t.Fatal("missing change")
 	}
 	post := func(machine string) *http.Response {
@@ -165,7 +165,7 @@ func TestStreams(t *testing.T) {
 	}
 	res := post("away")
 	res.Body.Close()
-	if res.StatusCode != 503 || len(p.jobs) != 0 {
+	if res.StatusCode != 503 || len(p.jobs) != 0 || !strings.Contains(res.Header.Get("X-Lynk-Problem"), "lynk machine list") {
 		t.Fatal("accepted an order for an away machine")
 	}
 	res = post("")
@@ -200,7 +200,9 @@ func TestOneTimeOutput(t *testing.T) {
 	for _, cmd := range []string{
 		"hook add report --readme - -- ./report", "hook set report --new-secret",
 		"hook show report --id one", "hook show report --id=one", "hook logs report --id one",
+		"task run draft --wait", "task show draft --key one",
 		"hook run report --id one", "cron logs report", "site set report --password", "admin settings network.yaml",
+		"site call report counts", "site tools report",
 	} {
 		body, _ := json.Marshal(order{Argv: strings.Fields(cmd)})
 		r := httptest.NewRequest("POST", p.origin+"/api/run", strings.NewReader(string(body)))

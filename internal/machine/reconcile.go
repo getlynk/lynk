@@ -3,7 +3,6 @@ package machine
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,7 +19,7 @@ func networkID(key string) string { return fmt.Sprintf("%x", sha256.Sum256([]byt
 
 func archiveNetwork(ctx context.Context, n *node.Node) (string, error) {
 	if n.IsHub() && len(n.Settings().Machines()) > 1 {
-		return "", errors.New("move the hub first with lynk admin hub MACHINE")
+		return "", node.Fix("move_hub", "move the hub first", "lynk admin hub MACHINE", true)
 	}
 	for _, name := range []string{"lynk", "lynk-gateway"} {
 		s, e := service.Look(ctx, name)
