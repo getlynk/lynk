@@ -186,8 +186,8 @@ addEventListener('message', event => {
   else if (event.data.lynkKey === 'Escape') escapeViewer();
   else if (typeof event.data.lynkAsk === 'string' && event.data.lynkAsk.trim()) {
     if (!viewer.artifact?.may_ask || $('dialog[open]') || !navigator.userActivation?.isActive) return;
-    // The click that opened the page here doesn't count.
-    if (performance.now() - viewer.liveAt < 5000 && document.activeElement !== frame) return;
+    // The click that opened the page here still counts as one for 5 seconds. Focus can't tell them apart: a page can take it.
+    if (performance.now() - viewer.liveAt < 5000) return;
     const tell = state => event.source.postMessage({ lynkAsk: state }, '*');
     askForChange(event.data.lynkAsk.trim().slice(0, 4000), () => tell('sent'));
     tell('open');
