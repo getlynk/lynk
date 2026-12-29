@@ -71,10 +71,13 @@ func LiveApp(n *node.Node, s Site) bool {
 var appClient = &http.Client{Transport: &http.Transport{IdleConnTimeout: time.Minute, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 var appSlots sync.Map
 
+// askRead is how long an app may take to send its request.
+var askRead = 10 * time.Second
+
 func ask(home string, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = rc.SetReadDeadline(time.Now().Add(askRead))
 	_ = rc.SetWriteDeadline(time.Now().Add(65 * time.Second))
 	refuse := func() { http.NotFound(w, r) }
 	if len(r.Header.Values("Authorization")) != 1 || r.Header.Get("Origin") != "" {
@@ -134,6 +137,8 @@ func ask(home string, w http.ResponseWriter, r *http.Request) {
 		refuse()
 		return
 	}
+	// The request is here. If the limit stayed, it would end the wait for the answer and break the connection.
+	_ = rc.SetReadDeadline(time.Time{})
 	addr := n.Me().Address
 	if ip, e := netip.ParseAddr(addr); e == nil {
 		addr = net.JoinHostPort(ip.String(), node.Port)

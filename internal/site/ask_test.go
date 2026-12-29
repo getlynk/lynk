@@ -2,6 +2,7 @@ package site
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ func TestAppDoor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds LYNK and starts a private daemon")
 	}
+	var slow time.Duration
 	net := testnet.New(t, "one")
 	d := net.Start("one", func(d *node.Daemon) {
 		d.Own("POST", "/task/site", AppToken(d.Key), func(w http.ResponseWriter, r *http.Request) {
@@ -26,6 +28,7 @@ func TestAppDoor(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
+			time.Sleep(slow)
 			if !q.Get {
 				w.WriteHeader(202)
 			}
@@ -70,6 +73,27 @@ func TestAppDoor(t *testing.T) {
 	call("POST", "/ask", body, AppToken(d.Key), 404)
 	call("POST", "/ask", strings.Replace(body, "draft", "other", 1), key, 404)
 	call("POST", "/ask", `{"site":"other","task":"draft","key":"order"}`, key, 404)
+	// An answer may take longer than the time for sending the request, and the same connection goes on after it.
+	defer func(was time.Duration) { askRead = was }(askRead)
+	askRead, slow = 200*time.Millisecond, 500*time.Millisecond
+	door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ask(d.Home, w, r) }))
+	defer door.Close()
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{{"POST", "/ask", body, 202}, {"GET", "/ask/order?wait=50", "", 200}, {"GET", "/ask/order?wait=50", "", 200}} {
+		r, err := http.NewRequest(c.method, door.URL+c.path, strings.NewReader(c.body))
+		must(t, err)
+		r.Header.Set("Authorization", "Bearer "+key)
+		res, err := door.Client().Do(r)
+		must(t, err)
+		_, _ = io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		if res.StatusCode != c.want {
+			t.Fatal("a slow answer was cut off", c.method, res.StatusCode)
+		}
+	}
+	slow = 0
 	s.Public = true
 	f.Data["tasks/draft.yaml"] = settings.Encode(settings.Task{Kind: "agent", Sites: []string{s.Name}})
 	if err := validate(f, s); err == nil || !strings.Contains(err.Error(), "draft") || MayAsk(f, s, "draft") {
