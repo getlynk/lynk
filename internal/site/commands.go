@@ -433,9 +433,18 @@ func run(c *cli.Ctx, verb string) error {
 	}
 	if err != nil && verb == "logs" {
 		looks, _ := c.Node.Looks(c)
-		for _, look := range looks {
+		for on, look := range looks {
 			var told Told
 			if look.Part("sites", &told) && len(told[name].Steps) > 0 {
+				// The hub hears of the last steps a moment later than the machine itself.
+				var now node.Look
+				var fresh Told
+				quick, stop := context.WithTimeout(c, 5*time.Second)
+				err := c.Node.JSON(quick, on, "GET", "/look", nil, &now)
+				stop()
+				if err == nil && now.Part("sites", &fresh) && len(fresh[name].Steps) > 0 {
+					told = fresh
+				}
 				c.Say("%s", stepLog(told[name]))
 				c.Set("steps", told[name].Steps)
 				return nil
