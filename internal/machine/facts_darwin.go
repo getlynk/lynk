@@ -27,7 +27,14 @@ func (s *sampler) system(ctx context.Context, f *Facts, slow bool) {
 	if slow {
 		v, _ := probe(ctx, "sw_vers", "-productVersion")
 		f.System = "macOS " + v
-		f.Model, _ = probe(ctx, "sysctl", "-n", "hw.model")
+		if f.Model == "" { // "MacBook Air" says more than "Mac16,13"
+			v, _ = probe(ctx, "system_profiler", "SPHardwareDataType")
+			if m := regexp.MustCompile(`Model Name: (.+)`).FindStringSubmatch(v); m != nil {
+				f.Model = strings.TrimSpace(m[1])
+			} else {
+				f.Model, _ = probe(ctx, "sysctl", "-n", "hw.model")
+			}
+		}
 		f.Processor, _ = probe(ctx, "sysctl", "-n", "machdep.cpu.brand_string")
 		v, _ = probe(ctx, "sysctl", "-n", "hw.memsize")
 		f.Memory = num(v)
@@ -35,8 +42,9 @@ func (s *sampler) system(ctx context.Context, f *Facts, slow bool) {
 		f.Since = time.Unix(num(regexp.MustCompile(`[0-9]+`).FindString(v)), 0)
 		v, _ = probe(ctx, "pmset", "-g", "batt")
 		f.Battery = strings.Contains(v, "InternalBattery")
+		f.Unplugged = f.Battery && strings.Contains(v, "'Battery Power'")
 		v, _ = probe(ctx, "pmset", "-g")
-		f.Awake = regexp.MustCompile(`(?m)^\s*sleep\s+0\b`).MatchString(v)
+		f.Awake = regexp.MustCompile(`(?m)^\s*(sleep\s+0|SleepDisabled\s+1)\b`).MatchString(v)
 	}
 	if f.Battery {
 		v, _ := probe(ctx, "ioreg", "-r", "-k", "AppleClamshellState", "-d", "1")

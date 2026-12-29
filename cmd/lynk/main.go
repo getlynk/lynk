@@ -58,6 +58,11 @@ func main() {
 	// These need each other the other way round.
 	machine.SavedEnv, machine.ProjectFolder = project.SavedEnv, project.Folder
 	machine.Handover, page.JoinHandler = artifact.Handover, machine.JoinHandler
+	for _, k := range []string{"HOME", "LYNK_HOME"} { // for what starts from here too
+		if v := os.Getenv(k); v != "" {
+			os.Setenv(k, node.Real(v))
+		}
+	}
 	private()
 	os.Setenv("PATH", path(os.Getenv("PATH"), os.Getenv("HOME")))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

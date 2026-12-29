@@ -52,11 +52,18 @@ func (s *sampler) system(ctx context.Context, f *Facts, slow bool) {
 		}
 	}
 	f.Model = read("/sys/class/dmi/id/product_name")
+	for l := range strings.Lines(read("/proc/cpuinfo")) {
+		if k, v, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == "model name" {
+			f.Processor = strings.TrimSpace(v)
+			break
+		}
+	}
 	paths, _ := filepath.Glob("/sys/class/power_supply/*/type")
-	f.Battery = false
+	f.Battery, f.Unplugged = false, false
 	for _, p := range paths {
 		if read(p) == "Battery" {
 			f.Battery = true
+			f.Unplugged = f.Unplugged || read(filepath.Join(filepath.Dir(p), "status")) == "Discharging"
 		}
 	}
 	state, _ := probe(ctx, "systemctl", "show", "sleep.target", "-p", "LoadState", "--value")

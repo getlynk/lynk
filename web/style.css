@@ -2683,6 +2683,24 @@ details p {
 #edit .cron-form {display:flex; flex-direction:column; min-height:0}
 #edit .cron-scroll {overflow:auto; padding:4px; margin:-4px}
 #edit .cron-form footer {flex:none}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 16px 28px;
+  margin: 20px 0 0;
+}
+.network .entry small + small {
+  color: var(--ink);
+}
+.facts dt {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink2);
+}
+.facts dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
 .instructions {
   padding-left: 20px;
 }

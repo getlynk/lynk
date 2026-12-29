@@ -156,7 +156,7 @@ func (s *Server) stage(item store.Item, v store.Version, name string) (stage, er
 		return stage{}, err
 	}
 	st := stage{Name: name, How: how(f), Size: f.Size, Src: s.contentPath(item.Space, item.ID, v.Number) + escape(name), Download: "/api/artifacts/" + item.ID + "/versions/" + fmt.Sprint(v.Number) + "/files/" + escape(name) + "?download=1"}
-	if st.How == "page" && s.Made.On() {
+	if s.Made.On() && previewed(f) {
 		st.Thumb = st.Src + "?as=preview"
 	}
 	if st.How == "markdown" && f.Size > maxMarkdown {

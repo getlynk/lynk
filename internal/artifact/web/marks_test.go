@@ -110,11 +110,13 @@ func TestTime(t *testing.T) {
 	// Race instrumentation changes allocation and parser timings substantially.
 	// Exercise the same cases on shorter inputs there. The normal run uses the full limits.
 	markedBytes, markdownBytes := maxMarked, maxMarkdown
+	most := 8 * time.Second // about 2 on an idle machine
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range info.Settings {
 			if setting.Key == "-race" && setting.Value == "true" {
 				markedBytes /= 8
 				markdownBytes /= 8
+				most = time.Minute
 			}
 		}
 	}
@@ -122,7 +124,7 @@ func TestTime(t *testing.T) {
 		t.Helper()
 		if at := time.Now(); true {
 			do()
-			if took := time.Since(at); took > 8*time.Second { // about 2 on an idle machine
+			if took := time.Since(at); took > most {
 				t.Errorf("%s took %s", name, took)
 			}
 		}

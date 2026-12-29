@@ -57,9 +57,18 @@ func Open() (*Node, error) {
 	return OpenAt(home)
 }
 
+// Real is a folder without links in its path. Some systems keep homes behind one, such as /home to /var/home, while Git and
+// others name the real folder. Checks that compare paths need one spelling.
+func Real(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	return dir
+}
+
 // OpenAt is Open for a home folder that is given.
 func OpenAt(home string) (*Node, error) {
-	n := &Node{Home: home}
+	n := &Node{Home: Real(home)}
 	b, err := os.ReadFile(n.Config("node.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return n, ErrNotSetUp

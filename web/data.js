@@ -86,6 +86,7 @@ export const resetViewer = () => {
     seen: 0,
     at: 0,
     live: false,
+    liveAt: 0,
   });
 };
 export let waiting = { news: [], asks: [], outdated: [], may_ask: false }; // what waits for whoever looks

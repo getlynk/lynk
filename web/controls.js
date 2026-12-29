@@ -25,7 +25,7 @@ export const address = x =>
     : 'https://' + s.machines.find(m => m.name === x.on)?.host + ':' + x.port);
 export const group = (...actions) => `<div class="tools">${actions.join('')}</div>`;
 export const line = (title, text, actions = '') =>
-  `<div class="entry"><div><b>${e(title)}</b><small>${e(text)}</small></div>${actions ? group(actions) : ''}</div>`;
+  `<div class="entry"><div><b>${e(title)}</b>${[text].flat().map(x => `<small>${e(x)}</small>`).join('')}</div>${actions ? group(actions) : ''}</div>`;
 export const button = (label, action, value) =>
   `<button type="button" class="sb" data-action="${action}" data-value="${e(JSON.stringify(value ?? ''))}">${e(label)}</button>`;
 export const run = (label, argv, machine, project) => button(label, 'run', { argv, machine, project });

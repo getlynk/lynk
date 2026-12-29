@@ -126,11 +126,11 @@ func demoData(p *page, setup bool) *demo {
 			break
 		}
 		f["machines/"+name+".yaml"] = settings.Encode(settings.Machine{Name: name, Address: fmt.Sprintf("100.64.0.%d", i+1), Host: name + ".example.test", T3: name, AlwaysOn: i == 0, About: "Use for builds and tests."})
-		facts := machine.Facts{System: "Linux", Cores: 8, Arch: "amd64", Memory: 16 << 30, MemFree: 10 << 30, Disk: 256 << 30, DiskFree: 85 << 30, Busy: 0.22, Since: now.Add(-time.Hour), T3: t3.Status{Running: !setup}, Groups: map[string]machine.Fits{}, Tools: map[string]machine.Tool{"Git": {OK: true, Version: "2.48"}}, Threads: []t3.Running{{Title: "Check the orchard reports", Since: now}}, Programs: []machine.Program{{Name: "Editor", Memory: 1 << 30}}}
+		facts := machine.Facts{System: "Linux", Model: "Mini PC", Processor: "Example 7", Cores: 8, Arch: "amd64", Memory: 16 << 30, MemFree: 10 << 30, Disk: 256 << 30, DiskFree: 85 << 30, Busy: 0.22, Since: now.Add(-time.Hour), T3: t3.Status{Running: !setup}, Groups: map[string]machine.Fits{}, Tools: map[string]machine.Tool{"Git": {OK: true, Version: "2.48"}}, Threads: []t3.Running{{Title: "Check the orchard reports", Since: now}}, Programs: []machine.Program{{Name: "Editor", Memory: 1 << 30}}}
 		for _, group := range settings.Groups {
 			facts.Groups[group] = machine.Fits{Can: true, Use: i == 0, Set: "auto", Why: "tools ready and always on"}
 		}
-		facts.Groups["ios"] = machine.Fits{Why: "Requires macOS and Xcode."}
+		facts.Groups["ios"] = machine.Fits{Why: "needs xcode. Requires macOS and Xcode."}
 		look := node.Look{Machine: name, At: now, Version: "v1.3.0", Away: i == 2, Parts: map[string]json.RawMessage{}}
 		add := func(k string, v any) { look.Parts[k], _ = json.Marshal(v) }
 		if setup {

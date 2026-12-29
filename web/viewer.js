@@ -167,6 +167,7 @@ async function loadContent() {
     }
   if (ui.open === id && viewer.turn >= mine) {
     viewer.live = true;
+    viewer.liveAt = performance.now();
     renderStage();
   }
 }
@@ -185,6 +186,8 @@ addEventListener('message', event => {
   else if (event.data.lynkKey === 'Escape') escapeViewer();
   else if (typeof event.data.lynkAsk === 'string' && event.data.lynkAsk.trim()) {
     if (!viewer.artifact?.may_ask || $('dialog[open]') || !navigator.userActivation?.isActive) return;
+    // The click that opened the page here doesn't count.
+    if (performance.now() - viewer.liveAt < 5000 && document.activeElement !== frame) return;
     const tell = state => event.source.postMessage({ lynkAsk: state }, '*');
     askForChange(event.data.lynkAsk.trim().slice(0, 4000), () => tell('sent'));
     tell('open');

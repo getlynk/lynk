@@ -29,9 +29,10 @@ type Facts struct {
 	MemFree   int64            `json:"mem_free"` // what new work can have
 	Disk      int64            `json:"disk"`
 	DiskFree  int64            `json:"disk_free"`
-	Busy      float64          `json:"busy"` // 0 to 1
-	Battery   bool             `json:"battery"`
-	Awake     bool             `json:"awake"` // it is set not to sleep
+	Busy      float64          `json:"busy"`      // 0 to 1
+	Battery   bool             `json:"battery"`   // it has one
+	Unplugged bool             `json:"unplugged"` // and runs on it now
+	Awake     bool             `json:"awake"`     // it is set not to sleep
 	Since     time.Time        `json:"since"`
 	Tools     map[string]Tool  `json:"tools"` // docker, git, gh, tailscale, xcode, simulators, android, claude, codex …
 	T3        t3.Status        `json:"t3"`

@@ -26,7 +26,7 @@ func TestPlain(t *testing.T) {
 	for _, s := range []string{"<script><!---->", "<a", "<!--", "<a b='", "<p>", "</", "&lt", "<script></", "<svg", "\n ", "`<"} {
 		plain(strings.Repeat(s, maxRead/len(s)))
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > 30*time.Second { // under 2 on an idle machine; a mistake takes minutes
 		t.Errorf("took %s", d)
 	}
 }

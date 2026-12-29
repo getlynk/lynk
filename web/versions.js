@@ -227,7 +227,7 @@ export function askForChange(filled, sent) {
     .slice(0, 3);
   modal.innerHTML = `<h2>What should change?</h2>
     <div class="say">
-      <textarea maxlength="4000" ${filled ? 'rows="12"' : ''} aria-label="What should change?">${esc(filled || viewer.draft || '')}</textarea>
+      <textarea maxlength="4000" aria-label="What should change?">${esc(filled || viewer.draft || '')}</textarea>
       <p>${filled ? 'The page wrote this for you. Read it before you send it. ' : ''}An agent does it. The link stays the same.</p>
       ${
         old.length
@@ -249,8 +249,12 @@ export function askForChange(filled, sent) {
       <button class="btn k" data-yes>Send</button>
     </div>`;
   const text = $('textarea', modal);
+  // The second half of a double click on the page must not send what nobody has read.
+  const opened = performance.now();
+  if (filled) text.rows = Math.min(14, filled.split('\n').length + Math.ceil(filled.length / 60));
 
   const send = async () => {
+    if (filled && performance.now() - opened < 1000) return;
     if (!text.value.trim()) return text.focus();
     $('[data-yes]', modal).disabled = true;
     try {

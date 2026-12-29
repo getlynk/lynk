@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -307,5 +308,16 @@ func TestNoAccidents(t *testing.T) {
 		return map[string]string{"bin/x": "x"}, nil
 	}); err == nil || !strings.Contains(err.Error(), "not running on this machine") {
 		t.Fatal(err)
+	}
+}
+
+func TestHomeBehindLink(t *testing.T) {
+	real, link := t.TempDir(), filepath.Join(t.TempDir(), "home")
+	if e := os.Symlink(real, link); e != nil {
+		t.Fatal(e)
+	}
+	n, _ := node.OpenAt(link)
+	if dir, ok := n.FromHome(filepath.Join(node.Real(real), "code")); !ok || dir != "code" {
+		t.Fatal(n.Home, dir)
 	}
 }

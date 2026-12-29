@@ -20,7 +20,10 @@ import (
 	"github.com/getlynk/lynk/internal/settings"
 )
 
-func init() { node.Retry = 50 * time.Millisecond }
+func init() {
+	node.Retry = 50 * time.Millisecond
+	os.Setenv("TMPDIR", node.Real(os.TempDir())) // behind a link on a Mac. Homes have one spelling, see node.Real
+}
 
 // Net has machines "one" (the hub), "two" and so on.
 type Net struct {

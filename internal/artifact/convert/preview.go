@@ -52,7 +52,7 @@ func preview(b []byte) (object, string) {
 		files.ServeHTTP(w, r)
 	}))
 	for name, size := range map[string]string{"desktop": "1376,860", "mobile": "390,760", "picture": "760,502"} {
-		if !command("chromium-headless-shell", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--disable-background-networking", "--window-size="+size, "--virtual-time-budget=2000", "--screenshot=still.png", previewURL(l.Addr().String(), entry)) || !webp("still.png", name+".webp") {
+		if !command("chromium-headless-shell", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--disable-background-networking", "--hide-scrollbars", "--window-size="+size, "--virtual-time-budget=2000", "--screenshot=still.png", previewURL(l.Addr().String(), entry)) || !webp("still.png", name+".webp") {
 			return no("broken")
 		}
 	}

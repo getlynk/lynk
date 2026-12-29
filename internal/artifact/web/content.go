@@ -288,6 +288,10 @@ func inLight(r *http.Request, start string) string {
 	if r.FormValue("light") == "" {
 		return start
 	}
+	return light(start)
+}
+
+func light(start string) string {
 	return strings.NewReplacer("@media(prefers-color-scheme:dark)", "@media not all", "color-scheme:light dark", "color-scheme:light", "<html lang=en>", "<html lang=en data-light>").Replace(start)
 }
 

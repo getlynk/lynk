@@ -57,7 +57,7 @@ func (t Commands) parse(line, rest []string, tail bool) (*Ctx, *Command, string,
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("the folder you are in is gone: %w", err)
 	}
-	return &Ctx{Node: n, Dir: dir, Rest: rest, values: values, details: map[string]any{}}, cmd, on, nil
+	return &Ctx{Node: n, Dir: node.Real(dir), Rest: rest, values: values, details: map[string]any{}}, cmd, on, nil
 }
 
 // read sorts the words after the verb into its arguments. Options may stand anywhere.

@@ -257,8 +257,8 @@ func populate(ctx context.Context, n *node.Node, image, target, host string) err
 	if e != nil {
 		return e
 	}
-	var why bytes.Buffer
-	from.Stderr, to.Stderr = &why, &why
+	var why, why2 bytes.Buffer
+	from.Stderr, to.Stderr = &why, &why2
 	if e = from.Start(); e != nil {
 		return e
 	}
@@ -269,7 +269,7 @@ func populate(ctx context.Context, n *node.Node, image, target, host string) err
 	}
 	to.Stdin = files
 	if e = errors.Join(to.Run(), from.Wait()); e != nil {
-		return fmt.Errorf("prepare data folder for %s: %w: %.300s", target, e, why.String())
+		return fmt.Errorf("prepare data folder for %s: %w: %.300s", target, e, why.String()+why2.String())
 	}
 	return nil
 }

@@ -296,30 +296,52 @@ const groups = {
   android: 'Android builds',
   backup: 'Backup',
 };
+// What each is for, and which machines Automatic picks for it.
+const purposes = {
+  sites: ['Runs the websites and apps you publish', 'machines that are always on and have Docker'],
+  crons: ['Runs your scheduled commands', 'machines that are always on'],
+  databases: ['Gets fresh copies of project databases for development', 'machines that are always on and have Docker'],
+  heavy: ['Agents send long builds, installs and test runs here', 'machines that are always on'],
+  ios: ['Agents build and try iPhone apps here', 'Macs with Xcode'],
+  android: ['Agents build and try Android apps here', 'machines with the Android tools'],
+  backup: ['Keeps the second copy of your settings, keys and artifacts', 'machines that are always on'],
+};
 const policies = { auto: 'Automatic', allow: 'Allow', prefer: 'Prefer', deny: 'Never' };
-function placement(g, fit) {
+function placement(fit, set) {
   if (!fit) return 'Waiting for a report';
-  let why = fit.why;
-  if (why.startsWith('tools ready')) {
-    const tool = { sites: 'Docker', databases: 'Docker', ios: 'Xcode and simulators', android: 'Android tools' }[
-      g
-    ];
-    why = tool
-      ? 'has ' + tool + (why.endsWith('always on') ? ' and is always on' : '')
-      : why.endsWith('always on')
-        ? 'always on'
-        : 'tools ready';
-  }
-  if (why.startsWith('needs xcode.')) why = 'needs macOS and Xcode';
-  if (why.startsWith('not always on.')) why = 'not always on';
-  return (fit.use ? 'Yes · ' : 'No · ') + why;
+  if (fit.use) return { allow: 'On: you allowed it', prefer: 'On: first choice' }[set] || 'On';
+  if (set === 'deny') return 'Off: you chose Never';
+  const missing = {
+    'needs docker': 'Docker is missing or not running',
+    'needs xcode': 'Xcode is missing',
+    'needs simulators': 'Xcode has no simulators',
+    'needs android': 'the Android tools are missing',
+  }[fit.why.split('.')[0]];
+  return 'Off: ' + (missing || 'this machine is not always on');
+}
+const facts = list =>
+  `<dl class="facts">${Object.entries(list)
+    .filter(([, v]) => v)
+    .map(([k, v]) => `<div><dt>${e(k)}</dt><dd>${e(v)}</dd></div>`)
+    .join('')}</dl>`;
+function usedFor(f) {
+  if (!f.groups) return 'This machine has not reported yet.';
+  const on = s.groups.filter(g => f.groups[g]?.use).map(g => (g === 'android' ? groups[g] : (groups[g] || g).replace(/^[A-Z](?![A-Z])/, x => x.toLowerCase())));
+  return on.length ? 'Now on for ' + on.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : 'Now it gets no work by itself.';
 }
 function machinePage(m) {
   const f = m.facts,
     set = (label, ...args) => run(label, ['machine', 'set', m.name, ...args]);
   return (
     head(m.name, run('Check', ['machine', 'doctor', m.name])) +
-    `<p>${e([m.online ? 'Online' : m.seen ? 'Away · Last seen ' + ago(m.seen * 1000) : 'Not heard from yet', m.host, f.system, f.model, f.arch, f.battery ? 'On battery' : '', f.since ? 'Up since ' + time(f.since) : ''].filter(Boolean).join(' · '))}</p>` +
+    facts({
+      Status: m.online ? 'Online' : m.seen ? 'Away, last seen ' + ago(m.seen * 1000) : 'Not heard from yet',
+      Computer: [f.model, f.processor || f.arch].filter(Boolean).join(', '),
+      System: f.system,
+      Power: f.battery ? (f.unplugged ? 'On battery' : 'Plugged in') : '',
+      'Running since': f.since ? time(f.since) : '',
+      Address: m.host,
+    }) +
     usageMeters(m) +
     guide(m) +
     section(
@@ -329,10 +351,12 @@ function machinePage(m) {
       )
     ) +
     section(
-      'Use',
+      'Settings',
       line(
         'Always on',
-        m.always ? 'Yes' : 'No',
+        m.always
+          ? 'Yes. LYNK relies on it day and night, and tells you when it goes away'
+          : 'No. It may sleep, so Automatic below gives it no work that must not wait',
         set(m.always ? 'Turn off' : 'Turn on', '--always-on', m.always ? 'off' : 'on')
       ) +
         line(
@@ -346,14 +370,19 @@ function machinePage(m) {
           button('Configure machine', 'machineSettings', m.name) +
             (m.name !== s.network.hub ? remove('machine', m) : '')
         ) +
-        line('Note for agents', m.about || 'No note', button('Edit', 'note', m.name)) +
+        line('Note for agents', m.about || 'No note', button('Edit', 'note', m.name))
+    ) +
+    section(
+      'What it is used for',
+      `<p>${e(usedFor(f))} When work needs a machine, LYNK takes the one with the most room among those that are on for it.</p>
+ <ul class="instructions"><li><b>Automatic</b> follows the rule below each use.</li><li><b>Allow</b> also uses it when it isn’t always on.</li><li><b>Prefer</b> is like Allow, and picks it first when others have similar room.</li><li><b>Never</b> sends nothing new here. What runs already stays.</li></ul>` +
         join(
           s.groups.map(g => {
             const fit = f.groups?.[g],
               v = m.groups?.[g] || fit?.set || 'auto';
             return line(
               groups[g] || g,
-              placement(g, fit),
+              [purposes[g] ? `${purposes[g][0]}. Automatic picks ${purposes[g][1]}.` : '', placement(fit, v)],
               `<select aria-label="${e(groups[g] || g)}" data-group="${e(g)}" data-machine="${e(m.name)}">${join(Object.entries(policies).map(([k, title]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${title}</option>`))}</select>`
             );
           })
