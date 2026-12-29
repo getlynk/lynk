@@ -176,12 +176,19 @@ const cannotOpen = e => {
   dialog('This can’t be shown', `<p>${esc(cap(e.message))}</p>`, [['Close', 1]]);
 };
 
-// What runs in a frame may say how far down it is and that someone pressed Escape. Nothing else it says counts.
+// What runs in a frame may say how far down it is and that someone pressed Escape. After a click it may also fill in a
+// change request, which only the person can send. Nothing else it says counts.
 addEventListener('message', event => {
   const frame = $('.view .layer:last-child iframe');
   if (!frame || event.source !== frame.contentWindow || !isArtifact(ui.open) || !event.data) return;
   if (typeof event.data.lynkAt === 'number' && event.data.lynkAt >= 0) viewer.at = Math.min(1, event.data.lynkAt);
   else if (event.data.lynkKey === 'Escape') escapeViewer();
+  else if (typeof event.data.lynkAsk === 'string' && event.data.lynkAsk.trim()) {
+    if (!viewer.artifact?.may_ask || $('dialog[open]') || !navigator.userActivation?.isActive) return;
+    const tell = state => event.source.postMessage({ lynkAsk: state }, '*');
+    askForChange(event.data.lynkAsk.trim().slice(0, 4000), () => tell('sent'));
+    tell('open');
+  }
 });
 
 export function viewerClick(data, button) {

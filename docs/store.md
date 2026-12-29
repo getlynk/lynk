@@ -43,6 +43,8 @@ Mount the API on the page origin. Use the page's own Origin and `X-Lynk: 1` for 
 | PATCH or DELETE /api/artifacts/ID | Send title to rename or DELETE to trash |
 | POST /api/artifacts/ID/restore or /delete | Restore from trash or send revision to permanently delete |
 
+A page in the viewer can post `lynkAsk` with up to 4,000 characters to fill in a change request. The viewer accepts it only right after a click, while no dialog is open. It never sends the request itself: the person reads it and presses Send.
+
 Mount Content only on port 8444. Only signed, expiring `/c/` addresses and the viewer's own assets work there. Never proxy that route on the page origin. The store signs a specific version, permits only its own files and selected script and font hosts, and uses a sandbox without same-origin privileges. See [documents](documents.md).
 
 ## Backup

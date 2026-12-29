@@ -11,4 +11,5 @@ Use the publish tool or run `lynk artifact publish report.html --from data.csv -
 - Find earlier work with `lynk artifact list WORDS`. Read it with `lynk artifact read LINK` or download it with `lynk artifact get LINK`.
 - Update with `lynk artifact publish PATH --to LINK/v/N --note "What changed"`. Use the version you read. If it moved, check `lynk artifact diff LINK --since N` first.
 - Repeat each `--from SOURCE` on updates. Include `--answers ASK` for a request, or close it with `lynk artifact answer ASK "Reason"`.
+- An HTML page can collect feedback. On a click call `parent.postMessage({lynkAsk: TEXT}, "*")`. LYNK shows the text as a change request, answers with `{lynkAsk: "open"}` and, once the person sends it, `{lynkAsk: "sent"}`. No answer means the page is open somewhere else, so offer to copy the text.
 - Links expire 30 days after the latest version by default. Use `--keep` only when asked.

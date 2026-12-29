@@ -216,7 +216,8 @@ export function openFile(name, fromHistory) {
   );
 }
 
-export function askForChange() {
+// `filled` is what the page itself wrote, after a click on it. `sent` is called once the person has sent it.
+export function askForChange(filled, sent) {
   const modal = $('#sure');
   const id = ui.open;
   const artifact = viewer.artifact;
@@ -226,8 +227,8 @@ export function askForChange() {
     .slice(0, 3);
   modal.innerHTML = `<h2>What should change?</h2>
     <div class="say">
-      <textarea maxlength="4000" aria-label="What should change?">${esc(viewer.draft || '')}</textarea>
-      <p>An agent does it. The link stays the same.</p>
+      <textarea maxlength="4000" ${filled ? 'rows="12"' : ''} aria-label="What should change?">${esc(filled || viewer.draft || '')}</textarea>
+      <p>${filled ? 'The page wrote this for you. Read it before you send it. ' : ''}An agent does it. The link stays the same.</p>
       ${
         old.length
           ? `<ul class="asks">
@@ -254,8 +255,9 @@ export function askForChange() {
     $('[data-yes]', modal).disabled = true;
     try {
       await requestChange(artifact.id, viewer.version, text.value.trim());
-      viewer.draft = '';
+      if (!filled) viewer.draft = '';
       modal.close();
+      sent?.();
     } catch (e) {
       $('[data-yes]', modal).disabled = false;
       let warning = $('.warn', modal);
@@ -268,7 +270,7 @@ export function askForChange() {
     }
   };
   text.oninput = () => {
-    if (ui.open === id) viewer.draft = text.value;
+    if (!filled && ui.open === id) viewer.draft = text.value;
   };
   text.onkeydown = e => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send();
