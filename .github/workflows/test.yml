@@ -8,6 +8,7 @@ concurrency: { group: "test-${{ github.ref }}", cancel-in-progress: true } # onl
 jobs:
   test:
     strategy:
+      fail-fast: false # a cancelled run saves nothing for the next one
       matrix: { os: "${{ fromJSON(github.event_name == 'push' && '[\"ubuntu-latest\", \"macos-latest\"]' || '[\"ubuntu-latest\"]') }}" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10

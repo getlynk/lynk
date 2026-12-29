@@ -82,9 +82,12 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		lock.Close()
-		return nil, ErrInUse
+	// The one before may still be ending, or a command it just started may hold the file for a moment.
+	for end := time.Now().Add(time.Second); syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			lock.Close()
+			return nil, ErrInUse
+		}
 	}
 	// Whatever was being written when the server stopped was never finished.
 	left, _ := filepath.Glob(filepath.Join(dir, "tmp", "*"))
