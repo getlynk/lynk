@@ -28,12 +28,20 @@ type Call struct {
 
 // Failed is what the other daemon answered instead of doing it.
 type Failed struct {
-	Status int
-	Text   string
-	Diff   *settings.Conflict `json:"-"`
+	Problem *Problem `json:"-"`
+	Status  int
+	Text    string
+	Diff    *settings.Conflict `json:"-"`
 }
 
 func (f *Failed) Error() string { return f.Text }
+
+func (f *Failed) Unwrap() error {
+	if f.Problem != nil {
+		return f.Problem
+	}
+	return nil
+}
 
 var ErrAway = errors.New("it does not answer. It may be asleep or off")
 
@@ -75,8 +83,18 @@ func (n *Node) Peer(ctx context.Context, machine, method, path string, header ht
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		// Uploads stream from a pipe. A read failure belongs to the local
+		// source, even when the destination happens to be the hub.
+		var local *os.PathError
+		var problem *Problem
+		if errors.As(err, &local) || errors.As(err, &problem) {
+			return nil, errors.Unwrap(err)
+		}
 		if at == localAddress(n.Me().Address) {
 			return nil, errOff
+		}
+		if machine == n.Settings().Network().Hub || at == n.hubAt() {
+			return nil, &Problem{Code: "hub_away", Text: fmt.Sprintf("the hub %s: %s (%v)", n.Settings().Network().Hub, ErrAway, errors.Unwrap(err)), Err: ErrAway, Later: true, Next: []Next{{Command: "lynk machine list"}}}
 		}
 		return nil, fmt.Errorf("%s: %w (%v)", machine, ErrAway, errors.Unwrap(err))
 	}
@@ -84,6 +102,13 @@ func (n *Node) Peer(ctx context.Context, machine, method, path string, header ht
 		defer answer.Body.Close()
 		text, _ := io.ReadAll(io.LimitReader(answer.Body, 1<<20))
 		f := &Failed{Status: answer.StatusCode, Text: strings.TrimSpace(string(text))}
+		var p Problem
+		if json.Unmarshal([]byte(answer.Header.Get("X-Lynk-Problem")), &p) == nil && p.Code != "" {
+			p.Text = f.Text
+			f.Problem = &p
+		} else if f.Text == ErrPaused.Error() {
+			f.Problem = Explain(ErrPaused)
+		}
 		if answer.StatusCode == http.StatusConflict {
 			var c settings.Conflict
 			if json.Unmarshal(text, &c) == nil && len(c.Paths) > 0 {

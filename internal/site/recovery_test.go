@@ -201,6 +201,22 @@ func TestUncertainSwitch(t *testing.T) {
 	nw.Wait("settings", func() bool { _, err := Get(m.Settings(), "demo"); return err == nil })
 	j := m.lock("demo")
 	defer j.unlock()
+	// The daemon may have committed the switch but not yet recorded the
+	// copy ID or the mount list. Replaying the journal must do both once.
+	v := j.st.Versions[0]
+	v.Copy = time.Now().UTC().Format(stamp)
+	secret := rand.Text()
+	update := upgrade{Version: v, Left: []DataMount{{Name: "files"}}, doc: object{"environment": secret}}
+	must(t, j.mark(restoreRecord{Next: &j.live, Update: &update}, "live"))
+	if strings.Contains(string(fileBytes(j.path(journal))), secret) {
+		t.Fatal("journal contains the raw Compose model")
+	}
+	j.recover(t.Context(), nw.site())
+	var saved release
+	must(t, read(filepath.Join(j.version(1), "version.json"), &saved))
+	if saved.Copy != v.Copy || len(saved.Left) != 1 || len(j.st.Versions) != 1 || j.st.Versions[0].Copy != v.Copy || len(j.st.Left) != 1 || exists(j.path(journal)) {
+		t.Fatal("lost upgrade details after restart")
+	}
 	must(t, j.mark(restoreRecord{Next: &deployment{Version: 2}}, "swapped"))
 	nw.Stop("one")
 	j.inspect(t.Context(), Site{})

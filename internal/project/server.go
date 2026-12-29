@@ -32,7 +32,7 @@ type instance struct {
 	At        time.Time
 }
 
-var errAction = errors.New("that server action failed. Check lynk server list")
+var errAction = node.Fix("server_problem", "that server action failed", "lynk server list", false)
 var protectedName = regexp.MustCompile(`(?i)(^|[./_-])(lynk|t3code|t3|docker|dbus|sshd)([./_-]|$)`)
 var sensitive = regexp.MustCompile(`(?i)(token|secret|pass(word|wd)?|authorization|api[-_]?key|credentials?|bearer|private[-_]?key|cookie|signature|session|://[^/ ]+@|[a-z0-9+/=_-]{28,})`)
 var pathInLog = regexp.MustCompile(`(?:^|[[:space:]])(?:\.{0,2}/)[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)+`)
@@ -258,7 +258,7 @@ func pick(xs []instance, name string) (instance, error) {
 		}
 	}
 	if len(found) != 1 {
-		return instance{}, errors.New("choose one server by name or port from lynk server list")
+		return instance{}, node.Fix("server_missing", "choose one server by name or port", "lynk server list", false)
 	}
 	return found[0], nil
 }
@@ -604,7 +604,7 @@ func registerServers(d *node.Daemon) {
 	})
 	d.Mux.HandleFunc("POST /server/move", func(w http.ResponseWriter, r *http.Request) {
 		if e := receive(r.Context(), d.Node, r.Body); e != nil {
-			http.Error(w, e.Error(), 400)
+			node.Reject(w, e, 400)
 			return
 		}
 		node.Reply(w, true)
@@ -685,7 +685,7 @@ func stopTree(ctx context.Context, pid int, ps map[int]process) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return errors.New("could not confirm the server stopped. Check lynk server list")
+			return node.Fix("server_problem", "could not confirm the server stopped", "lynk server list", false)
 		case <-time.After(100 * time.Millisecond):
 			current := processes(ctx)
 			if len(current) == 0 {

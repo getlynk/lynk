@@ -35,6 +35,18 @@ export const line = (title, text, actions = '') =>
 export const button = (label, action, value) =>
   `<button type="button" class="sb" data-action="${action}" data-value="${e(JSON.stringify(value ?? ''))}">${e(label)}</button>`;
 export const run = (label, argv, machine, project) => button(label, 'run', { argv, machine, project });
+// Only offer complete, single commands. Never interpret shell syntax or copy
+// the input, password or delivery of the previous request into a new one.
+export function follow(step, request = {}) {
+  const { command, ask } = step;
+  if (typeof command !== 'string' || !/^lynk [a-z]+ [a-z-]+( [a-z0-9_./-]+)*$/.test(command)) return '';
+  const [, noun, verb, ...args] = command.split(' ');
+  if (['join', 'setup', 'uninstall', 'recover', 'open', 'publish', 'set'].includes(verb)) return '';
+  if (['db', 'env'].includes(noun) && !request.project) return '';
+  if (args.includes('--new-secret') || args.includes('-')) return '';
+  return button(command, 'follow', { argv: [noun, verb, ...args], machine: request.machine, project: request.project, ask });
+}
+
 export const files = list =>
   (Array.isArray(list) ? list : Object.entries(list || {}).map(([name, text]) => ({ name, text })))
     .map(f => `<details><summary>${e(f.name)}</summary><pre>${e(f.text)}</pre></details>`)
@@ -87,7 +99,7 @@ const lookAfter = (argv = []) =>
       : 'Check the hook before trying again. If you did not see its secret, make a new one.';
 
 export async function execute(request, report = () => {}) {
-  const limit = request.argv?.[0] === 'hook' && request.argv[1] === 'show' ? 6 << 20 : 2_000_000;
+  const limit = ['hook show', 'site tools'].includes(request.argv?.slice(0, 2).join(' ')) ? 6 << 20 : 2_000_000;
   let out = '',
     errors = '',
     exit;
@@ -99,7 +111,10 @@ export async function execute(request, report = () => {}) {
           headers: { 'X-Lynk': '1', 'Content-Type': 'application/json' },
           body: JSON.stringify(request),
         }));
-    if (!response.ok) throw Error(await response.text());
+    if (!response.ok) {
+      const problem = JSON.parse(response.headers.get('X-Lynk-Problem') || '{}');
+      return { ok: false, text: await response.text(), next: problem.next };
+    }
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let tail = '';
     for (;;) {
@@ -172,12 +187,37 @@ function editor(title, html, build, submit = 'Save', success) {
     status.textContent = update ? 'LYNK restarts…' : 'Running…';
     log.textContent = '';
     const hookEdit = req.argv[0] === 'hook' && ['add', 'set', 'public', 'private'].includes(req.argv[1]);
-    const response = await execute(req, (chunk, err) => {
-      if (!hookEdit && !req.argv.includes('--password') && (!req.argv.includes('--json') || err))
+    // Keep streaming and one-time output in text mode. For ordinary actions
+    // ask the CLI for the error and its remedies in the same request.
+    const json = req.argv.includes('--json');
+    const wrap = !req.copy && !json && !update && !hookEdit && !req.argv.includes('--password') &&
+      !['logs', 'run', 'watch', 'settings'].includes(req.argv[1]);
+    const end = req.argv.indexOf('--');
+    const argv = [...req.argv];
+    if (wrap) argv.splice(end < 0 ? argv.length : end, 0, '--json');
+    const request = wrap ? { ...req, argv } : req;
+    const response = await execute(request, (chunk, err) => {
+      if (!hookEdit && !req.argv.includes('--password') && (!(wrap || json) || err))
         log.textContent = (log.textContent + chunk).slice(-80000);
       log.scrollTop = log.scrollHeight;
     });
     if (!form.isConnected) return;
+    let next = (response.next || []).map(step => follow(step, req)).filter(Boolean);
+    if ((wrap || json) && response.out) {
+      try {
+        const answer = JSON.parse(response.out);
+        if (Array.isArray(answer.next)) next = answer.next.map(step =>
+          follow(step, req) || (step?.command ? `<code>${e(step.command)}</code>` : '')
+        ).filter(Boolean);
+        if (wrap || answer.error) {
+          response.out = answer.error || (answer.text || []).join('\n');
+          response.text = response.errors + response.out;
+          log.textContent = response.text;
+        }
+      } catch {
+        if (wrap) log.textContent = response.text;
+      }
+    }
     for (const input of form.querySelectorAll('[type=password]')) input.value = '';
     send.disabled = false;
     if (update && (response.ok || response.exit == null || response.exit === 3)) {
@@ -211,6 +251,7 @@ function editor(title, html, build, submit = 'Save', success) {
     if (!response.ok && !(response.exit === 3 && (req.argv[1] === 'domain' || hookEdit && success))) {
       status.textContent = response.exit == null ? 'Could not run' : 'Exit ' + response.exit;
       log.textContent = response.text;
+      if (next.length) status.insertAdjacentHTML('beforeend', group(...next));
       send.disabled = false;
       return;
     }
@@ -250,7 +291,7 @@ function editor(title, html, build, submit = 'Save', success) {
   return form;
 }
 
-function start(req, label) {
+function start(req, label, ask = false) {
   const [noun, verb, name] = req.argv;
   const addressChange = noun === 'hook' && ['public', 'private'].includes(verb);
   if (noun === 'site' && verb === 'rm' && !req.argv.includes('--gone'))
@@ -264,14 +305,15 @@ function start(req, label) {
       v => (v.data === 'delete' ? order('site', 'rm', name, '--data') : req),
       'Confirm'
     );
-  const risky =
+  const risky = ask || (
     (['rm', 'reset', 'refresh', 'restore', 'rollback', 'undo', 'hub', 'public', 'clean', 'update'].includes(
       req.argv[1]
     ) ||
       (verb === 'backup' && req.argv.includes('--rm')) ||
       (noun === 'hook' && ['run', 'private'].includes(verb)) ||
       (noun === 'work' && verb === 'retry')) &&
-    !req.argv.includes('--dry-run');
+    !req.argv.includes('--dry-run')
+  );
   const lost =
     req.argv[1] === 'rm' &&
     {
@@ -284,6 +326,7 @@ function start(req, label) {
       hook: req.argv.includes('--gone')
         ? 'LYNK will remove the hook, readme and secret. The old machine keeps any waiting deliveries and may run them until it learns of the change.'
         : 'LYNK will remove the hook, readme and secret. Waiting deliveries will stay in history without running.',
+      task: 'Apps will lose access to this task. Threads already started can still finish.',
       work: 'The same key can start another agent. If the repository is isolated, it will be deleted too.',
       posthog: 'LYNK will forget this connection and its saved API key. The project stays in PostHog.',
     }[req.argv[0]];
@@ -294,10 +337,12 @@ function start(req, label) {
     'work retry': 'Check T3 Code first. If the agent already started, two agents may work on the same task.',
     'site clean':
       'What restores and moves kept on that machine will be deleted for good. The data of the running site stays.',
-    'site backup': 'This backup will be deleted for good.',
+    'site backup': req.argv.includes('--rm')
+      ? 'This backup will be deleted for good.'
+      : 'The site may stop briefly while its data is copied.',
     'site restore': 'The data goes back to how it was before the interrupted restore.',
   }[noun + ' ' + verb];
-  const say = about && risky ? about : '';
+  const say = risky ? about || (ask ? 'This can destroy or take over something. Check the command before continuing.' : '') : '';
   const form = editor(
     lost ? 'Remove ' + (req.argv[2] || 'this worktree copy') + '?' : noun === 'work' ? label + ' ' + name + '?' : label,
     lost
@@ -408,6 +453,44 @@ function savedHook(response, name, verify, showAddress = false) {
       }
     };
   }
+}
+
+function task(name) {
+  const x = thing('task:' + name) || {};
+  const form = editor(
+    name ? 'Edit task' : 'Create a task',
+    nameField(name, !!name) +
+      area('Owner’s instructions', 'prompt', x.prompt, required, 5) +
+      select('Kind', 'kind', [['text', 'Locked text'], ['agent', 'Full agent in a worktree']], x.kind) +
+      select('Project for a full agent', 'project', [['', 'Choose a project'], ...s.projects.map(p => p.name)], x.project) +
+      '<p>A full agent can change files and use tools. Only private sites can ask for one.</p>' +
+      area('Sites · one name per line', 'sites', x.sites?.join('\n'), '', 2) +
+      '<p>Publish a container again to give it the site key.</p>' +
+      field('Starts in 24 hours', 'limit', x.a_day || 50, 'type="number" required min="1"') +
+      field('Timeout', 'timeout', x.timeout || '20m', required) +
+      field('Provider/model (optional)', 'model', x.model) +
+      area('Answer shape · JSON Schema (optional)', 'shape', x.shape),
+    v => ({
+      argv: [
+        'task', name ? 'set' : 'add', name || v.name, '--prompt', '-', '--kind', v.kind,
+        '--project', v.project || '', '--a-day', v.limit, '--timeout', v.timeout, '--model', v.model,
+        '--shape', v.shape.trim() ? 'json:' + v.shape.trim() : '', ...list('site', v.sites, x.sites),
+      ],
+      stdin: v.prompt,
+    }),
+    name ? 'Save' : 'Create'
+  );
+  const f = form.elements;
+  const update = () => {
+    f.project.required = f.kind.value === 'agent';
+    f.project.disabled = f.project.closest('label').hidden = !f.project.required;
+    form.oninput();
+  };
+  f.kind.onchange = () => {
+    f.timeout.value = f.kind.value === 'agent' ? '4h' : '20m';
+    update();
+  };
+  update();
 }
 
 function hook(name) {
@@ -675,13 +758,13 @@ function site() {
     .flatMap(t => (t.ports || []).map(port => [t.machine + ':' + port, t.name + ' · ' + t.machine + ':' + port]));
   function publish(v) {
     const server = v.server?.split(':');
-    const machine = v.source === 'Server' ? server?.[0] : v.from;
-    const src =
-      v.source === 'Project'
-        ? s.looks[machine]?.parts.projects?.[v.project]?.dir
-        : v.source === 'Folder'
-          ? v.folder
-          : server[1];
+    const repo = v.source === 'Repository';
+    const machine = repo ? s.network.hub : v.source === 'Server' ? server?.[0] : v.from;
+    let src = v.folder;
+    if (repo) src = v.repository;
+    if (v.source === 'Server') src = server[1];
+    if (v.source === 'Project') src = s.looks[machine]?.parts.projects?.[v.project]?.dir;
+    if (!repo && /^[\w.-]+\/[\w.-]+$/.test(src)) src = './' + src;
     return {
       machine,
       argv: [
@@ -689,6 +772,7 @@ function site() {
         'publish',
         v.name,
         src || '',
+        ...flag('dir', repo && (v.dir || '.')),
         ...flag('on', v.source === 'Server' ? machine : v.on),
         ...(v.access === 'Public' ? ['--public'] : []),
       ],
@@ -699,11 +783,14 @@ function site() {
     nameField() +
       select('Source', 'source', [
         'Folder',
+        'Repository',
         ...(s.projects.length ? ['Project'] : []),
         ...(servers.length ? ['Server'] : []),
       ]) +
       select('Source machine', 'from', names(), s.network.hub) +
       field('Folder', 'folder', '', required) +
+      field('Repository without credentials', 'repository', '', 'placeholder="OWNER/REPO#branch or Git address"') +
+      field('Folder in repository (optional)', 'dir', '', 'placeholder="."') +
       select(
         'Project',
         'project',
@@ -729,16 +816,29 @@ function site() {
         line('Upload', bytes(p.upload || 0)) +
         files(p.files) +
         (p.warnings || []).map(w => `<p class="warn">${e(w)}</p>`).join('');
-      editor('Publish ' + v.name, markup + '<div id="progress"></div>', () => publish(v), 'Publish');
+      const req = publish({ ...v, on: p.machine || v.on });
+      const trust = data.code === 'repo_not_trusted';
+      if (trust) req.argv.push('--trust');
+      const warning = trust ? `<p class="warn">${e(data.next[0].why)}</p>` : '';
+      editor(
+        'Publish ' + v.name,
+        markup + warning + '<div id="progress"></div>',
+        () => req,
+        trust ? 'Trust and publish' : 'Publish'
+      );
       $('#progress').dataset.site = v.name;
     }
   );
   const f = form.elements;
   f.source.onchange = () => {
-    for (const k of ['folder', 'project', 'server', 'on', 'from']) {
-      const hidden = k === 'on' || k === 'from' ? f.source.value === 'Server' : k !== f.source.value.toLowerCase();
+    const source = f.source.value.toLowerCase();
+    for (const k of ['folder', 'repository', 'dir', 'project', 'server', 'on', 'from']) {
+      let hidden = k !== source;
+      if (k === 'dir') hidden = source !== 'repository';
+      if (k === 'on') hidden = source === 'server';
+      if (k === 'from') hidden = source === 'server' || source === 'repository';
       f[k].closest('label').hidden = hidden;
-      f[k].required = !hidden && k !== 'on';
+      f[k].required = !hidden && !['on', 'dir'].includes(k);
     }
     const missing = f.source.value === 'Project' && !s.looks[f.from.value]?.parts.projects?.[f.project.value];
     f.project.setCustomValidity(missing ? 'Choose a machine that has this project.' : '');
@@ -1062,6 +1162,38 @@ export function renameArtifact(item) {
     order('artifact', 'rename', item.key, v.title)
   );
 }
+async function siteTools(panel, x, args = []) {
+  panel.textContent = args.length ? 'Saving…' : 'Checking the app…';
+  const result = await execute(order('site', 'tools', x.name, ...args, '--json'));
+  if (!panel.isConnected) return;
+  if (args.length && result.ok) return siteTools(panel, x);
+  const reply = result.out ? JSON.parse(result.out) : {};
+  const rows = reply.tools || (x.tools || []).map(tool => ({ tool, state: 'saved' }));
+  panel.innerHTML = result.ok
+    ? '<p>Allow only read-only lookups you trust. Every agent can use them.</p>'
+    : `<p role="alert">${e(reply.error || result.text)}</p>`;
+  if (result.ok && !rows.length) panel.insertAdjacentHTML('beforeend', '<small>No lookups offered.</small>');
+  for (const { tool, state, hash, saved } of rows) {
+    const row = document.createElement('div');
+    row.className = 'entry';
+    const description = t => `<small>${e(t.about)}</small><pre>${e(JSON.stringify(JSON.parse(t.input), null, 2))}</pre>`;
+    row.innerHTML = `<div><b>${e(tool.name)} · ${e(state)}</b>${description(tool)}` +
+      (saved ? `<b>Previously allowed</b>${description(saved)}` : '') + '</div>';
+    const add = (label, ...args) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sb';
+      b.textContent = label;
+      b.onclick = () => siteTools(panel, x, args);
+      row.append(b);
+    };
+    if (state === 'offered' || state === 'changed')
+      add(state === 'changed' ? 'Allow change' : 'Allow', '--allow', tool.name, '--expect', hash);
+    if (state !== 'offered') add('Remove', '--deny', tool.name);
+    panel.append(row);
+  }
+}
+
 const actions = {
   machineSettings: m => {
     const groups = Object.entries(m.watch || {});
@@ -1112,10 +1244,12 @@ const actions = {
       }
     );
   },
-  siteSettings: x =>
-    editor(
+  siteSettings: x => {
+    const form = editor(
       'Site settings',
       field('Health path', 'health', x.health) +
+        (x.public ? '<small>Visitor identity is available on private sites only.</small>' :
+          select('Tell the app whose device is visiting', 'who', [['off', 'Off'], ['on', 'On']], x.who ? 'on' : 'off')) +
         more(
           field('Service', 'service', x.service) +
             field('Container port', 'port', x.inner_port) +
@@ -1127,12 +1261,14 @@ const actions = {
             ) +
             area('Required mounts', 'wait', (x.wait_for || []).join('\n')) +
             field('Longest startup wait', 'limit', x.wait || '10m')
-        ),
+        ) +
+        '<details><summary>Agent lookups</summary><div data-lookups></div></details>',
       v =>
         order(
           'site',
           'set',
           x.name,
+          ...flag('who', v.who),
           '--health',
           v.health,
           '--service',
@@ -1144,7 +1280,12 @@ const actions = {
           ...list('wait-for', v.wait, x.wait_for),
           ...(v.limit.trim() !== (x.wait || '10m') ? flag('wait', v.limit.trim()) : [])
         )
-    ),
+    );
+    const panel = $('[data-lookups]', form);
+    panel.parentElement.ontoggle = () => {
+      if (panel.parentElement.open) siteTools(panel, x);
+    };
+  },
   restore: async x => {
     const form = editor(
       'Restore ' + x.name,
@@ -1212,6 +1353,22 @@ const actions = {
 
   output: args => output(args),
   delivery: ([name, id]) => output(['hook', name, id], true),
+  task,
+  taskRun: name => {
+    const key = crypto.randomUUID();
+    editor(
+      'Try ' + name,
+      '<p>This starts a real agent. Only this window shows the answer.</p>' +
+        field('Key', 'key', key, required) +
+        field('Continue after key (optional)', 'after') +
+        area('Request', 'say') + area('Data from outside', 'data'),
+      v => ({
+        argv: ['task', 'run', name, '--key', v.key, ...flag('after', v.after), ...flag('say', v.say), '--data', '-', '--wait'],
+        stdin: v.data,
+      }),
+      'Run'
+    );
+  },
   hook,
   hookSecret: name =>
     editor(
@@ -1310,6 +1467,7 @@ const actions = {
         )
     ),
   run: start,
+  follow: ({ ask, ...req }, label) => start(req, label, ask),
   format,
   history,
   replay,

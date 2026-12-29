@@ -203,6 +203,7 @@ services:
       frontend:
         aliases: [files]
   worker:
+    env_file: .env
     stop_grace_period: 95s
     <<: *common
     profiles: [more]
@@ -214,12 +215,22 @@ configs:
 secrets:
   conf: {file: conf.txt}
 `)
-	s := Site{Name: "demo", Kind: "stack", Compose: "compose.yml", Service: "web", Inner: 80}
+	s := WithSalt(Site{Name: "demo", On: n.Name, Kind: "stack", Compose: "compose.yml", Service: "web", Inner: 80})
 	doc, e := manifest(t.Context(), n, &s, dir, "v1")
 	must(t, e)
 	services := doc["services"].(object)
 	web := services["web-v1"].(object)
 	db := services["db-v1"].(object)
+	for _, a := range []object{web, services["worker-v1"].(object)} {
+		b, err := json.Marshal(a)
+		must(t, err)
+		if !strings.Contains(string(b), appFile(n, s.Name)) || !strings.Contains(string(b), n.Me().Host) || strings.Contains(string(b), Key(n, s)) {
+			t.Fatal("missing or exposed site environment")
+		}
+	}
+	if db["env_file"] != nil {
+		t.Fatal("gave an unrelated service the site key")
+	}
 	if db["stop_grace_period"] != "60s" || services["worker-v1"].(object)["stop_grace_period"] != "95s" {
 		t.Fatalf("wrong stop grace periods %v %v", db["stop_grace_period"], services["worker-v1"].(object)["stop_grace_period"])
 	}

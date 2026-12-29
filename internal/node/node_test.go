@@ -84,6 +84,18 @@ func TestRunThere(t *testing.T) {
 			t.Fatal(target, code, err, errs.String())
 		}
 	}
+	var failed bytes.Buffer
+	code, err := one.Run(t.Context(), "two", node.Call{Argv: []string{"cron", "show", "--json"}}, nil, &failed, io.Discard)
+	var problem node.Problem
+	if err != nil || code != 2 || json.Unmarshal(failed.Bytes(), &problem) != nil || problem.Code != "missing" || len(problem.Next) != 1 || problem.Next[0].Command != "lynk cron show --help" {
+		t.Fatal(code, err, failed.String())
+	}
+	failed.Reset()
+	code, err = one.Run(t.Context(), "one", node.Call{Argv: []string{"project", "show", "--on", "two", "--json"}}, nil, &failed, io.Discard)
+	problem = node.Problem{}
+	if err != nil || code != 1 || json.Unmarshal(failed.Bytes(), &problem) != nil || problem.Code != "project_unknown" || len(problem.Next) != 1 || problem.Next[0].Command != "lynk project add REPO" {
+		t.Fatal(code, err, failed.String())
+	}
 	// A stand-in for the program, to see input, folder, order and a broken-off command.
 	script := two.Home + "/program"
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = wait ] && { echo waiting; sleep 60 & echo $! >pid; wait; }\npwd; cat; echo \"$LYNK_BY\" >&2; exit 7\n"), 0o700); err != nil {
@@ -93,11 +105,15 @@ func TestRunThere(t *testing.T) {
 	os.MkdirAll(two.Home+"/code/x", 0o700)
 	var out, errs bytes.Buffer
 	big := strings.Repeat("0123456789", 300_000)
-	code, err := one.Run(t.Context(), "two", node.Call{Argv: []string{"x"}, Dir: "code/x", By: "ann"}, strings.NewReader(big), &out, &errs)
+	code, err = one.Run(t.Context(), "two", node.Call{Argv: []string{"x"}, Dir: "code/x", By: "ann"}, strings.NewReader(big), &out, &errs)
 	if err != nil || code != 7 || !strings.HasSuffix(out.String(), "/two/code/x\n"+big) || errs.String() != "ann\n" {
 		t.Fatal(code, err, out.Len(), errs.String())
 	}
-	if _, err := one.Run(t.Context(), "two", node.Call{Argv: []string{"x"}, Dir: "code/none"}, nil, &out, &errs); err == nil || !strings.Contains(err.Error(), "two has no ~/code/none") {
+	if _, err = one.Run(t.Context(), "two", node.Call{Argv: []string{"x"}, Dir: "code/none"}, nil, &out, &errs); err == nil || !strings.Contains(err.Error(), "two has no ~/code/none") {
+		t.Fatal(err)
+	}
+	var peer *node.Failed
+	if !errors.As(err, &peer) || peer.Problem == nil || peer.Problem.Code != "project_missing" || peer.Problem.Next[0].Command != "lynk project sync --on two" {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -257,7 +273,7 @@ func TestPauseWrites(t *testing.T) {
 	// A restart must not open it: the new hub may work already.
 	w.Stop("one")
 	one = w.Start("one", nil)
-	if err := save("x"); err == nil || !strings.Contains(err.Error(), "moving") {
+	if err := save("x"); err == nil || !strings.Contains(err.Error(), "moving") || node.Explain(err) == nil || node.Explain(err).Code != "hub_paused" || !node.Explain(err).Later {
 		t.Fatal(err)
 	}
 	if err := errors.Join(one.ResumeWrites(), save("again")); err != nil {

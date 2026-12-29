@@ -23,6 +23,7 @@ import (
 const journal = "journal.json"
 
 type restoreRecord struct {
+	Update    *upgrade `json:",omitempty"`
 	Step      string
 	Static    bool
 	Move      bool
@@ -93,6 +94,9 @@ func (j *job) commit(r restoreRecord) error {
 			return err
 		}
 		j.live = *r.Next
+		if err := j.applyUpgrade(r.Update); err != nil {
+			return err
+		}
 	}
 	if err := j.closed(r); err != nil {
 		return err
@@ -289,7 +293,7 @@ func gone(c *cli.Ctx, f settings.Files, s Site, q request) error {
 			if now.Data[key] != q.Base {
 				return nil, errors.New("site changed")
 			}
-			return map[string]string{key: ""}, nil
+			return removed(now, s.Name), nil
 		})
 		if err == nil {
 			c.Say("Forgot %s. Kept all data on %s.", s.Name, s.On)
@@ -309,7 +313,7 @@ func gone(c *cli.Ctx, f settings.Files, s Site, q request) error {
 		return e
 	}
 	if len(copies) == 0 {
-		return errors.New("no backup found. Use site show")
+		return cli.Fix("backup_missing", "no backup found", "lynk site show "+s.Name, false)
 	}
 	found := false
 	for _, v := range copies {
@@ -324,7 +328,7 @@ func gone(c *cli.Ctx, f settings.Files, s Site, q request) error {
 		}
 	}
 	if !found {
-		return errors.New("no matching intact backup. Check site show")
+		return cli.Fix("backup_missing", "no matching intact backup", "lynk site show "+s.Name, false)
 	}
 	old := s.On
 	var spec backupSpec
@@ -463,6 +467,7 @@ func (j *job) recoverBackup(ctx context.Context, target *Site, q request) error 
 		return errors.New("backup version differs. Publish the source again")
 	}
 	j.st.Versions = []Version{v.Version}
+	j.movedFolders(v.Left)
 	stopped := s
 	stopped.Stopped = time.Now()
 	paths := j.folders(s, false)
@@ -470,7 +475,7 @@ func (j *job) recoverBackup(ctx context.Context, target *Site, q request) error 
 	if exists(marker) {
 		var filled map[string]string
 		if read(marker, &filled) != nil || !maps.Equal(paths, filled) {
-			return errors.New("backup already restored to different folders. Retry with the original --data paths")
+			return node.Fix("backup_folders", "backup already restored to different folders. Retry with the original --data paths", "lynk site show "+s.Name, false)
 		}
 	} else {
 		if e := j.restore(ctx, stopped, q); e != nil {
@@ -579,7 +584,7 @@ func (j *job) resolve(ctx context.Context, s Site) {
 			return
 		}
 		if r.Move || r.Spec == settings.Encode(current) {
-			if r.Next != nil && !slices.ContainsFunc(j.st.Versions, func(v Version) bool { return v.N == r.Next.Version }) {
+			if r.Update == nil && r.Next != nil && !slices.ContainsFunc(j.st.Versions, func(v Version) bool { return v.N == r.Next.Version }) {
 				var saved release
 				if read(filepath.Join(j.version(r.Next.Version), "version.json"), &saved) == nil {
 					j.st.Versions = append(j.st.Versions, saved.Version)

@@ -121,6 +121,21 @@ type Hook struct {
 	Readme  string   `yaml:"-" json:"readme"` // hooks/NAME.md
 }
 
+// Task is tasks/NAME.yaml: something an app, a cron or a script may ask an agent for, by name. The owner writes the
+// instructions once, in tasks/NAME.md. Who asks sends only the details, and gets a checked answer back.
+type Task struct {
+	Name    string   `yaml:"-" json:"name"`
+	Kind    string   `yaml:"kind" json:"kind"`                           // text: locked, it can only write an answer. agent: a full agent in a project
+	Project string   `yaml:"project,omitempty" json:"project,omitempty"` // agent only
+	Model   string   `yaml:"model,omitempty" json:"model,omitempty"`     // PROVIDER/MODEL
+	Shape   string   `yaml:"shape,omitempty" json:"shape,omitempty"`     // JSON Schema of the answer. None: {"text": "..."}
+	Timeout string   `yaml:"timeout,omitempty" json:"timeout,omitempty"` // after it the answer is no longer waited for
+	Sites   []string `yaml:"sites,omitempty" json:"sites,omitempty"`     // sites that may ask by themselves
+	ADay    int      `yaml:"a_day,omitempty" json:"a_day,omitempty"`     // answers in 24 hours, default 50
+	Paused  bool     `yaml:"paused,omitempty" json:"paused"`
+	Prompt  string   `yaml:"-" json:"prompt"` // tasks/NAME.md
+}
+
 // PostHog is posthog/NAME.yaml: a project at PostHog. Its key is in the vault.
 type PostHog struct {
 	Name    string `yaml:"-" json:"name"`

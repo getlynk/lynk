@@ -87,7 +87,10 @@ func Asker(n *node.Node, r *http.Request) (ip string, hosts bool, err error) {
 	if !tail(ip) {
 		return "", false, errors.New("no tailnet address from the gateway")
 	}
-	f := n.Settings()
+	return ip, stranger(r.Context(), n.Settings(), ip, ""), nil
+}
+
+func stranger(ctx context.Context, f settings.Files, ip, device string) bool {
 	var strangers []settings.Machine // they run containers that may not reach the controls
 	for _, s := range All(f) {
 		m, _ := f.Machine(s.On)
@@ -100,22 +103,25 @@ func Asker(n *node.Node, r *http.Request) (ip string, hosts bool, err error) {
 	}
 	for _, m := range strangers {
 		if hostIP(m.Address) == ip {
-			return ip, true, nil
+			return true
 		}
 	}
 	// A machine's second tailnet address must not bypass the page check.
-	if strings.Contains(ip, ":") {
-		_, device, e := Who(r.Context(), ip)
-		if e != nil {
-			return ip, true, nil
+	if device == "" && strings.Contains(ip, ":") {
+		var e error
+		_, device, e = Who(ctx, ip)
+		if e != nil || device == "" {
+			return true
 		}
+	}
+	if device != "" {
 		for _, m := range strangers {
-			if device == m.Name || device == strings.Split(m.Host, ".")[0] {
-				return ip, true, nil
+			if strings.EqualFold(device, m.Name) || strings.EqualFold(device, strings.Split(m.Host, ".")[0]) {
+				return true
 			}
 		}
 	}
-	return ip, false, nil
+	return false
 }
 
 type identity struct {
@@ -143,6 +149,7 @@ func Who(ctx context.Context, ip string) (login, device string, err error) {
 		UserProfile struct{ LoginName string }
 		Node        struct {
 			Name     string
+			Tags     []string
 			Hostinfo struct{ Hostname string }
 		}
 	}
@@ -150,6 +157,9 @@ func Who(ctx context.Context, ip string) (login, device string, err error) {
 		return "", "", err
 	}
 	login, device = w.UserProfile.LoginName, strings.Split(w.Node.Name, ".")[0]
+	if len(w.Node.Tags) != 0 || login == "tagged-devices" {
+		login = ""
+	}
 	if device == "" {
 		device = w.Node.Hostinfo.Hostname
 	}
@@ -165,7 +175,9 @@ type route struct {
 	Root, Target, Password, PublicName, Gateway string
 	Forward, Tunnel, Control                    bool
 	Dial, PageToken                             string
-	Hooks                                       bool `json:",omitempty"`
+	Hooks                                       bool   `json:",omitempty"`
+	Who                                         string `json:",omitempty"`
+	Apps                                        bool   `json:",omitempty"`
 	transport                                   *http.Transport
 }
 
@@ -224,13 +236,78 @@ func (h route) confirm(ctx context.Context) bool {
 	}
 	return v.ok
 }
+
+// URL.Path is already decoded once. Some upstream routers decode it again.
+func reservedPath(p string) bool {
+	for range 5 {
+		p = strings.ReplaceAll(p, "\\", "/")
+		for _, candidate := range []string{p, path.Clean("/" + p)} {
+			first, _, _ := strings.Cut(strings.TrimLeft(candidate, "/"), "/")
+			if strings.EqualFold(first, ".lynk") {
+				return true
+			}
+		}
+		next, err := url.PathUnescape(p)
+		if err != nil || next == p {
+			return false
+		}
+		p = next
+	}
+	return true
+}
+
+func (h route) identify(out *http.Request, ip string) {
+	for _, headers := range []http.Header{out.Header, out.Trailer} {
+		for name := range headers {
+			switch strings.ToLower(strings.ReplaceAll(name, "_", "-")) {
+			case "x-lynk-user", "x-lynk-device", "x-lynk-time", "x-lynk-sign":
+				delete(headers, name)
+			}
+		}
+	}
+	if h.Who == "" || h.Forward || h.PublicName != "" || !tail(ip) {
+		return
+	}
+	n, err := node.OpenAt(h.Home)
+	if err != nil {
+		return
+	}
+	f := n.Settings()
+	s, err := Get(f, h.Who)
+	key := Key(n, s)
+	if err != nil || !s.Who || s.Public || !active(s) || s.On != n.Name || key == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(out.Context(), 500*time.Millisecond)
+	defer cancel()
+	user, device, err := Who(ctx, ip)
+	if err != nil || user == "" || device == "" || stranger(ctx, f, ip, device) {
+		return
+	}
+	stamp := strconv.FormatInt(time.Now().Unix(), 10)
+	mac := hmac.New(sha256.New, []byte(key))
+	fmt.Fprintf(mac, "%s\n%s\n%s\n%s\n%s\n%s", stamp, user, device, out.Method, out.Host, out.URL.RequestURI())
+	out.Header.Set("X-Lynk-User", user)
+	out.Header.Set("X-Lynk-Device", device)
+	out.Header.Set("X-Lynk-Time", stamp)
+	out.Header.Set("X-Lynk-Sign", hex.EncodeToString(mac.Sum(nil)))
+}
+
 func (h route) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Handler) error {
+	if h.Apps {
+		ask(h.Home, w, r)
+		return nil
+	}
 	if h.Hooks {
 		via := hook.Private
 		if h.PublicName != "" {
 			via = hook.Domain
 		}
 		hook.Handler(h.Home, via).ServeHTTP(w, r)
+		return nil
+	}
+	if !h.Control && reservedPath(r.URL.Path) {
+		http.NotFound(w, r)
 		return nil
 	}
 	ip := hostIP(r.RemoteAddr)
@@ -327,6 +404,7 @@ func (h route) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Han
 			out.Host = r.Host
 		}
 		if !h.Control {
+			h.identify(out, ip)
 			var keep []string
 			for c := range strings.SplitSeq(strings.Join(out.Header.Values("Cookie"), ";"), ";") {
 				c = strings.TrimSpace(c)
@@ -411,7 +489,7 @@ func config(n *node.Node) ([]byte, error) {
 			listen = append(listen, net.JoinHostPort(address, fmt.Sprint(port)))
 		}
 		server := object{"listen": listen, "routes": []object{rule(host, h)}, "automatic_https": object{"disable_redirects": true}}
-		if h.Hooks {
+		if h.Hooks || h.Apps {
 			server["max_header_bytes"] = hook.HeaderLimit
 			server["read_header_timeout"] = "10s"
 		}
@@ -426,6 +504,9 @@ func config(n *node.Node) ([]byte, error) {
 	}
 	if localHooks(f, n.Name) {
 		private(hook.PrivatePort, route{Hooks: true, Home: n.Home})
+	}
+	if slices.ContainsFunc(All(f), func(s Site) bool { return s.On == n.Name && (len(s.Tools) > 0 || MayAsk(f, s, "")) }) {
+		private(AppPort, route{Apps: true, Home: n.Home})
 	}
 	var public []object
 	for _, s := range All(f) {
@@ -457,6 +538,8 @@ func config(n *node.Node) ([]byte, error) {
 			if s.Public {
 				h.PublicName = publicName(f, s)
 				h.Gateway = hostIP(gateway.Address)
+			} else if s.Who {
+				h.Home, h.Who = n.Home, s.Name
 			}
 			private(s.Port, h)
 		}

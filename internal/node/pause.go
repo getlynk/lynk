@@ -285,7 +285,7 @@ func (d *Daemon) receiveTerm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := d.Follow(r.Context(), f, true); err != nil {
-		http.Error(w, err.Error(), 409)
+		Reject(w, err, 409)
 		return
 	}
 	Reply(w, true)

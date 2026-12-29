@@ -238,4 +238,12 @@ CREATE TABLE work (
 ) STRICT;
 CREATE UNIQUE INDEX work_latest ON work(key) WHERE latest;
 CREATE INDEX work_started ON work(started);
+`, `
+CREATE TABLE task_runs (
+ id TEXT PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, task TEXT NOT NULL,
+ started INTEGER NOT NULL, ended INTEGER, parent TEXT UNIQUE, record TEXT NOT NULL,
+ input TEXT, answer TEXT, UNIQUE(scope,key)
+) STRICT;
+CREATE INDEX task_day ON task_runs(task,started);
+CREATE INDEX task_due ON task_runs(ended);
 `}

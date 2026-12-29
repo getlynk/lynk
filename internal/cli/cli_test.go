@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/settings"
 )
 
 var got *Ctx
@@ -96,6 +98,56 @@ func TestAnswers(t *testing.T) {
 	for _, line := range []string{"", "cron", "cron add --help", "help cron", "cron help", "--version"} {
 		if code, out, _ := try(t, fine, strings.Fields(line)...); code != 0 || out == "" {
 			t.Fatal(line, code, out)
+		}
+	}
+}
+
+func TestProblems(t *testing.T) {
+	for _, tc := range []struct{ line, code, next string }{
+		{"cron status batch", "unknown_command", "lynk cron show --help"},
+		{"jobs ls", "unknown_command", "lynk cron list"},
+		{"cron add --wehn", "unknown_option", "lynk cron add --help"},
+		{"cron show", "missing", "lynk cron show --help"},
+		{"cron add x --when", "missing", "lynk cron add --help"},
+		{"env share a b --days x", "bad_value", "lynk env share --help"},
+	} {
+		exit, out, _ := try(t, fine, append(strings.Fields(tc.line), "--json")...)
+		var v Problem
+		if json.Unmarshal([]byte(out), &v) != nil || exit != 2 || v.Code != tc.code || len(v.Next) != 1 || v.Next[0].Command != tc.next {
+			t.Errorf("%s: %d %s", tc.line, exit, out)
+		}
+	}
+	for _, tc := range []struct {
+		err   error
+		code  string
+		later bool
+	}{
+		{node.ErrAway, "machine_away", true}, {node.ErrPaused, "hub_paused", true}, {&settings.Conflict{Paths: []string{"network.yaml"}}, "settings_conflict", false}, {&node.Failed{Status: 429}, "daily_limit", true},
+	} {
+		exit, out, _ := try(t, func(c *Ctx) error { return fmt.Errorf("wrapped: %w", tc.err) }, "cron", "list", "--json")
+		var v Problem
+		if json.Unmarshal([]byte(out), &v) != nil || exit != 1 || v.Code != tc.code || v.Later != tc.later {
+			t.Errorf("%s: %d %s", tc.code, exit, out)
+		}
+	}
+	const cmd = "lynk work retry batch"
+	for _, msg := range []string{"check first", "check first before " + cmd} {
+		_, _, log := try(t, func(c *Ctx) error { return Fix("work_problem", msg, cmd, true) }, "cron", "list")
+		if strings.Count(log, cmd) != 1 || !strings.Contains(log, "Ask first") {
+			t.Fatal(log)
+		}
+	}
+	for _, want := range []int{0, 3} {
+		exit, out, _ := try(t, func(c *Ctx) error {
+			c.Next(cmd, "may start a second agent", true)
+			if want == 3 {
+				c.Attention()
+			}
+			return nil
+		}, "cron", "list", "--json")
+		var v struct{ Next []Next }
+		if json.Unmarshal([]byte(out), &v) != nil || exit != want || len(v.Next) != 1 || !v.Next[0].Ask || v.Next[0].Command != cmd {
+			t.Fatal(exit, out)
 		}
 	}
 }

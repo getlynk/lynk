@@ -342,7 +342,7 @@ func update(c *cli.Ctx) error {
 				c.Say("%s", e)
 			}
 			c.Attention()
-			c.Say("Check %s with lynk machine doctor %s", name, name)
+			c.Next("lynk machine doctor "+name, "Check "+name+".", false)
 		}
 	}
 	if !c.Has("--check") && c.Text("id") == "" {

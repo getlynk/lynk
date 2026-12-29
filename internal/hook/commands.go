@@ -100,7 +100,7 @@ func validate(f settings.Files, h settings.Hook) error {
 	case Funnel:
 		at := f.Network().Funnel
 		if at == nil || at.Port != 443 && at.Port != 10000 {
-			return errors.New("set up Funnel with lynk hook public")
+			return cli.Fix("funnel_needed", "set up Funnel first", "lynk hook public "+h.Name, true)
 		}
 		_, err := f.Machine(at.On)
 		return err
@@ -293,7 +293,7 @@ func edit(c *cli.Ctx, verb string) error {
 	old, err := f.Hook(name)
 	if verb == "add" {
 		if !errors.Is(err, settings.ErrNone) {
-			return errors.New("that hook already exists. Use lynk hook set")
+			return cli.Fix("already_exists", "that hook already exists", "lynk hook set "+name, false)
 		}
 		old = settings.Hook{Name: name}
 	} else if err != nil {
@@ -408,7 +408,7 @@ func edit(c *cli.Ctx, verb string) error {
 		if made && !c.JSON {
 			c.Say("Secret (shown once)  %s", secret.Current)
 		} else if made {
-			c.Note("JSON leaves out the secret. To see a new one, use lynk hook set %s --new-secret without --json.", name)
+			c.Next("lynk hook set "+name+" --new-secret", "JSON leaves out the secret. Run without --json to replace it.", true)
 		}
 	}
 	if public && h.Via == Funnel && network.Funnel.Port == 10000 {
@@ -446,12 +446,12 @@ func drain(c *cli.Ctx, f settings.Files, old, h settings.Hook, remove bool) (set
 			return f, false, 0, nil
 		}
 		if err == nil {
-			err = errors.New("the old machine is online. Repeat without --gone")
+			err = c.Gone("hook", nil)
 		}
 		return f, false, 0, err
 	}
-	if errors.Is(err, node.ErrAway) {
-		return f, false, 0, fmt.Errorf("%w. If the machine is gone for good, add --gone", err)
+	if errors.Is(err, node.ErrAway) && (remove || c.Has("machine")) {
+		return f, false, 0, c.Gone("hook", err)
 	}
 	if err != nil {
 		return f, false, 0, err
@@ -500,7 +500,7 @@ func undo(c *cli.Ctx, f settings.Files, old settings.Hook, paused bool, cause er
 		defer cancel()
 		_, err := c.Node.SaveFrom(ctx, settings.Change{Base: f.Rev, By: c.By, Why: "Undo pause of " + old.Name, Files: map[string]string{"hooks/" + old.Name + ".yaml": settings.Encode(old)}})
 		if err != nil {
-			return fmt.Errorf("%w. Check whether %s is still paused with lynk hook show", cause, old.Name)
+			return &cli.Problem{Code: "hook_paused", Text: cause.Error() + ". Check whether " + old.Name + " is still paused", Err: cause, Next: []cli.Next{{Command: "lynk hook show " + old.Name}}}
 		}
 	}
 	return cause
@@ -645,7 +645,7 @@ func (q *queue) read(w http.ResponseWriter, req *http.Request) {
 			if ask.Follow != "" {
 				_ = enc.Encode(frame{Problem: "delivery replaced or no longer kept"})
 			} else {
-				http.Error(w, "no such run. Use a run id from lynk hook show", 404)
+				node.Reject(w, cli.Fix("run_missing", "no such run. Choose an ID", "lynk hook show "+ask.Hook, false), 404)
 			}
 			return
 		}
@@ -719,7 +719,7 @@ func manual(c *cli.Ctx, logs bool) error {
 	ask := readRequest{Hook: h.ID, ID: c.Text("--id")}
 	if !logs {
 		if h.Paused {
-			return fmt.Errorf("the hook is stopped. Start it with lynk hook start %s", h.Name)
+			return cli.Fix("hook_paused", "the hook is stopped", "lynk hook start "+h.Name, true)
 		}
 		d := Delivery{Hook: h.ID, ID: randomID(), At: time.Now(), Via: "run"}
 		if c.Has("--id") {

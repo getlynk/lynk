@@ -114,7 +114,7 @@ func change(verb string) func(*cli.Ctx) error {
 			current, e := f.PostHog(name)
 			if verb == "add" {
 				if e == nil {
-					return nil, fmt.Errorf("%s exists. Use lynk posthog set %s", name, name)
+					return nil, cli.Fix("already_exists", name+" exists", "lynk posthog set "+name, false)
 				}
 				if !errors.Is(e, settings.ErrNone) {
 					return nil, e
@@ -146,11 +146,12 @@ func change(verb string) func(*cli.Ctx) error {
 		}
 		if key != nil {
 			if e := project.SaveSecret(c, c.Node, path, key); e != nil {
-				return fmt.Errorf("could not save the key. Retry with lynk posthog set %s --key-file - (%w)", name, e)
+				return cli.Fix("posthog_key", fmt.Sprintf("could not save the key (%v)", e), "lynk posthog set "+name+" --key-file -", true)
 			}
 		}
 		c.Set("project", p)
-		c.Say("Saved %s. Check access with lynk posthog show %s.", name, name)
+		c.Say("Saved %s.", name)
+		c.Next("lynk posthog show "+name, "Check access.", false)
 		return nil
 	}
 }
@@ -174,7 +175,7 @@ func remove(c *cli.Ctx) error {
 	}
 	_, e = c.Node.SaveFrom(c, settings.Change{Base: f.Rev, By: c.By, Why: "Remove " + path, Files: map[string]string{path + ".yaml": ""}})
 	if e != nil {
-		return fmt.Errorf("the key was removed. Check lynk posthog list before retrying (%w)", e)
+		return cli.Fix("posthog_key", fmt.Sprintf("the key was removed. Check before retrying (%v)", e), "lynk posthog list", false)
 	}
 	c.Say("Removed %s and its saved key from LYNK.", name)
 	return nil

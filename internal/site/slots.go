@@ -179,9 +179,16 @@ func mounts(s *Site) error {
 	return mounted(*s)
 }
 func prepareImages(ctx context.Context, n *node.Node, s *Site, d *deployment, doc object) error {
+	if err := inspectImages(ctx, n, s, d, doc); err != nil {
+		return err
+	}
+	return openVolumes(ctx, n, s.Name, doc)
+}
+func inspectImages(ctx context.Context, n *node.Node, s *Site, d *deployment, doc object) error {
 	if err := mounts(s); err != nil {
 		return err
 	}
+	images := map[string]string{}
 	for key, raw := range doc["services"].(object) {
 		a := raw.(object)
 		image, _ := a["image"].(string)
@@ -191,6 +198,7 @@ func prepareImages(ctx context.Context, n *node.Node, s *Site, d *deployment, do
 				return e
 			}
 			image = strings.TrimSpace(out)
+			images[key] = image
 		}
 		inspect := func() (string, error) {
 			return docker.Output(ctx, n, "image", "inspect", "--format", "{{json .Config.Volumes}}", image)
@@ -215,29 +223,45 @@ func prepareImages(ctx context.Context, n *node.Node, s *Site, d *deployment, do
 				continue
 			}
 			host := managedPath(n, s.Name, "image", strings.TrimSuffix(key, "-"+d.Slot)+target)
-			if err = openFolder(host); err != nil {
-				return err
-			}
+
 			volumes = append(volumes, object{"type": "bind", "source": host, "target": target, "bind": object{"create_host_path": false}})
 		}
 		if len(volumes) > 0 {
 			a["volumes"] = volumes
 		}
-		for _, v := range volumes {
-			v, _ := v.(object)
-			host, _ := v["source"].(string)
-			target, _ := v["target"].(string)
-			if v["type"] == "bind" && strings.HasPrefix(host, n.Data("sites", s.Name, "data")+"/") {
-				if err = populate(ctx, n, image, target, host); err != nil {
-					return err
-				}
-			}
-		}
 		if a["build"] != nil {
 			d.Images = append(d.Images, image)
 		}
 	}
-	return node.WriteJSON(d.File, doc)
+	if err := node.WriteJSON(d.File, doc); err != nil {
+		return err
+	}
+	for key, image := range images {
+		doc["services"].(object)[key].(object)["image"] = image
+	}
+	return nil
+}
+
+func openVolumes(ctx context.Context, n *node.Node, name string, doc object) error {
+	for _, raw := range doc["services"].(object) {
+		a := raw.(object)
+		image, _ := a["image"].(string)
+		volumes, _ := a["volumes"].([]any)
+		for _, v := range volumes {
+			mount, _ := v.(object)
+			host, _ := mount["source"].(string)
+			target, _ := mount["target"].(string)
+			if mount["type"] == "bind" && strings.HasPrefix(host, n.Data("sites", name, "data")+"/") {
+				if err := openFolder(host); err != nil {
+					return err
+				}
+				if err := populate(ctx, n, image, target, host); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // populate gives a new data folder what the image has at that place, and its owner, as Docker does with a new volume.

@@ -91,7 +91,7 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 	case "add", "retry", "rm":
 		end, e := h.BeginWrite()
 		if e != nil {
-			http.Error(w, e.Error(), 503)
+			node.Reject(w, e, 503)
 			return
 		}
 		defer end()
@@ -108,22 +108,39 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrWorkLimit) {
-		http.Error(w, err.Error(), 429)
+		node.Reject(w, &node.Problem{Code: "daily_limit", Later: true, Text: err.Error()}, 429)
 		return
 	}
 	if errors.Is(err, store.ErrNotFound) {
-		http.Error(w, "no such work. Check lynk work list", 404)
+		node.Reject(w, node.Fix("work_missing", "no such work", "lynk work list", false), 404)
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		if errors.Is(err, store.ErrWorkChanged) {
+			err = node.Fix("work_changed", err.Error(), "lynk work show "+q.Key, false)
+		}
+		node.Reject(w, err, 400)
 		return
 	}
 	node.Reply(w, out)
 }
 
 func (h *hub) place(ctx context.Context, a attempt) (string, error) {
-	need := machine.Need{Group: "heavy", Only: a.Machine, Unfit: map[string]string{}}
+	p := Placement{Capability: takesWork, Only: a.Machine}
+	if a.SourceRoot == "" {
+		p.Project = a.Project
+	}
+	return p.Place(ctx, h.Daemon)
+}
+
+type Placement struct {
+	Capability, Project, Only, Prefer string
+	Claude                            bool
+}
+
+// Place checks support before choosing a machine. A continuation must stay on its machine.
+func (p Placement) Place(ctx context.Context, h *node.Daemon) (string, error) {
+	need := machine.Need{Group: "heavy", Only: p.Only, Unfit: map[string]string{}}
 	looks := h.Looks()
 	for _, m := range h.Settings().Machines() {
 		var facts machine.Facts
@@ -131,16 +148,26 @@ func (h *hub) place(ctx context.Context, a attempt) (string, error) {
 		var takes bool
 		l := looks[m.Name]
 		l.Part("projects", &projects)
-		co, ok := projects[a.Project]
+		co, ok := projects[p.Project]
 		switch {
 		case m.Groups["heavy"] == "deny":
 			need.Unfit[m.Name] = "heavy work turned off"
 		case !l.Part("machine", &facts) || !facts.T3.Running:
 			need.Unfit[m.Name] = "T3 Code is not running"
-		case !l.Part(takesWork, &takes):
+		case !l.Part(p.Capability, &takes) || !takes:
 			need.Unfit[m.Name] = "its LYNK is too old. Run lynk admin update there"
-		case a.SourceRoot == "" && (!ok || co.Problem != ""):
+		case p.Claude && facts.T3.Agents["claude"] != "ready" && facts.T3.Agents["claudeAgent"] != "ready":
+			need.Unfit[m.Name] = "Claude is not ready"
+		case p.Project != "" && (!ok || co.Problem != ""):
 			need.Unfit[m.Name] = "project not ready"
+		}
+	}
+	if p.Prefer != "" && p.Only == "" {
+		local := need
+		local.Group = ""
+		local.Only = p.Prefer
+		if choice, e := machine.Place(ctx, h.Node, local); e == nil {
+			return choice.Machine, nil
 		}
 	}
 	choice, err := machine.Place(ctx, h.Node, need)
@@ -166,21 +193,28 @@ func (h *hub) local(ctx context.Context, action string, q task) (attempt, error)
 
 // Search even peers that have not yet sent a look after a hub restore.
 func (h *hub) find(ctx context.Context, key string) (attempt, error) {
+	return FindReceipt(ctx, h.Node, func(ctx context.Context, name string) (attempt, error) {
+		return h.local(ctx, "receipt", task{Attempt: attempt{Work: Work{Key: key, Machine: name}}})
+	}, func(a attempt) string { return a.ID })
+}
+
+// FindReceipt checks for starts missing from a restored hub before spending another allowance.
+func FindReceipt[T any](ctx context.Context, n *node.Node, load func(context.Context, string) (T, error), id func(T) string) (T, error) {
 	type reply struct {
-		a   attempt
+		a   T
 		err error
 	}
-	names := h.Settings().Names("machines")
+	names := n.Settings().Names("machines")
 	ch := make(chan reply, len(names))
 	for _, name := range names {
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			a, err := h.local(ctx, "receipt", task{Attempt: attempt{Work: Work{Key: key, Machine: name}}})
+			a, err := load(ctx, name)
 			ch <- reply{a, err}
 		}()
 	}
-	var found attempt
+	var found, zero T
 	for range names {
 		r := <-ch
 		if r.err != nil {
@@ -189,11 +223,11 @@ func (h *hub) find(ctx context.Context, key string) (attempt, error) {
 			if older || errors.Is(r.err, node.ErrAway) || errors.Is(r.err, context.DeadlineExceeded) {
 				continue
 			}
-			return attempt{}, r.err
+			return zero, r.err
 		}
-		if r.a.ID != "" {
-			if found.ID != "" && found.ID != r.a.ID {
-				return attempt{}, errors.New("more than one machine has a receipt for this key. Check their threads")
+		if id(r.a) != "" {
+			if id(found) != "" && id(found) != id(r.a) {
+				return zero, errors.New("more than one machine has a receipt for this key. Check their threads")
 			}
 			found = r.a
 		}
@@ -314,7 +348,7 @@ func (h *hub) launch(ctx context.Context, q request, retry bool) (answer, error)
 			return answer{}, err
 		}
 		if there == "" {
-			return answer{}, fmt.Errorf("this work never reached %s, so its prompt is not there. Use lynk work rm %s, then add it again", a.Machine, a.Key)
+			return answer{}, node.Fix("work_missing", fmt.Sprintf("this work never reached %s, so its prompt is not there. Use lynk work rm %s, then add it again", a.Machine, a.Key), "lynk work rm "+a.Key, true)
 		}
 	case err == nil:
 		return h.existing(ctx, q, a)

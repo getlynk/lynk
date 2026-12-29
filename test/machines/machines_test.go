@@ -196,7 +196,7 @@ func second(one, two *machine) {
 			t.Fatal(out)
 		}
 	}
-	if out := two.do(0, "lynk admin status"); !strings.Contains(out, "lynk running") || !strings.Contains(out, "Hub attic · here cellar") {
+	if out := two.do(3, "lynk admin status"); !strings.Contains(out, "To fix") || !strings.Contains(out, "lynk running") || !strings.Contains(out, "Hub attic · here cellar") {
 		t.Fatal(out)
 	}
 }

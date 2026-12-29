@@ -23,13 +23,15 @@ import (
 	"github.com/getlynk/lynk/internal/project"
 	"github.com/getlynk/lynk/internal/runner"
 	"github.com/getlynk/lynk/internal/site"
+	"github.com/getlynk/lynk/internal/status"
+	"github.com/getlynk/lynk/internal/task"
 	"github.com/getlynk/lynk/internal/telemetry"
 	"github.com/getlynk/lynk/internal/work"
 )
 
 func commands() cli.Commands {
-	return slices.Concat(project.Commands(), site.Commands(), artifact.Commands(), cron.Commands(), hook.Commands(), work.Commands(), posthog.Commands(), runner.Commands(), machine.Commands(),
-		notify.Commands(), page.Commands(), telemetry.Commands(), []cli.Command{{
+	return slices.Concat(project.Commands(), site.Commands(), artifact.Commands(), cron.Commands(), hook.Commands(), work.Commands(), task.Commands(), posthog.Commands(), runner.Commands(), machine.Commands(),
+		notify.Commands(), page.Commands(), telemetry.Commands(), []cli.Command{status.Command, {
 			Noun: "admin", Verb: "serve", Summary: "what runs in the background on every machine", Hidden: true, Run: serve,
 		}})
 }
@@ -45,6 +47,7 @@ func serve(c *cli.Ctx) error {
 	site.Start(d)
 	artifacts := artifact.Start(d)
 	work.Start(d, artifacts.Hub())
+	task.Start(d, artifacts.Hub())
 	page.Start(d, artifacts)
 	telemetry.Start(d)
 	if err := d.Serve(c); err != nil {
@@ -54,6 +57,9 @@ func serve(c *cli.Ctx) error {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "task" && os.Args[2] == "guard" {
+		os.Exit(task.Guard(os.Stdin))
+	}
 	if path, e := os.Executable(); e == nil {
 		if restored, err := machine.RecoverUpdate(path); err != nil {
 			fmt.Fprintln(os.Stderr, "Could not restore an interrupted update:", err)

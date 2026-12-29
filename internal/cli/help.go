@@ -21,6 +21,7 @@ var Nouns = [][2]string{
 	{"cron", "commands that run on a schedule"},
 	{"hook", "commands that run when something arrives, such as a webhook"},
 	{"work", "tasks for agents, each started once"},
+	{"task", "what your apps may ask an agent for, and the answers"},
 	{"posthog", "questions to a PostHog project"},
 	{"runner", "GitHub Actions jobs that run on these machines"},
 	{"machine", "the computers, what each is for, and how busy they are"},
@@ -245,7 +246,7 @@ func (t Commands) noNoun(word string, rest []string) error {
 	for _, n := range Nouns[:len(Nouns)-1] {
 		nouns = append(nouns, n[0])
 	}
-	return Wrong{s + "\n  it has: " + strings.Join(nouns, ", ")}
+	return unknown(s+"\n  it has: "+strings.Join(nouns, ", "), right)
 }
 
 func (t Commands) noVerb(noun, word string, named bool) error {
@@ -256,9 +257,25 @@ func (t Commands) noVerb(noun, word string, named bool) error {
 	}
 	s := fmt.Sprintf("%s has no `%s`.", noun, word)
 	if right != "" {
-		s += " Did you mean: " + t.Find(noun, right).usage()
+		right = t.Find(noun, right).usage()
+		s += " Did you mean: " + right
 	}
-	return Wrong{s + "\n  it has: " + strings.Join(verbs, ", ")}
+	return unknown(s+"\n  it has: "+strings.Join(verbs, ", "), right)
+}
+
+func unknown(text, right string) error {
+	p := &Problem{Code: "unknown_command", Text: text, Err: Wrong{text}}
+	for _, suggestion := range strings.Split(right, ", or ") {
+		if suggestion == "" {
+			continue
+		}
+		fields := strings.Fields(suggestion)
+		if len(fields) > 3 || len(fields) == 3 && !slices.Contains([]string{"list", "status", "show", "history"}, fields[2]) {
+			suggestion = strings.Join(fields[:3], " ") + " --help"
+		}
+		p.Next = append(p.Next, Next{Command: suggestion})
+	}
+	return p
 }
 
 // meant is the verb that is there for one that is not.

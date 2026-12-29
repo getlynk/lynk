@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -107,7 +106,7 @@ func moves(d *node.Daemon, s *store.Store) {
 				return
 			}
 			if err := receiveMove(r.Context(), d, m); err != nil {
-				http.Error(w, err.Error(), 500)
+				node.Reject(w, err, 500)
 				return
 			}
 			node.Reply(w, true)
@@ -139,7 +138,7 @@ func moves(d *node.Daemon, s *store.Store) {
 			err = finishMove(ctx, d, m)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), 503)
+			node.Reject(w, err, 503)
 			return
 		}
 		node.Reply(w, true)
@@ -180,7 +179,7 @@ func moves(d *node.Daemon, s *store.Store) {
 			return
 		}
 		if err := beginMove(r.Context(), d, to); err != nil {
-			http.Error(w, err.Error(), 503)
+			node.Reject(w, err, 503)
 			return
 		}
 		node.Reply(w, true)
@@ -220,7 +219,7 @@ func beginMove(ctx context.Context, d *node.Daemon, to string) error {
 		return err
 	}
 	if err := finishMove(ctx, d, m); err != nil {
-		return fmt.Errorf("%s does not answer since the move was decided. It goes on by itself as soon as %s is back. If it is lost, run lynk admin recover --force on %s", to, to, d.Name)
+		return node.Fix("hub_move", to+" does not answer since the move was decided. The move continues when it returns. Recover on "+d.Name+" only if it is lost", "lynk admin recover --force", true)
 	}
 	return nil
 }

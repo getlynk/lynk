@@ -35,6 +35,11 @@ type Site struct {
 	WaitFor       []string  `yaml:"wait_for,omitempty" json:"wait_for,omitempty"` // mounts that must be there before it starts
 	Backup        *Backup   `yaml:"backup,omitempty" json:"backup,omitempty"`
 	By            string    `yaml:"by,omitempty" json:"by,omitempty"`
+	Repo          string    `yaml:"repo,omitempty" json:"repo,omitempty"`   // published from this Git repository, OWNER/NAME or an address
+	Ref           string    `yaml:"ref,omitempty" json:"ref,omitempty"`     // its branch or tag. None: the default branch
+	Salt          string    `yaml:"salt,omitempty" json:"-"`                // makes Key its own; a new one makes a new key
+	Tools         []Tool    `yaml:"tools,omitempty" json:"tools,omitempty"` // lookups that agents may use
+	Who           bool      `yaml:"who,omitempty" json:"who,omitempty"`     // tell the app whose device is asking. Private sites only
 
 	BindSources map[string]string `yaml:"bind_sources,omitempty" json:"-"` // original Compose host path to current host path after moving
 }
@@ -44,6 +49,14 @@ type Folder struct {
 	Host   string `yaml:"host" json:"host"`
 	Inside string `yaml:"inside" json:"inside"`
 	Read   bool   `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+}
+
+// Tool is a lookup that the app offers and the owner allowed, exactly as it was then. What the app says later counts only
+// when it is still the same: a changed description could tell an agent something else.
+type Tool struct {
+	Name  string `yaml:"name" json:"name"`
+	About string `yaml:"about" json:"about"`
+	Input string `yaml:"input" json:"input"` // JSON Schema
 }
 
 type Backup struct {
@@ -59,6 +72,9 @@ type Backup struct {
 type Told map[string]State
 
 type State struct {
+	Keys         []KeyNeed   `json:"keys,omitempty"`
+	Left         []DataMount `json:"left,omitempty"`
+	Mounts       []DataMount `json:"mounts,omitempty"`
 	DiskError    bool        `json:"disk_error,omitempty"`
 	Progress     *Progress   `json:"progress,omitempty"`
 	Before       []string    `json:"before,omitempty"` // what a restore replaced, until it is cleaned
@@ -67,6 +83,7 @@ type State struct {
 	Retry        time.Time   `json:"retry,omitzero"`
 	Attempts     int         `json:"attempts,omitempty"`
 	Failures     int         `json:"failures,omitempty"`
+	BackupFailed bool        `json:"backup_failed,omitempty"`
 	NextBackup   time.Time   `json:"next_backup,omitzero"`
 	Schedule     string      `json:"schedule,omitempty"`
 	State        string      `json:"state"` // building, starting, live, unhealthy, waiting, stopped, failed
@@ -90,6 +107,10 @@ type Step struct {
 	Text  string    `json:"text,omitempty"`
 }
 type Version struct {
+	Repo   string    `json:"repo,omitempty"`
+	Ref    string    `json:"ref,omitempty"`
+	Dir    string    `json:"dir,omitempty"`
+	Copy   string    `json:"copy,omitempty"`
 	N      int       `json:"n"`
 	At     time.Time `json:"at"`
 	By     string    `json:"by"`
@@ -109,6 +130,7 @@ type Container struct {
 
 // Plan is what publish would do, and why. `lynk site publish --dry-run --json` prints it, and the page shows it before.
 type Plan struct {
+	Keys     []KeyNeed   `json:"keys,omitempty"`
 	Site     Site        `json:"site"`
 	Found    []string    `json:"found"` // what was detected in the folder, in plain words
 	Machine  string      `json:"machine"`

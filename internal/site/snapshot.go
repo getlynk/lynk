@@ -285,6 +285,11 @@ func (s snapshot) delta(ctx context.Context, prev snapshot, receiving ...bool) m
 	return changed
 }
 func (j *job) stream(ctx context.Context, s Site, prev snapshot, moving bool) (io.ReadCloser, error) {
+	unreadable := func(path string, err error) error {
+		p := node.Fix("site_disk", fmt.Sprintf("cannot read %s. Use --skip-damaged to omit unreadable files: %v", path, err), "lynk site show "+s.Name, false)
+		p.Err = err
+		return p
+	}
 	if moving {
 		s.Backup = nil
 	}
@@ -326,13 +331,13 @@ func (j *job) stream(ctx context.Context, s Site, prev snapshot, moving bool) (i
 			path := j.folders(s, false)[key]
 			if snap.Docker {
 				if e := j.volumePack(ctx, path, changed[key], w); e != nil {
-					return fmt.Errorf("cannot read data in %s. Use --skip-damaged to omit unreadable files: %w", path, e)
+					return unreadable(path, e)
 				}
 			} else {
 				tw := tar.NewWriter(w)
 				for _, v := range changed[key] {
 					if e := add(tw, path, v.Path, v.Path); e != nil {
-						return fmt.Errorf("cannot read %s. Use --skip-damaged to omit unreadable files: %w", filepath.Join(path, v.Path), e)
+						return unreadable(filepath.Join(path, v.Path), e)
 					}
 				}
 				if e := tw.Close(); e != nil {

@@ -38,7 +38,7 @@ type snapshot struct {
 }
 
 var errVault = errors.New("cannot open the encrypted vault. Check the network age identity")
-var errConflict = errors.New("the shared values changed. Run lynk env list before choosing which to keep")
+var errConflict = node.Fix("env_conflict", "the shared values changed. Check them before choosing which to keep", "lynk env list", false)
 
 func seal(n *node.Node, v any) ([]byte, error) {
 	b, e := json.Marshal(v)
@@ -284,7 +284,7 @@ func registerVault(d *node.Daemon) {
 		}
 		end, e := d.BeginWrite()
 		if e != nil {
-			http.Error(w, e.Error(), 503)
+			node.Reject(w, e, 503)
 			return
 		}
 		defer end()
@@ -295,7 +295,7 @@ func registerVault(d *node.Daemon) {
 		}
 		if e = storeVault(r.Context(), d.Node, r.PathValue("name"), s, true); e != nil {
 			if errors.Is(e, errConflict) || errors.Is(e, errSecretConflict) {
-				http.Error(w, e.Error(), 409)
+				node.Reject(w, e, 409)
 			} else {
 				http.Error(w, "could not save the encrypted vault record", 500)
 			}

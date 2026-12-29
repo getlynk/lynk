@@ -40,14 +40,21 @@ func (t Commands) parse(line, rest []string, tail bool) (*Ctx, *Command, string,
 		if tail {
 			err = errors.New("it takes nothing after --")
 		} else {
-			err = fmt.Errorf("it needs -- %s at the end", cmd.Tail)
+			err = usage("missing", "it needs -- %s at the end", cmd.Tail)
 		}
 	}
 	if err == nil && tail && len(rest) == 0 {
-		err = fmt.Errorf("it needs a %s after --", cmd.Tail)
+		err = usage("missing", "it needs a %s after --", cmd.Tail)
 	}
 	if err != nil {
-		return nil, nil, "", Wrong{fmt.Sprintf("%s\n  %s\n  more: lynk %s %s --help", err, cmd.usage(), noun, cmd.Verb)}
+		var p *Problem
+		if !errors.As(err, &p) {
+			p = &Problem{Code: "bad_value"}
+		}
+		p.Text = fmt.Sprintf("%s\n  %s", err, cmd.usage())
+		p.Err = Wrong{p.Text}
+		p.Next = []Next{{Command: "lynk " + noun + " " + cmd.Verb + " --help"}}
+		return nil, nil, "", p
 	}
 	n, err := node.Open()
 	if err != nil && !(cmd.Early && errors.Is(err, node.ErrNotSetUp)) {
@@ -86,9 +93,9 @@ func (c *Command) read(line []string) (map[string][]string, string, error) {
 				}
 			}
 			if near := closest(name, known, 3); near != "" {
-				return nil, "", fmt.Errorf("it does not know %s. Did you mean %s?", name, near)
+				return nil, "", usage("unknown_option", "it does not know %s. Did you mean %s?", name, near)
 			}
-			return nil, "", fmt.Errorf("it does not know %s", name)
+			return nil, "", usage("unknown_option", "it does not know %s", name)
 		}
 		a := args[at]
 		if a.Is == Switch {
@@ -99,8 +106,8 @@ func (c *Command) read(line []string) (map[string][]string, string, error) {
 			continue
 		}
 		if !has {
-			if i++; i >= len(line) {
-				return nil, "", fmt.Errorf("%s needs a value: %s", a.Name, a.meta())
+			if i++; i >= len(line) || line[i] == "--json" {
+				return nil, "", usage("missing", "%s needs a value: %s", a.Name, a.meta())
 			}
 			value = line[i]
 		}
@@ -112,7 +119,7 @@ func (c *Command) read(line []string) (map[string][]string, string, error) {
 	for i, a := range args {
 		if a.option() {
 			if a.Required && len(values[a.Name]) == 0 {
-				return nil, "", fmt.Errorf("it needs %s %s", a.Name, a.meta())
+				return nil, "", usage("missing", "it needs %s %s", a.Name, a.meta())
 			}
 		} else {
 			take := min(1, len(given))
@@ -126,7 +133,7 @@ func (c *Command) read(line []string) (map[string][]string, string, error) {
 				take = max(0, len(given)-after)
 			}
 			if take == 0 && !a.Optional {
-				return nil, "", fmt.Errorf("it needs %s", a.meta())
+				return nil, "", usage("missing", "it needs %s", a.meta())
 			}
 			if take > 0 {
 				values[a.Name], given = given[:take], given[take:]
@@ -152,6 +159,10 @@ func (c *Command) read(line []string) (map[string][]string, string, error) {
 		on = values["--on"][0]
 	}
 	return values, on, nil
+}
+
+func usage(code, format string, args ...any) error {
+	return &Problem{Code: code, Text: fmt.Sprintf(format, args...)}
 }
 
 var onOption = Option("--on", "MACHINE", "on this machine instead of here")

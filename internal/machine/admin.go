@@ -2,7 +2,6 @@ package machine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/getlynk/lynk/internal/cli"
@@ -33,7 +32,8 @@ func config(c *cli.Ctx) error {
 			return e
 		}
 		c.Set("rev", next.Rev)
-		c.Say("Removed %s at %.10s. Bring it back: lynk admin undo %.10s", p, next.Rev, next.Rev)
+		c.Say("Removed %s at %.10s.", p, next.Rev)
+		c.Next(fmt.Sprintf("lynk admin undo %.10s", next.Rev), "Bring it back.", true)
 		return nil
 	}
 	if !c.Has("--write") {
@@ -65,7 +65,7 @@ func config(c *cli.Ctx) error {
 			return errors.New("invalid network settings")
 		}
 		if network.Hub != f.Network().Hub {
-			return errors.New("use lynk admin hub to move the hub")
+			return cli.Fix("move_hub", "change the hub with a transfer", "lynk admin hub MACHINE", true)
 		}
 	}
 	if strings.Contains(string(b), n.Key) || n.Vault != "" && strings.Contains(string(b), n.Vault) {
@@ -79,39 +79,13 @@ func config(c *cli.Ctx) error {
 	c.Say("Saved %s at %.10s", p, next.Rev)
 	return nil
 }
-func onHub(c *cli.Ctx, args ...string) error {
-	var answer strings.Builder
-	out := c.Out
-	if c.JSON {
-		args = append(args, "--json")
-		out = &answer
-	}
-	code, e := c.Node.Run(c, c.Node.Settings().Network().Hub, node.Call{By: c.By, Argv: args}, nil, out, c.Log)
-	if e != nil {
-		return e
-	}
-	if !c.JSON {
-		return cli.Exit(code)
-	}
-	var details map[string]any
-	if json.Unmarshal([]byte(answer.String()), &details) != nil {
-		return errors.New("could not read the hub response")
-	}
-	for k, v := range details {
-		c.Set(k, v)
-	}
-	if code != 0 {
-		return cli.Exit(code)
-	}
-	return nil
-}
 func history(c *cli.Ctx) error {
 	p := c.Text("file")
 	if p == "" {
 		p = "."
 	}
 	if !c.Node.IsHub() {
-		return onHub(c, "admin", "history", p)
+		return c.Remote(c.Node.Settings().Network().Hub, "admin", "history", p)
 	}
 	r, e := c.Node.Repo()
 	if e != nil {
@@ -130,10 +104,10 @@ func history(c *cli.Ctx) error {
 func undo(c *cli.Ctx) error {
 	rev := c.Text("rev")
 	if !regexp.MustCompile("^[0-9a-f]{7,64}$").MatchString(rev) {
-		return errors.New("give a revision from lynk admin history")
+		return cli.Fix("bad_value", "give a revision from the history", "lynk admin history", false)
 	}
 	if !c.Node.IsHub() {
-		return onHub(c, "admin", "undo", rev)
+		return c.Remote(c.Node.Settings().Network().Hub, "admin", "undo", rev)
 	}
 	r, e := c.Node.Repo()
 	if e != nil {
@@ -162,7 +136,7 @@ func undo(c *cli.Ctx) error {
 		if p == "network.yaml" {
 			var s settings.Network
 			if settings.Decode(text, &s) != nil || s.Hub != c.Node.Name {
-				return errors.New("use lynk admin hub to move the hub")
+				return cli.Fix("move_hub", "change the hub with a transfer", "lynk admin hub MACHINE", true)
 			}
 		}
 		files[p] = text
@@ -187,7 +161,7 @@ func moveHub(c *cli.Ctx) error {
 	n := c.Node
 	name := c.Text("name")
 	if !n.IsHub() {
-		return onHub(c, "admin", "hub", name)
+		return c.Remote(c.Node.Settings().Network().Hub, "admin", "hub", name)
 	}
 	if name == n.Name {
 		return errors.New("this machine is already the hub")
@@ -205,16 +179,16 @@ func moveHub(c *cli.Ctx) error {
 			return e
 		}
 		if l.Machine != name {
-			return fmt.Errorf("the address of %s answers as %s. Check it with lynk machine list", name, l.Machine)
+			return cli.Fix("machine_mismatch", fmt.Sprintf("the address of %s answers as %s", name, l.Machine), "lynk machine list", false)
 		}
 		if l.Version != node.Version {
-			return fmt.Errorf("%s runs LYNK %s and this machine %s. Run lynk admin update first", name, l.Version, node.Version)
+			return cli.Fix("versions_apart", fmt.Sprintf("%s runs LYNK %s and this machine %s", name, l.Version, node.Version), "lynk admin update --all", true)
 		}
 		if l.Rev == n.Settings().Rev {
 			break
 		}
 		if time.Now().After(end) {
-			return fmt.Errorf("%s does not get the newest settings. Look at it with lynk machine doctor %s", name, name)
+			return cli.Fix("settings_behind", name+" does not get the newest settings", "lynk machine doctor "+name, false)
 		}
 		select {
 		case <-c.Done():

@@ -5,11 +5,13 @@ package t3
 import (
 	"errors"
 	"time"
+
+	"github.com/getlynk/lynk/internal/node"
 )
 
 var (
 	ErrNone    = errors.New("T3 Code is not installed or not running here")
-	ErrChanged = errors.New("T3 Code changed how it keeps this. Update LYNK: lynk admin update")
+	ErrChanged = node.Fix("update_needed", "T3 Code changed how it keeps this. Update LYNK", "lynk admin update", true)
 )
 
 type Status struct {
@@ -29,6 +31,7 @@ type Project struct {
 
 // Thread that LYNK starts: to tell a person something, or to have an agent look into a failure.
 type Thread struct {
+	Schema   string // JSON Schema file for a submitted result
 	Dir      string // of a project; empty: LYNK's own folder
 	Title    string
 	Prompt   string
@@ -39,6 +42,7 @@ type Thread struct {
 }
 
 type Running struct {
+	RunID string    `json:"-"`
 	ID    string    `json:"id"`
 	Title string    `json:"title"`
 	Dir   string    `json:"dir,omitempty"`

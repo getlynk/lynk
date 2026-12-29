@@ -325,7 +325,7 @@ func Start(d *node.Daemon) {
 				return nil
 			}
 			if !h.deliver(ctx, d.Node, pending) {
-				return errors.Join(save(), errors.New("no channel worked. Check lynk admin notify"))
+				return errors.Join(save(), node.Fix("notify_failed", "no channel worked", "lynk admin notify", false))
 			}
 			return save()
 		})

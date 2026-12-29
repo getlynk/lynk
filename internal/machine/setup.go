@@ -183,7 +183,7 @@ func noHub(hub string, err error) error {
 	if errors.As(err, &dns) && dns.IsNotFound {
 		return fmt.Errorf("there is no %s in this Tailscale network. The page of your first computer shows the exact line under Add a machine. Both computers must be in the same Tailscale network", short)
 	}
-	return fmt.Errorf("%s does not answer. Turn it on, check it there with lynk machine doctor, and run lynk machine setup here again", short)
+	return &cli.Problem{Code: "hub_away", Text: short + " does not answer. Turn it on and check it there before trying again", Later: true, Next: []cli.Next{{Command: "lynk machine doctor", Why: "Run this on " + short}}}
 }
 
 // findHub tries the hub before a person goes through all the other steps.
@@ -228,7 +228,7 @@ func join(ctx context.Context, hub string, m settings.Machine, n *node.Node, rep
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 412 {
-		return out, errors.New("different network. Use machine join HUB --replace to archive this network first")
+		return out, cli.Fix("different_network", "joining a different network archives this one", "lynk machine join "+hub+" --replace", true)
 	}
 	if res.StatusCode == 409 {
 		return out, errors.New("could not join. If the name is taken, use --name NAME")
@@ -328,7 +328,7 @@ func runSetup(c *cli.Ctx, g guide) error {
 	fix := g.terminal || c.Has("--yes")
 	replace := c.Has("--replace") && n.Name != ""
 	if replace && n.IsHub() && len(n.Settings().Machines()) > 1 {
-		return errors.New("move the hub first with lynk admin hub MACHINE")
+		return node.Fix("move_hub", "move the hub first", "lynk admin hub MACHINE", true)
 	}
 	_, missing := n.Settings().Machine(n.Name)
 	rejoin := hub != "" && n.Name != "" && (replace || missing != nil)
@@ -455,7 +455,7 @@ func runSetup(c *cli.Ctx, g guide) error {
 			}
 			if e == nil && replace {
 				if a.Identity.Key == n.Key {
-					return errors.New("already on this network. Join again without --replace")
+					return cli.Fix("same_network", "already on this network. Join again without --replace", "lynk machine join "+hub, false)
 				}
 				dir, err := archiveNetwork(c, n)
 				if err != nil {

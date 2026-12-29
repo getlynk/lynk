@@ -187,6 +187,22 @@ func (f Files) Hooks() []Hook {
 	return out
 }
 
+func (f Files) Task(name string) (t Task, err error) {
+	err = f.Read("tasks", name, &t)
+	t.Name, t.Prompt = name, f.Data["tasks/"+name+".md"]
+	return
+}
+
+func (f Files) Tasks() []Task {
+	var out []Task
+	for _, n := range f.Names("tasks") {
+		if t, err := f.Task(n); err == nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func (f Files) PostHog(name string) (p PostHog, err error) {
 	err = f.Read("posthog", name, &p)
 	p.Name = name

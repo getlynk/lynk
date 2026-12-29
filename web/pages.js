@@ -211,6 +211,7 @@ export function drawSidebar() {
           ${nav('artifacts', 'file-text', 'Artifacts', waiting.news.length ? 'fresh' : '')}
           ${nav('crons', 'calendar-clock', 'Crons')}
           ${nav('hooks', 'webhook', 'Hooks')}
+          ${nav('tasks', 'list', 'Tasks')}
           ${nav('work', 'message-square', 'Work')}
           ${nav('runners', 'workflow', 'Runners')}
           ${nav('projects', 'app-window', 'Projects')}

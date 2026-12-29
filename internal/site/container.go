@@ -58,13 +58,16 @@ func composeCommand(ctx context.Context, n *node.Node, args ...string) *exec.Cmd
 
 type logKey struct{}
 
+var unescape = strings.NewReplacer(`\'`, `'`, `\"`, `"`, `\\`, `\`, `\$`, `$`)
+
 func redact(n *node.Node, name, text string) string {
-	for line := range strings.SplitSeq(string(fileBytes(envFile(n, name))), "\n") {
+	for line := range strings.SplitSeq(string(fileBytes(envFile(n, name)))+"\n"+string(fileBytes(appFile(n, name))), "\n") {
 		if _, raw, ok := strings.Cut(line, "="); ok {
 			value, _, _ := strings.Cut(raw, " #")
 			for _, v := range []string{raw, value} {
 				if v = strings.Trim(v, " \"'\r"); v != "" {
 					text = strings.ReplaceAll(text, v, "[hidden]")
+					text = strings.ReplaceAll(text, unescape.Replace(v), "[hidden]") // as the app has it
 				}
 			}
 		}
@@ -143,7 +146,7 @@ func safeMount(n *node.Node, path string) error {
 
 var serviceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
-func build(ctx context.Context, n *node.Node, s *Site, src string, d *deployment) error {
+func build(ctx context.Context, n *node.Node, s *Site, doc object, d *deployment) error {
 	if err := docker.Ready(ctx, n); err != nil {
 		return err
 	}
@@ -152,19 +155,18 @@ func build(ctx context.Context, n *node.Node, s *Site, src string, d *deployment
 			return err
 		}
 	}
-	doc, err := manifest(ctx, n, s, src, d.Slot)
-	if err != nil {
+	if err := writeAppEnv(n, *s); err != nil {
 		return err
 	}
 	d.Profiles = webProfiles(doc, s.Service+"-"+d.Slot)
-	if err = node.WriteJSON(d.File, doc); err != nil {
+	if err := node.WriteJSON(d.File, doc); err != nil {
 		return err
 	}
-	_, err = compose(ctx, n, s.Name, *d, "build")
+	_, err := compose(ctx, n, s.Name, *d, "build")
 	if err != nil {
 		return err
 	}
-	return prepareImages(ctx, n, s, d, doc)
+	return inspectImages(ctx, n, s, d, doc)
 }
 func up(ctx context.Context, n *node.Node, s Site, d *deployment) error {
 	if err := mounted(s); err != nil {

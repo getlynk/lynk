@@ -67,11 +67,17 @@ func command(verb string) func(*cli.Ctx) error {
 		if err := c.Node.JSON(c, name, "POST", "/work/"+verb, q, &out); err != nil {
 			var failed *node.Failed
 			if !errors.As(err, &failed) {
-				return fmt.Errorf("the hub %s did not answer. Check lynk machine list: %w", name, err)
+				if node.Explain(err) != nil {
+					return err
+				}
+				return cli.Fix("hub_away", fmt.Sprintf("the hub %s did not answer: %v", name, err), "lynk machine list", false)
 			}
 			if failed.Status == 429 {
 				c.Say("%s", failed.Text)
 				c.Set("error", failed.Text)
+				for k, v := range node.Explain(err).Details() {
+					c.Set(k, v)
+				}
 				c.Attention()
 				return nil
 			}
@@ -130,7 +136,8 @@ func command(verb string) func(*cli.Ctx) error {
 				c.Say("Could not check %s. Showing the last report.", a.Machine)
 			}
 			if a.Status == "unconfirmed" {
-				c.Say("The start is unconfirmed. Check T3 Code before using lynk work retry.")
+				c.Say("The start is unconfirmed. Check T3 Code before retrying.")
+				c.Next("lynk work retry "+a.Key, "A retry may start a second agent.", true)
 			}
 		}
 		return nil

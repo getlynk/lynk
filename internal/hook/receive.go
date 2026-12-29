@@ -391,7 +391,7 @@ func checkListeners(ctx context.Context, n *node.Node, f settings.Files, h setti
 		var problem string
 		err := n.JSON(ctx, machine, "GET", "/hook/listener?via="+via, nil, &problem)
 		if failed := (*node.Failed)(nil); errors.As(err, &failed) && failed.Status == http.StatusNotFound {
-			return fmt.Errorf("%s runs a LYNK without hooks. Run lynk admin update there", machine)
+			return node.Fix("update_needed", machine+" runs a LYNK without hooks. Update it there", "lynk admin update", true)
 		}
 		if err == nil && problem != "" {
 			return errors.New(problem)
@@ -429,7 +429,7 @@ func checkHookHost(f settings.Files) error {
 	g := f.Network()
 	host := Host(f)
 	if host == "" || g.Route != "tunnel" && g.Route != "port" {
-		return errors.New("set up a domain with lynk site domain first")
+		return node.Fix("domain_needed", "set up a domain first", "lynk site domain --help", false)
 	}
 	if _, err := f.Machine(g.Gateway); err != nil {
 		return err

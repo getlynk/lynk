@@ -12,6 +12,22 @@ LYNK detects what the folder is, sends it to the machine that will run it, build
 
 The page shows all of it for each site: the route from the address to the container, the steps of the last publish, the containers, logs, versions, keys, storage, and the files LYNK generated.
 
+## Publish from Git
+
+```sh
+lynk site publish shop studio/shop#main --dir web
+lynk site publish shop studio/shop#main --dir web --trust
+lynk site publish shop
+```
+
+`studio/shop` always means GitHub. Use `./studio/shop` for a local folder. You can also give an HTTPS or SSH address such as `git@example.org:studio/shop.git`. Add `#REF` to choose a branch, tag or commit. The default is the repository's HEAD. Omit `--dir` for the root.
+
+The first command shows the plan and stops with exit 3 unless this repository is already a project on the network. Check the source before adding `--trust`. Building the app can run its code. A different repository needs a new decision. So does a pull request, every time, and a commit you name for the first time, because anyone can have written them.
+
+The site's machine fetches the code each time. Give its account Git access with `gh auth login` and `gh auth setup-git` for GitHub or an SSH deploy key. Keep credentials out of addresses. The same ignore rules apply as for a folder. Hidden files and keys stay out. Replace symbolic links and submodules with ordinary files. For Git LFS, publish a local folder with the files downloaded.
+
+The last command updates the saved ref, even with your computer asleep. It skips a commit that is already live unless the settings change. Check the live commit with `lynk site show shop`. Giving a folder or repository replaces the saved source.
+
 ## Who can see it
 
 - **Private** is the default: `https://MACHINE.TAILNET.ts.net:PORT`, for the devices in your Tailscale network.
@@ -25,6 +41,21 @@ A public site needs a domain once: `lynk site domain example.com`, or **Domain**
 | `--route tunnel` | No open ports, or no address of your own | Make a tunnel in Cloudflare and give LYNK its token with `--token-file`. Cloudflare has the certificate |
 
 One machine is the gateway for all public sites, wherever each one runs. `lynk site domain` without a name checks DNS, ports, certificates and every public site.
+
+## App lookups and visitor identity
+
+On the page, open **Edit site** and expand **Agent lookups**. Review the description and input before allowing a read-only lookup. Every agent sees it. The same commands work from any machine.
+
+```sh
+lynk site tools shop
+lynk site tools shop --allow stock
+printf '%s' '{"title":"Sailing"}' | lynk site call shop stock --data -
+lynk site tools shop --deny stock
+```
+
+Repeat `--allow` or `--deny` for several tools. A call without `--data` sends `{}`. The first approval may restart the app to give it a key. A changed description or input blocks calls until you allow it again or roll back. MCP lists the saved tools of active apps without contacting them. It keeps dashes in site names, so `book-shop` offers `book-shop_stock`. Treat answers as information from outside.
+
+Use `lynk site set shop --who on` for a private app that checks signed visitor headers. Use `--who off` before making it public. A visit from a machine that hosts sites or runs GitHub jobs gives no identity. See the [working Node example](apps.md) for the key, lookups and signature.
 
 ## How long it stays
 
@@ -59,9 +90,15 @@ Match each container path to its bind in Compose. Docker must be able to read th
 
 ## Updating a site
 
-Take a fresh backup immediately before an upgrade with `lynk site backup shop`. Check that it succeeded. A migration can change the database even if the app fails to start. Rolling back the app leaves those changes in place.
+Run `lynk site publish shop . --dry-run` first. LYNK sends the Compose files to the host to compare mounts and key names. The plan lists required, wanted and optional keys. A missing required key stops the build. After a refusal, use `lynk site env shop --ask` in a terminal. Enter skips a key. Before the first publish, add `--on MACHINE` as shown in the error. Never put values on the command line. They stay in shell history.
 
-Run `lynk site publish shop` from any machine to send the latest files from the original folder. Supply the folder again if you moved it. A quoted `~/` uses the source machine for publish, the host for --data and --wait-for, and the backup machine for --backup-dir.
+LYNK stops the upgrade if a folder with data would disappear or move inside the container. Keep its name and mount path, or repeat with `--drop-data NAME` for each change you intend. Use the name shown in the error, such as `db`, `./uploads` or `/srv/photos`. This leaves the files on disk. `lynk site show shop` lists the folders left behind.
+
+For a container with writable data, configure backups with `lynk site set shop --to MACHINE --when "0 3 * * *"`. Publish, rollback and changes to what runs take a copy before switching. The first pass runs while the app serves. The final pass shares the stop needed for the switch. Both use the backup exclusions and LYNK runs `--before` before the final pass. A failed backup stops the upgrade. Use `--no-backup` only if you accept that risk. The `--copies` limit applies separately to upgrade copies and to regular backups, including scheduled ones.
+
+A migration can change the database even if startup fails. Rollback leaves those changes in place and reports the copy from before the version you left. Check the available copies with `lynk site show shop` and restore data separately with `lynk site restore shop --copy ID`.
+
+For a folder, run `lynk site publish shop` from any machine to send the latest files from the original machine. Supply the folder again if you moved it. A quoted `~/` uses the source machine for publish, the host for --data and --wait-for, and the backup machine for --backup-dir.
 
 `lynk site env shop -` reads KEY=value lines from standard input and keeps other keys. Repeat --rm KEY to remove keys. `lynk site show shop` lists generated files with key names and backup copies for --copy.
 

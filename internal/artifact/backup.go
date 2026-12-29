@@ -27,6 +27,9 @@ var backupCommand = cli.Command{Noun: "admin", Verb: "backup", Summary: "make an
 }, Run: backup}
 var recoverCommand = cli.Command{Noun: "admin", Verb: "recover", Summary: "restore a new hub from the last checked copy", Args: []cli.Arg{cli.Option("--from", "MACHINE", "restore from this backup machine"), cli.Yes("--force", "recover even if the old hub answers")}, Run: recoverHub}
 
+// BackupStatus is the backup part of a machine report.
+type BackupStatus = backupStatus
+
 type backupStatus struct {
 	Machine  string    `json:"machine"`
 	Failures int       `json:"failures,omitempty"`
@@ -35,6 +38,8 @@ type backupStatus struct {
 	Drill    time.Time `json:"drill"`
 	Problem  string    `json:"problem,omitempty"`
 }
+
+func (b backupStatus) LastCopy() time.Time { at, _ := time.Parse(stamp, b.Last); return at }
 
 func placement(ctx context.Context, n *node.Node, to string) (string, error) {
 	network := n.Settings().Network()
@@ -75,7 +80,7 @@ func backup(c *cli.Ctx) error {
 		}
 	}
 	if to == "" {
-		return errors.New("no backup machine yet. Run lynk admin backup")
+		return cli.Fix("hub_backup_missing", "no backup machine yet", "lynk admin backup", false)
 	}
 	method := "POST"
 	if c.Has("--status") {
@@ -348,7 +353,7 @@ func recoverHub(c *cli.Ctx) error {
 	if n.IsHub() {
 		if !c.Has("--force") {
 			if m, err := readMove(n.Data("hub-move.json")); err == nil && m.Step == "commit" {
-				return fmt.Errorf("this hub waits for %s to take over. If %s is lost, use --force. Changes made on %s after the move may be lost", m.Target, m.Target, m.Target)
+				return cli.Fix("hub_move", fmt.Sprintf("this hub waits for %s to take over. Only recover if it is lost. Changes made there after the move may be lost", m.Target), "lynk admin recover --force", true)
 			}
 			return errors.New("this machine is the hub. Run recover on another one when the hub is lost")
 		}
@@ -380,10 +385,10 @@ func recoverHub(c *cli.Ctx) error {
 				break
 			}
 			if moving != "" {
-				return fmt.Errorf("%s still has everything and is moving the hub. Wait a minute. If the new hub is lost, run lynk admin recover --force on %s", hub, hub)
+				return cli.Fix("hub_move", hub+" still has everything and is moving the hub. Wait a minute. Only recover on "+hub+" if the new hub is lost", "lynk admin recover --force", true)
 			}
 			if l.Term <= n.Settings().Network().Term {
-				return errors.New("the old hub still answers. Use admin hub or recover with --force")
+				return cli.Fix("hub_online", "the old hub still answers. Move the hub normally or force recovery", "lynk admin recover --force", true)
 			}
 			// The hub moved and this machine has not heard of it yet.
 			var next settings.Files

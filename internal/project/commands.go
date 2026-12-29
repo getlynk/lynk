@@ -162,7 +162,7 @@ func change(verb string) func(*cli.Ctx) error {
 			path := "projects/" + name + ".yaml"
 			if verb == "add" {
 				if e == nil {
-					return nil, errors.New("project exists. Use lynk project set")
+					return nil, cli.Fix("already_exists", "project exists", "lynk project set "+name, false)
 				}
 				p = Project{Name: name, Repo: repo}
 			} else if e != nil {
@@ -206,7 +206,8 @@ func change(verb string) func(*cli.Ctx) error {
 				}
 				var msg string
 				if err := c.Node.JSON(c, m, "POST", "/project/sync/"+name, nil, &msg); err != nil {
-					msg = "Could not sync. Run lynk project sync when the machine is ready."
+					msg = "Could not sync."
+					c.Next("lynk project sync --on "+m, "When "+m+" is ready.", false)
 					c.Attention()
 				}
 				c.Say("%s  %s", m, msg)
@@ -299,7 +300,7 @@ func Start(d *node.Daemon) {
 	d.Mux.HandleFunc("POST /project/sync/{name}", func(w http.ResponseWriter, r *http.Request) {
 		f, err := d.Newest(r.Context())
 		if err != nil {
-			http.Error(w, err.Error(), 503)
+			node.Reject(w, err, 503)
 			return
 		}
 		p, err := Get(f, r.PathValue("name"))
@@ -309,7 +310,7 @@ func Start(d *node.Daemon) {
 		}
 		msg, err := syncOne(r.Context(), d.Node, p, false)
 		if err != nil {
-			http.Error(w, err.Error(), 500)
+			node.Reject(w, err, 500)
 			return
 		}
 		_ = report(r.Context())

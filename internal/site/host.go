@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/cron"
 	"github.com/getlynk/lynk/internal/docker"
 	"github.com/getlynk/lynk/internal/machine"
@@ -39,6 +40,7 @@ type deployment struct {
 }
 type release struct {
 	Version
+	Left                                       []DataMount `json:"left,omitempty"`
 	Kind, To, Compose, Docker, Service, Health string
 	Inner                                      int
 }
@@ -58,6 +60,7 @@ type manager struct {
 	busy     sync.Map
 	mu       sync.Mutex
 	told     Told
+	lookups  map[string]int
 }
 type job struct {
 	omit    map[string]bool
@@ -86,6 +89,7 @@ func (j *job) path(parts ...string) string { return filepath.Join(j.dir, filepat
 func (j *job) version(v int) string        { return j.path("versions", strconv.Itoa(v)) }
 func (j *job) tell() {
 	j.st.Env, _ = envNames(fileBytes(j.path("env")))
+	j.st.Keys = keyStatus(j.st.Keys, j.st.Env)
 	node.WriteJSON(j.path("state.json"), j.st)
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -121,14 +125,27 @@ func (j *job) step(name string, do func() error) error {
 	j.tell()
 	return err
 }
+
+// removed also takes the site out of every task. Another site under this name must not get its permissions.
+func removed(f settings.Files, name string) map[string]string {
+	changes := map[string]string{"sites/" + name + ".yaml": ""}
+	for _, t := range f.Tasks() {
+		if slices.Contains(t.Sites, name) {
+			t.Sites = slices.DeleteFunc(slices.Clone(t.Sites), func(s string) bool { return s == name })
+			changes["tasks/"+t.Name+".yaml"] = settings.Encode(t)
+		}
+	}
+	return changes
+}
+
 func (j *job) save(ctx context.Context, q request, s Site) error {
 	_, err := j.Save(ctx, q.By, "site "+q.Action+" "+j.name, func(f settings.Files) (map[string]string, error) {
 		path := "sites/" + j.name + ".yaml"
 		if f.Data[path] != q.Base {
-			return nil, errors.New("this site has changed. Check site show and try again")
+			return nil, node.Fix("settings_conflict", "this site has changed. Check it before trying again", "lynk site show "+j.name, false)
 		}
 		if q.Action == "rm" {
-			return map[string]string{path: ""}, nil
+			return removed(f, j.name), nil
 		}
 		if err := validate(f, s); err != nil {
 			return nil, err
@@ -156,6 +173,15 @@ func (m *manager) handle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid site request", 400)
 		return
 	}
+	if q.Action == "tools" || q.Action == "call" {
+		ans, err := m.lookup(r.Context(), q, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), 422)
+			return
+		}
+		node.Reply(w, ans)
+		return
+	}
 	if q.Action == "progress" || q.Action == "copies" {
 		m.mu.Lock()
 		st := m.told[q.Name]
@@ -169,10 +195,10 @@ func (m *manager) handle(w http.ResponseWriter, r *http.Request) {
 		node.Reply(w, response{Text: m.Home})
 		return
 	}
-	if q.Action == "republish" {
+	if q.Action == "republish" || q.Action == "repository" {
 		ans, err := m.republish(r.Context(), q)
 		if err != nil {
-			http.Error(w, err.Error(), 422)
+			node.Reject(w, err, 422)
 			return
 		}
 		node.Reply(w, ans)
@@ -232,7 +258,7 @@ func (m *manager) handle(w http.ResponseWriter, r *http.Request) {
 	defer j.unlock()
 	end, e := operation(j.Node)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		node.Reject(w, e, 500)
 		return
 	}
 	defer end()
@@ -241,13 +267,17 @@ func (m *manager) handle(w http.ResponseWriter, r *http.Request) {
 		err = fmt.Errorf("stopped, because the command that started it ended first. Let a long one run in the background. %w", err)
 	}
 	if err != nil {
-		if !exists(j.path(journal)) && (q.Action == "publish" || q.Action == "rollback" || q.Action == "start") {
+		if !exists(j.path(journal)) && (q.Action == "publish" || q.Action == "rollback" || q.Action == "start" || q.Action == "set") {
 			j.st.Text = err.Error()
 			j.st.State = "failed"
+			var p *cli.Problem
+			if errors.As(err, &p) && j.live.File != "" && owns(r.Context(), j.Node, j.live.ID, j.live.Target) {
+				j.st.State = "live"
+			}
 			j.tell()
 			j.report(r.Context(), "publish", err)
 		}
-		http.Error(w, err.Error(), 422)
+		node.Reject(w, err, 422)
 		return
 	}
 	node.Reply(w, ans)
@@ -268,8 +298,10 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 		ans.Copies, err = j.saved(ctx, true)
 		return
 	}
-	if e := j.quarantine(); e != nil {
-		return ans, e
+	if q.Action != "plan" {
+		if e := j.quarantine(); e != nil {
+			return ans, e
+		}
 	}
 	f, err := j.Newest(ctx)
 	if err != nil {
@@ -279,7 +311,7 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 		f = j.Settings()
 	}
 	if q.Base != f.Data["sites/"+j.name+".yaml"] {
-		return ans, errors.New("this site changed. Check site show and try again")
+		return ans, node.Fix("settings_conflict", "this site changed. Check it before trying again", "lynk site show "+j.name, false)
 	}
 	var s Site
 	if err = settings.Decode(q.Spec, &s); err != nil {
@@ -287,12 +319,27 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 	}
 	s.Name = j.name
 	old, _ := Get(f, s.Name)
+	// An older LYNK reads a site without the settings it does not know, and would send it back without them.
+	if q.Knows < 1 && q.Spec != "" && (old.Repo != s.Repo || old.Salt != s.Salt || old.Who != s.Who || len(old.Tools) != len(s.Tools)) {
+		return ans, node.Fix("update_needed", "LYNK on that machine is too old for the settings of this site", "lynk admin update --all", true)
+	}
+	if q.Action == "plan" {
+		return j.preview(ctx, q, old, s, r)
+	}
+	if (q.Action == "env" || q.Action == "files") && j.st.Keys == nil && old.Kind == "stack" {
+		if doc, e := resolve(ctx, j.Node, old, filepath.Join(j.version(old.Version), "source")); e == nil {
+			j.st.Keys = keyStatus(composeKeys(doc), j.st.Env)
+		}
+	}
 	// Retry an uncommitted receive only after the hub confirms its source.
 	if q.Action == "preflight" && old.On != "" && old.On != j.Name && j.record().Move {
 		j.failedMove(ctx, s)
 	}
 	if exists(j.path(journal)) && !slices.Contains([]string{"logs", "files", "undo", "lost", "stop"}, q.Action) {
-		return ans, errors.New("unfinished site operation. Check site show before continuing")
+		return ans, node.Fix("site_move", "unfinished site operation. Check the site before continuing", "lynk site show "+j.name, false)
+	}
+	if q.Action == "publish" && s.Repo != "" && j.sameCommit(old, s, q.Version) {
+		return response{Text: "Already live. No changes.", Site: old, State: j.st}, nil
 	}
 	if slices.Contains([]string{"set", "publish", "rollback", "backup"}, q.Action) && old.On == j.Name {
 		if e := j.checkReplacement(ctx, old); e != nil {
@@ -300,7 +347,7 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 		}
 	}
 	if exists(j.path("check-data")) && slices.Contains([]string{"set", "publish", "rollback", "backup", "move"}, q.Action) {
-		return ans, errors.New("check the data before using site start or restore")
+		return ans, node.Fix("site_disk", "check the data before starting or restoring the site", "lynk site show "+j.name, false)
 	}
 	if q.Action == "clean" {
 		return response{Text: "Removed saved restore and move copies on " + j.Name}, j.cleanSaved(ctx)
@@ -350,7 +397,7 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 	}
 	if q.Action == "lost" {
 		if mounted(old) == nil && !j.st.DiskError && !j.unusable(ctx, old) {
-			return ans, fmt.Errorf("%s is still answering. Use move without --gone or move --skip-damaged. For recovery, unmount the disk or turn off the machine", j.Name)
+			return ans, node.Fix("machine_online", j.Name+" is still answering. Move without --gone or use --skip-damaged. For recovery, unmount the disk or turn off the machine", "lynk site move "+j.name+" MACHINE", true)
 		}
 		if e := node.WriteJSON(j.originalPath(), originalData{Folders: old.Data}); e != nil {
 			return ans, e
@@ -531,7 +578,7 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 			before, _ := os.ReadDir(j.dir)
 			for _, v := range before {
 				if v.Name() != "data" {
-					return ans, errors.New("destination changed. Check site show")
+					return ans, node.Fix("settings_conflict", "destination changed", "lynk site show "+j.name, false)
 				}
 			}
 			defer func() {
@@ -553,6 +600,9 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 			}
 		}
 		if q.Action == "rollback" {
+			if id := j.savedVersion(old.Version).Copy; id != "" {
+				ans.Text = fmt.Sprintf("Backup before version %d: %s", old.Version, id)
+			}
 			n := q.Version.N
 			if n == 0 {
 				for _, v := range j.st.Versions {
@@ -563,7 +613,7 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 			}
 			var v release
 			if n < 1 || read(filepath.Join(j.version(n), "version.json"), &v) != nil {
-				return ans, errors.New("choose a saved version from site show")
+				return ans, node.Fix("version_missing", "choose a saved version", "lynk site show "+j.name, false)
 			}
 			s.Version = n
 			s.Kind = v.Kind
@@ -574,7 +624,9 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 			s.Inner = v.Inner
 			s.Health = v.Health
 		}
-		if !active(s) {
+		if q.Action == "set" && !active(s) {
+			err = j.setStopped(ctx, q, old, s)
+		} else if !active(s) || q.Action == "set" && (s.Salt == old.Salt || !containerized(s)) && s.Service == old.Service && s.Inner == old.Inner && s.Health == old.Health && slices.Equal(s.Data, old.Data) && slices.Equal(s.WaitFor, old.WaitFor) {
 			err = j.save(ctx, q, s)
 		} else {
 			err = j.deploy(ctx, q, &s, r)
@@ -609,7 +661,7 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 			}
 			return response{Text: text}, err
 		}
-	case "keep", "private", "public":
+	case "keep", "private", "public", "tools-save":
 		err = j.save(ctx, q, s)
 	case "backup":
 		ans.Text, err = j.confirmedBackup(ctx, s)
@@ -725,7 +777,7 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 			if e := extract(r, filepath.Join(j.version(n), "source"), false); e != nil {
 				return e
 			}
-			return node.WriteJSON(filepath.Join(j.version(n), "version.json"), release{q.Version, s.Kind, s.To, s.Compose, s.Docker, s.Service, s.Health, s.Inner})
+			return node.WriteJSON(filepath.Join(j.version(n), "version.json"), release{Version: q.Version, Kind: s.Kind, To: s.To, Compose: s.Compose, Docker: s.Docker, Service: s.Service, Health: s.Health, Inner: s.Inner})
 		})
 		if err != nil {
 			os.RemoveAll(j.version(n))
@@ -740,6 +792,11 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 	src := filepath.Join(j.version(s.Version), "source")
 	old := j.live
 	d := deployment{Version: s.Version, Slot: "v" + strings.ToLower(rand.Text()[:10])}
+	q.Name = j.name
+	u, err := j.checkUpgrade(ctx, q, *s, src, d.Slot)
+	if err != nil {
+		return err
+	}
 	switch s.Kind {
 	case "static":
 		d.Root = src
@@ -747,13 +804,24 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 		d.Target = "http://" + s.To
 	default:
 		d.File = j.path("runs", d.Slot, "compose.json")
-		if err = j.step("Build", func() error { return build(ctx, j.Node, s, src, &d) }); err != nil {
+		if err = j.step("Build", func() error { return build(ctx, j.Node, s, u.doc, &d) }); err != nil {
 			os.RemoveAll(filepath.Dir(d.File))
 			return err
 		}
 	}
+	if d.File != "" {
+		u.Mounts = j.dataMounts(u.doc, d.Profiles, u.names)
+	}
+	if err = j.checkData(ctx, &u, u.before, q); err != nil {
+		if d.File != "" {
+			os.RemoveAll(filepath.Dir(d.File))
+			j.dropImages(context.WithoutCancel(ctx), d.Images, nil)
+		}
+		return err
+	}
 	j.st.State = "starting"
 	shared := old.File != ""
+	attempted := false
 	paused := false
 	defer func() {
 		if err == nil || j.record().Next != nil {
@@ -761,7 +829,8 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 		}
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.startupWait()+time.Minute)
 		defer cancel()
-		if d.File != "" {
+
+		if d.File != "" && attempted {
 			clean = context.WithValue(clean, logKey{}, false)
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 				err = fmt.Errorf("%s did not become ready within %s. Check site logs or allow more time with --wait", s.Service, s.startupWait())
@@ -772,17 +841,37 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 				j.tell()
 			}
 		}
-		j.retire(clean, d)
+		if attempted {
+			j.retire(clean, d)
+		} else if d.File != "" {
+			os.RemoveAll(filepath.Dir(d.File))
+		}
+		j.dropImages(clean, d.Images, nil)
 		if paused {
-			prev, _ := Get(j.Settings(), j.name)
-			if e := up(clean, j.Node, prev, &old); e != nil {
+			if e := up(clean, j.Node, u.old, &old); e != nil {
 				err = errors.Join(err, e)
 			} else {
 				j.live = old
-				node.WriteJSON(j.path("live.json"), old)
+				if e := node.WriteJSON(j.path("live.json"), old); e != nil {
+					err = errors.Join(err, e)
+				}
 			}
 		}
+		if attempted && u.Version.Copy != "" {
+			err = changedData(q, s.Backup, u.Version.Copy, err)
+		}
 	}()
+	if u.Version.N != 0 && !q.NoBackup && s.Backup != nil && containerized(u.old) && (writable(u.before) || writable(u.Mounts)) {
+		u.old.Backup = s.Backup
+		err = j.step("Backup", func() error {
+			var e error
+			u.Version.Copy, e = j.backupUpgrade(ctx, q, u.old, &paused)
+			return e
+		})
+		if err != nil {
+			return err
+		}
+	}
 	if d.File != "" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, s.startupWait())
@@ -790,12 +879,22 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 		defer j.starting.Delete(j.name)
 		defer cancel()
 		err = j.step("Start", func() error {
-			if shared {
+			if shared && !paused {
+				paused = true
 				if e := down(ctx, j.Node, j.name, old); e != nil {
 					return e
 				}
-				paused = true
 			}
+			// A final write or the backup hook may have filled a previously empty folder.
+			if shared {
+				if e := j.checkData(ctx, &u, u.before, q); e != nil {
+					return e
+				}
+			}
+			if e := openVolumes(ctx, j.Node, s.Name, u.doc); e != nil {
+				return e
+			}
+			attempted = true
 			return up(ctx, j.Node, *s, &d)
 		})
 		if err != nil {
@@ -817,11 +916,15 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 			return errors.New("data disk changed during startup")
 		}
 		if q.Action == "reconcile" && q.Base == j.Settings().Data["sites/"+j.name+".yaml"] && q.Base == settings.Encode(*s) {
-			return node.WriteJSON(j.path("live.json"), d)
+			if e := node.WriteJSON(j.path("live.json"), d); e != nil {
+				return e
+			}
+			return j.applyUpgrade(&u)
 		}
 		ctx = context.WithoutCancel(ctx)
 		rec := j.record()
 		rec.Next = &d
+		rec.Update = &u
 		rec.Spec = settings.Encode(*s)
 		rec.Move = q.Action == "receive" || rec.Move
 		if e := j.mark(rec, "swapped"); e != nil {
@@ -855,9 +958,7 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 			j.report(ctx, "original data", e)
 		}
 	}
-	if q.Action == "publish" {
-		j.st.Versions = append(j.st.Versions, q.Version)
-	}
+
 	j.prune(ctx, d)
 	j.st.State = "live"
 	j.st.Checked = time.Now()
@@ -897,7 +998,7 @@ func (j *job) recover(ctx context.Context, s Site) {
 		if !entry.IsDir() || slot == j.live.Slot {
 			continue
 		}
-		d := deployment{File: j.path("runs", slot, "compose.json"), Slot: slot}
+		d := deployment{File: j.path("runs", slot, "compose.json"), Slot: slot, Profiles: []string{"*"}}
 		if exists(d.File) {
 			if e := j.retire(ctx, d); e != nil {
 				j.report(ctx, "retire", e)
@@ -1003,6 +1104,7 @@ func (j *job) ready(ctx context.Context, s Site, d deployment) error {
 var install = service.Install
 
 func Start(d *node.Daemon) {
+	d.OnChange(func(old, next settings.Files) { appFiles(d.Node, old, next) })
 	m := &manager{Daemon: d, told: Told{}}
 	m.cleanInBackground()
 	d.Mux.HandleFunc("POST /site/do", m.handle)

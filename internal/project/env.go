@@ -458,14 +458,14 @@ func envCommand(verb string) func(*cli.Ctx) error {
 			old, known := v.Items[id]
 			shared := known && old.Mode == ""
 			if len(v.Conflicts[id]) > 0 && verb != "resolve" && verb != "take" {
-				return errors.New("choose a recovered copy first. Run lynk env list")
+				return cli.Fix("env_conflict", "choose a recovered copy first", "lynk env list", false)
 			}
 			switch verb {
 			case "resolve":
 				choices := v.Conflicts[id]
 				index := c.Int("--copy")
 				if len(choices) == 0 || !c.Has("--copy") || index < 0 || index > len(choices) {
-					return errors.New("choose a copy number from lynk env list")
+					return cli.Fix("env_conflict", "choose a copy number", "lynk env list", false)
 				}
 				if index > 0 {
 					a := choices[index-1]
@@ -488,7 +488,7 @@ func envCommand(verb string) func(*cli.Ctx) error {
 				delete(v.Items, id)
 			case "local", "keep":
 				if shared {
-					return errors.New("stop sharing it first with lynk env rm")
+					return cli.Fix("env_shared", "stop sharing it first", "lynk env rm KEY --file FILE", true)
 				}
 				mode := "local"
 				if verb == "keep" {
@@ -497,7 +497,7 @@ func envCommand(verb string) func(*cli.Ctx) error {
 				v.Items[id] = entry{Mode: mode}
 			case "share", "set":
 				if known && old.Mode != "" {
-					return errors.New("remove its local or kept status with lynk env rm first")
+					return cli.Fix("env_local", "remove its local or kept status first", "lynk env rm KEY --file FILE", true)
 				}
 				text, exists, e := readPrivate(c, root, f)
 				if e != nil {
