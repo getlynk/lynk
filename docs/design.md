@@ -124,8 +124,8 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 - `licenses.txt`: [NOTICE.md](../NOTICE.md) and the licence texts of all Go modules in the program.
 - `install`: the install script. It checks the checksum, puts the program at `~/.local/bin/lynk` and runs `lynk machine setup`, or `lynk machine join HUB`.
 
-The workflow needs, in the repository's `release` environment: the secret `LYNK_SIGNING_KEY` and the variable `LYNK_PUBLIC_KEY`, both from `go run ./cmd/release key`,
-and for usage counts the variable `LYNK_POSTHOG_KEY`. Keep a copy of the signing key outside GitHub: without it, installed programs can't be updated any more.
+The workflow builds the programs side by side, then waits for a person, signs and publishes. It needs the secret `LYNK_SIGNING_KEY` in the repository's `release` environment
+and the repository variable `LYNK_PUBLIC_KEY`, both from `go run ./cmd/release key`, and for usage counts the repository variable `LYNK_POSTHOG_KEY`. Keep a copy of the signing key outside GitHub: without it, installed programs can't be updated any more.
 
 The document converter is the image `ghcr.io/getlynk/lynk-convert:vX.Y.Z`, built from the same programs by `convert/build`. GitHub makes a new package private: after the very first release, set it to public once.
 

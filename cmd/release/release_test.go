@@ -41,6 +41,9 @@ func TestReleaseAndInstall(t *testing.T) {
 	if b := read("licenses.txt"); !bytes.Contains(b, []byte("caddyserver/caddy")) || !bytes.Contains(b, []byte("Apache License")) {
 		t.Fatal("licence texts are missing")
 	}
+	if err := sign("v1.2.4", dir); err == nil || !strings.Contains(err.Error(), "another version") {
+		t.Fatal("signed programs of another version", err)
+	}
 	t.Setenv("LYNK_PUBLIC_KEY", "another")
 	if release("v1.2.4", t.TempDir()) == nil {
 		t.Fatal("signed with a key that nobody trusts")
