@@ -219,7 +219,7 @@ func beginMove(ctx context.Context, d *node.Daemon, to string) error {
 		return err
 	}
 	if err := finishMove(ctx, d, m); err != nil {
-		return node.Fix("hub_move", to+" does not answer since the move was decided. The move continues when it returns. Recover on "+d.Name+" only if it is lost", "lynk admin recover --force", true)
+		return node.Fix("hub_move", to+" does not answer since the move was decided. The move continues when it returns. Only if it is lost, run lynk admin recover --force on "+d.Name, "lynk machine doctor "+to, false)
 	}
 	return nil
 }

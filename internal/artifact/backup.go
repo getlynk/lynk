@@ -385,7 +385,8 @@ func recoverHub(c *cli.Ctx) error {
 				break
 			}
 			if moving != "" {
-				return cli.Fix("hub_move", hub+" still has everything and is moving the hub. Wait a minute. Only recover on "+hub+" if the new hub is lost", "lynk admin recover --force", true)
+				// The next command is for this machine, and forcing it here would lose what the other one has.
+				return cli.Fix("hub_move", hub+" still has everything and is moving the hub. Wait a minute. If the new hub is lost, run lynk admin recover --force on "+hub+", not here", "lynk admin status", false)
 			}
 			if l.Term <= n.Settings().Network().Term {
 				return cli.Fix("hub_online", "the old hub still answers. Move the hub normally or force recovery", "lynk admin recover --force", true)
