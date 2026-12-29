@@ -18,7 +18,7 @@ Then in the workflow, `runs-on: lynk` (the label that `add` printed). Commit and
 - **More tools**: `--dockerfile FILE`, starting with `FROM lynk-runner`. Better than installing them in every job.
 - **Mac**: `--system mac`, label `lynk-mac`. The job runs as the user, right on the Mac, for Xcode and simulators. Private repositories only.
 - **Size**: `--most` jobs at once, `--cores` and `--memory` for each. Type checks and browsers often need 8 GB or more.
-- **Where**: any machine that allows the group `runners` and has room. `--on MACHINE` limits it. `lynk machine set NAME runners=allow` opens a machine that is not always on.
+- **Where**: any machine that allows the group `runners` and has room. `--on MACHINE` limits it. `lynk machine set NAME --group runners=allow` opens a machine that is not always on.
 - **Public repositories** need `--public yes`, because strangers can propose code that runs here. Ask the user first, never decide it yourself.
 
 ## A job waits or fails

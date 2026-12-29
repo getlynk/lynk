@@ -123,7 +123,7 @@ func groups(m settings.Machine, f Facts) map[string]Fits {
 		case g == "runners" && f.Unplugged:
 			a.Why = "on battery"
 		case a.Set == "auto" && !m.AlwaysOn && g != "ios" && g != "android":
-			a.Why = "not always on. Set " + g + "=allow to use it"
+			a.Why = "not always on. To use it: lynk machine set " + m.Name + " --group " + g + "=allow"
 		default:
 			a.Use = true
 			a.Why = map[string]string{"prefer": "preferred when room is close", "allow": "allowed here", "auto": "tools ready"}[a.Set]

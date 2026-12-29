@@ -312,7 +312,7 @@ func show(c *cli.Ctx) error {
 	ready, why := fits(c, def)
 	c.Say("\nIn a workflow: runs-on: %s\nNext job: %s", def.Label, why)
 	for _, r := range runs {
-		c.Say("%s", strings.TrimSpace(fmt.Sprintf("%s  %s on %s since %s  %s", r.ID, r.State, r.Machine, r.Since.Format(time.TimeOnly), r.Problem)))
+		c.Say("%s", strings.TrimSpace(fmt.Sprintf("%s  %s on %s since %s  %s", r.ID, r.State, r.Machine, r.Since.Local().Format(time.TimeOnly), r.Problem)))
 	}
 	if len(s.Jobs) > 0 {
 		c.Say("\nJobs:")

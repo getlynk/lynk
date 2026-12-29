@@ -35,7 +35,7 @@ When a job waits, LYNK picks the machine with the most room and starts a runner 
 | `--arch` | amd64 if you have both kinds | Or `arm64`, `any` |
 | `--docker off` | on | Jobs that need no Docker get a more closed container |
 
-Machines that are always on take jobs by themselves. For others: `lynk machine set NAME runners=allow`. A laptop on battery takes none.
+Machines that are always on take jobs by themselves. For others: `lynk machine set NAME --group runners=allow`. A laptop on battery takes none.
 
 ## Who can run code here
 
