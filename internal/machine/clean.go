@@ -272,6 +272,24 @@ func cleanup(ctx context.Context, n *node.Node, dry bool, say func(string, ...an
 			}
 		}
 	}
+	if !slices.Contains(keep, "go") {
+		// Go forgets a build after five days without use. That is too long for a busy machine.
+		cache := filepath.Join(n.Home, ".cache/go-build")
+		if runtime.GOOS == "darwin" {
+			cache = filepath.Join(n.Home, "Library/Caches/go-build")
+		}
+		if old, size := oldBuilds(cache, before(2)); size > 0 && !keptPath(n.Home, cache, keep) {
+			act(fmt.Sprintf("remove %.1f GB of old Go builds", float64(size)/1e9), func() error {
+				var failed error
+				for _, p := range old {
+					if e := os.Remove(p); e != nil && !errors.Is(e, os.ErrNotExist) {
+						failed = e
+					}
+				}
+				return failed
+			})
+		}
+	}
 	if _, freeNow := disk(n.Home); !dry && freeNow < min(total/10, 20e9) {
 		problems = append(problems, errors.New("disk space is still low. Check large files"))
 	}
@@ -311,6 +329,17 @@ func cleanup(ctx context.Context, n *node.Node, dry bool, say func(string, ...an
 	}
 	return errors.Join(problems...)
 }
+
+// oldBuilds finds results Go has not used since cut. Go marks what it uses, and builds again what is missing.
+func oldBuilds(cache string, cut time.Time) (old []string, size int64) {
+	paths, _ := filepath.Glob(filepath.Join(cache, "[0-9a-f][0-9a-f]", "*-[ad]"))
+	for _, p := range paths {
+		if st, e := os.Lstat(p); e == nil && st.Mode().IsRegular() && st.ModTime().Before(cut) {
+			old, size = append(old, p), size+st.Size()
+		}
+	}
+	return old, size
+}
 func owned(st os.FileInfo) bool {
 	s, ok := st.Sys().(*syscall.Stat_t)
 	return ok && int(s.Uid) == os.Getuid()
@@ -338,7 +367,7 @@ func dependencies(ctx context.Context, root string, cut time.Time, remove func(s
 }
 
 func validKeep(k string) bool {
-	return slices.Contains([]string{"all", "docker", "images", "pnpm", "uv", "xcrun", "xcode"}, k) || strings.Contains(k, "/") && (filepath.IsAbs(k) || filepath.IsLocal(k))
+	return slices.Contains([]string{"all", "docker", "images", "go", "pnpm", "uv", "xcrun", "xcode"}, k) || strings.Contains(k, "/") && (filepath.IsAbs(k) || filepath.IsLocal(k))
 }
 func keptPath(home, p string, keep []string) bool {
 	for _, k := range keep {

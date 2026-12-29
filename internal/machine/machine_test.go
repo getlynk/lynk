@@ -435,8 +435,27 @@ func TestCleanStoppedBuilds(t *testing.T) {
 			}
 		}
 	}
+	cache := filepath.Join(n.Home, ".cache/go-build")
+	if runtime.GOOS == "darwin" {
+		cache = filepath.Join(n.Home, "Library/Caches/go-build")
+	}
+	unused, recent, note := filepath.Join(cache, "0a/0a1-d"), filepath.Join(cache, "0a/0a2-d"), filepath.Join(cache, "trim.txt")
+	if e := os.MkdirAll(filepath.Dir(unused), 0700); e != nil {
+		t.Fatal(e)
+	}
+	past = past.Add(-time.Hour)
+	for _, file := range []string{unused, recent, note} {
+		if e := os.WriteFile(file, []byte("x"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if file != recent {
+			if e := os.Chtimes(file, past, past); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
 	_ = cleanup(t.Context(), n, false, func(string, ...any) {})
-	for dir, want := range map[string]bool{old: false, fresh: true, other: true} {
+	for dir, want := range map[string]bool{old: false, fresh: true, other: true, unused: false, recent: true, note: true} {
 		if _, e := os.Stat(dir); (e == nil) != want {
 			t.Error(dir, e)
 		}

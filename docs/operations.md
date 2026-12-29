@@ -20,6 +20,8 @@
 
 Generated dependencies in main checkouts have a 60-day grace period. In worktrees, old dependencies and build folders have 14 days. Claude session folders and Xcode build data have seven days. What stopped Go builds left in the temporary folder has one day. LYNK clears unused uv cache entries, unused pnpm packages on Linux and unavailable simulators on Mac. Docker build cache has three days. At less than 15% free space the ages are a third as long, except for main checkouts and Claude sessions.
 
+Results in the Go build cache go when Go has not used them for two days, sooner when the disk is nearly full. `--keep go` leaves them.
+
 Docker images older than 14 days are eligible only if dangling or labelled by LYNK. Use `lynk machine set NAME --all-images yes` to include other unused images, or `--all-images no` for the default. The current converter stays. `--keep images` skips all images, `--keep docker` also skips its build cache, and `--keep all` switches cleaning off. Repeat `--keep` for paths or tools, for example `--keep code/big --keep uv`.
 
 **Watching.** The page and your phone tell when a disk fills up, a service stops, a certificate runs out, a cron fails or a machine that should be on is gone. 
