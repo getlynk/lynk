@@ -53,9 +53,11 @@ func (s *sampler) system(ctx context.Context, f *Facts, slow bool) {
 	pressure, _ := probe(ctx, "memory_pressure", "-Q")
 	level, _ := probe(ctx, "sysctl", "-n", "kern.memorystatus_vm_pressure_level")
 	f.MemFree = availableMemory(f.Memory, pressure, level)
-	top, _ := probe(ctx, "top", "-l", "2", "-s", "1", "-n", "0", "-stats", "pid")
+	// An overloaded Mac does not finish top in time. What it said until then is the average since the Mac was turned on.
+	top, ok := probe(ctx, "top", "-l", "2", "-s", "1", "-n", "0", "-stats", "pid")
+	f.Busy = 1
 	for l := range strings.Lines(top) {
-		if strings.HasPrefix(l, "CPU usage:") {
+		if ok && strings.HasPrefix(l, "CPU usage:") {
 			a := strings.Fields(l)
 			if len(a) >= 8 {
 				f.Busy = 1 - decimal(strings.TrimSuffix(a[6], "%"))/100

@@ -162,17 +162,17 @@ func TestPlacement(t *testing.T) {
 	looks := map[string]node.Look{"a": look(f), "b": look(f)}
 	ms := []settings.Machine{m, p}
 	need := Need{Group: "sites", Memory: 1e9}
-	if c, e := choose(ms, looks, need); e != nil || c.Machine != "b" {
+	if c, e := Choose(ms, looks, need); e != nil || c.Machine != "b" {
 		t.Fatal(c, e)
 	}
 	f.MemFree = 2e9
 	looks["b"] = look(f)
-	if c, e := choose(ms, looks, need); e != nil || c.Machine != "a" {
+	if c, e := Choose(ms, looks, need); e != nil || c.Machine != "a" {
 		t.Fatal(c, e)
 	}
 	need.Only = "b"
 	looks["b"] = node.Look{Away: true}
-	if _, e := choose(ms, looks, need); e == nil {
+	if _, e := Choose(ms, looks, need); e == nil {
 		t.Fatal("placed on sleeping machine")
 	}
 }

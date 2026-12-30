@@ -98,8 +98,18 @@ const servers = () =>
       row(
         `server:${x.machine}:${x.name}`,
         x.name,
-        [x.machine, x.kind, ...(x.ports || []), !x.stopped && x.memory && bytes(x.memory)].filter(Boolean).join(' · '),
+        [x.machine, x.kind, x.held && x.held.thread?.title, ...(x.ports || []), !x.stopped && x.memory && bytes(x.memory)].filter(Boolean).join(' · '),
         !owner(x.machine)?.online ? 'Away' : x.stopped ? 'Stopped' : 'Running'
+      )
+    )
+  );
+const waiting = () =>
+  join(
+    (machine('machine:' + s.network.hub)?.parts.simulators?.waiting || []).map(w =>
+      line(
+        w.name,
+        [w.machine ? 'Starts on ' + w.machine : 'Waits for a Mac', w.device || 'simulator', w.thread?.title, !w.machine && w.why].filter(Boolean).join(' · '),
+        w.machine ? '' : run('Stop waiting', ['simulator', 'rm', w.name], s.network.hub)
       )
     )
   );
@@ -1200,12 +1210,18 @@ function serverPage(x) {
   const act = (v, look) =>
     v === 'move'
       ? move(x, look)
+      : v === 'open'
+        ? `<a class="${look || 'sb'}" href="/simulator/?${e(new URLSearchParams({ on: x.machine, name: x.name }))}">Open</a>`
       : run(v === 'rm' ? 'Remove' : cap(v), ['server', v, x.name], x.machine, undefined, look);
   const can = x.can || [];
-  const mainVerb = ['start', 'logs'].find(v => can.includes(v)) || '';
+  const mainVerb = ['start', 'open', 'logs'].find(v => can.includes(v)) || '';
   const last = ['stop', 'rm'];
   const normal = can.filter(v => v !== mainVerb && !last.includes(v)).map(v => act(v));
   const destructive = last.filter(v => can.includes(v)).map(v => act(v));
+  if (x.held) {
+    normal.push(link(x.held.thread?.link, 'Open its thread'), run('Keep 4 more hours', ['simulator', 'keep', x.name, '--hours', '4'], x.machine));
+    destructive.push(run('Remove', ['simulator', 'rm', x.name], x.machine));
+  }
   const state = !owner(x.machine)?.online
     ? status('Away', x.machine + ' does not answer.', true)
     : x.stopped
@@ -1220,6 +1236,9 @@ function serverPage(x) {
       Memory: x.memory ? bytes(x.memory) : '',
       Ports: x.ports?.join(', '),
       Folder: x.dir,
+      Device: x.held && x.held.device + ', iOS ' + x.held.system,
+      For: x.held && (x.held.thread?.title || x.held.by),
+      Until: x.held && time(x.held.until),
     }) +
     section('Command', `<pre>${e(x.command)}</pre>` + (x.note ? `<p class="sub">${e(x.note)}</p>` : ''))
   );
@@ -1232,7 +1251,9 @@ const pages = {
     head('Projects', create('Add a project', 'project')) +
     join(items('project').map(x => row('project:' + x.name, x.name, x.repo, brokenOn(x.name) ? 'Needs a look' : x.live ? 'Live' : 'Ready', !!brokenOn(x.name)))) +
     (s.projects.length ? '' : empty('app-window', 'No projects', 'Add a Git repository to get started.')),
-  servers: () => head('Servers') + (servers() || empty('server', 'No servers', 'Servers appear here when they start.')),
+  servers: () =>
+    head('Servers', s.machines.some(m => m.parts.simulators?.systems) ? create('Add a simulator', 'simulator') : '') +
+    (waiting() + servers() || empty('server', 'No servers', 'Servers appear here when they start.')),
   sites: () =>
     head('Sites', create('Create a site', 'site')) +
     (siteRows(items('site')) || empty('globe', 'No sites', alone('Sites') || 'Publish a folder, a repository, a project or a server.')),

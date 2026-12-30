@@ -62,7 +62,7 @@ jobs:
       matrix:
         include:
           - shard: core
-            packages: ./internal/node ./internal/settings ./internal/artifact/store ./internal/artifact/web ./internal/cron ./internal/hook ./internal/work ./internal/runner ./internal/notify ./internal/machine
+            packages: ./internal/node ./internal/settings ./internal/artifact/store ./internal/artifact/web ./internal/cron ./internal/hook ./internal/work ./internal/runner ./internal/notify ./internal/machine ./internal/simulator
           - shard: site
             packages: ./internal/site ./internal/task
           - shard: app
@@ -78,7 +78,7 @@ jobs:
         id: race-cache
         with:
           path: /home/runner/.cache/go-race-${{ matrix.shard }}
-          key: go-race-${{ matrix.shard }}-v1-${{ hashFiles('go.sum') }}
+          key: go-race-${{ matrix.shard }}-v1-${{ hashFiles('go.sum', '.github/workflows/test.yml') }} # which packages a group has is part of what is cached
           restore-keys: go-race-${{ matrix.shard }}-v1-
       - run: git config --global user.name test && git config --global user.email test@example.com
       - name: Build test binary

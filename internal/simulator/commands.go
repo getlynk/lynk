@@ -1,0 +1,281 @@
+package simulator
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/settings"
+	"github.com/getlynk/lynk/internal/site"
+	"github.com/getlynk/lynk/internal/t3"
+)
+
+func Commands() []cli.Command {
+	hours := cli.Count("--hours", "how long you need it from now on, at most 72")
+	return []cli.Command{
+		{Noun: "simulator", Verb: "add", Summary: "get an iOS simulator of your own on the Mac with the most room, or wait for one",
+			Args: []cli.Arg{cli.Name, cli.Option("--device", "DEVICE", `such as "iPhone Duo" or iPad. Without it, the newest iPhone`),
+				cli.Option("--system", "VERSION", "of iOS, such as 27 or 26.5. Without it, the newest"), hours.Or("4"),
+				cli.Option("--on", "MACHINE", "only this Mac"), cli.Yes("--share", "use the one that is there with this name, also when it is for another thread"), cli.Count("--wait", "minutes to wait for room").Or("30")}, Run: add},
+		{Noun: "simulator", Verb: "list", Summary: "show who has which simulator until when, and who waits", Run: list},
+		{Noun: "simulator", Verb: "keep", Summary: "keep a simulator longer", Args: []cli.Arg{cli.Name, hours.Must()}, Run: func(c *cli.Ctx) error {
+			h, err := mine(c)
+			if err != nil {
+				return err
+			}
+			n, err := number(c)
+			if err != nil {
+				return err
+			}
+			if err := c.Node.JSON(c, h.Machine, "POST", "/simulator/keep", Ask{Name: h.Name, Hours: n}, &h); err != nil {
+				return err
+			}
+			c.Set("simulator", h)
+			c.Say("%s stays on %s until %s", h.Name, h.Machine, h.Until.Local().Format("Mon 15:04"))
+			return nil
+		}},
+		{Noun: "simulator", Verb: "rm", Summary: "give a simulator back, or stop waiting for one. What is on it is lost", Args: []cli.Arg{cli.Name, cli.Yes("--force", "also when it is for another thread")}, Run: rm},
+		{Noun: "simulator", Verb: "open", Summary: "show the address where you use a running simulator in a browser", Args: []cli.Arg{cli.Name}, On: true, Run: func(c *cli.Ctx) error {
+			on, name := c.Node.Name, c.Text("name")
+			if _, err := local.find(c, name); err == nil {
+			} else if looks, _ := c.Node.Looks(c); true {
+				h, ok := held(looks, name)
+				if !ok {
+					return err
+				}
+				on = h.Machine
+			}
+			at := address(c.Node, on, name)
+			c.Set("address", at)
+			c.Say("%s", at)
+			return nil
+		}},
+		{Noun: "simulator", Verb: "pass", Summary: "a pass for one look at a simulator, for the page", Args: []cli.Arg{cli.Name}, On: true, Hidden: true, Run: func(c *cli.Ctx) error {
+			var p pass
+			if err := c.Node.JSON(c, c.Node.Name, "POST", "/simulator/pass", c.Text("name"), &p); err != nil {
+				return err
+			}
+			c.Set("pass", p)
+			c.Say("The page reads this with --json. It is good for 30 seconds.")
+			return nil
+		}},
+	}
+}
+
+func address(n *node.Node, on, name string) string {
+	return site.PageAddress(n.Settings()) + "/simulator/?" + url.Values{"on": {on}, "name": {name}}.Encode()
+}
+
+func number(c *cli.Ctx) (int, error) {
+	n := c.Int("--hours")
+	if n < 1 || n > 72 {
+		return 0, cli.Wrong{Text: "--hours is a number from 1 to 72"}
+	}
+	return n, nil
+}
+
+func mine(c *cli.Ctx) (Held, error) {
+	looks, err := c.Node.Looks(c)
+	if err != nil {
+		return Held{}, err
+	}
+	h, ok := held(looks, c.Text("name"))
+	if !ok {
+		return h, missing(c.Text("name"))
+	}
+	return h, nil
+}
+
+// thread is the one whose agent runs this command, or none.
+func thread(c *cli.Ctx) Thread {
+	id := os.Getenv("T3CODE_THREAD_ID")
+	if id == "" {
+		return Thread{}
+	}
+	t, _ := t3.First(c, c.Node, id) // without T3's list the ID alone has to do
+	return Thread{ID: t.ID, Title: t.Title, Link: t.Link, Machine: c.Node.Name}
+}
+
+func add(c *cli.Ctx) error {
+	name := c.Text("name")
+	if err := settings.GoodName(name); err != nil {
+		return err
+	}
+	if on := c.Text("--on"); on != "" {
+		if _, err := c.Node.Find(on); err != nil {
+			return err
+		}
+	}
+	hours, err := number(c)
+	if err != nil {
+		return err
+	}
+	a := Ask{Name: name, Device: c.Text("--device"), System: c.Text("--system"), Hours: hours, On: c.Text("--on"), By: c.By, Thread: thread(c), Share: c.Has("--share")}
+	hub := c.Node.Settings().Network().Hub
+	leave := func() {
+		ctx, stop := context.WithTimeout(context.WithoutCancel(c), 5*time.Second)
+		defer stop()
+		_ = c.Node.JSON(ctx, hub, "POST", "/simulator/cancel", a, nil)
+	}
+	defer func() {
+		if c.Err() != nil { // interrupted
+			leave()
+		}
+	}()
+	end := time.Now().Add(time.Duration(c.Int("--wait")) * time.Minute)
+	said := ""
+	for {
+		var got answer
+		err := c.Node.JSON(c, hub, "POST", "/simulator/ask", a, &got)
+		switch {
+		case errors.Is(err, node.ErrAway) && time.Now().Before(end):
+			got.Why = "the hub does not answer"
+			select {
+			case <-c.Done():
+			case <-time.After(5 * time.Second):
+			}
+		case err != nil:
+			return err
+		}
+		if h := got.Held; h != nil {
+			at := address(c.Node, h.Machine, h.Name)
+			c.Set("simulator", h)
+			c.Set("address", at)
+			c.Say("%s runs on %s until %s", h.Name, h.Machine, h.Until.Local().Format("Mon 15:04"))
+			c.Say("%s, iOS %s, ID %s", h.Device, h.System, h.ID)
+			c.Say("Use it in a browser: %s", at)
+			if h.Thread.ID == a.Thread.ID {
+				c.Next("lynk simulator rm "+h.Name, "give it back when you are done", false)
+			}
+			return nil
+		}
+		if !got.Since.IsZero() {
+			a.Since = got.Since
+		}
+		now := "Waiting"
+		if got.Start != "" {
+			now = "Starting on " + got.Start
+		} else if got.Before > 0 {
+			now += fmt.Sprintf(", %d before you", got.Before)
+		}
+		if got.Start == "" && got.Why != "" {
+			now += ". " + got.Why
+		}
+		if now != said {
+			c.Note("%s", now)
+			said = now
+		}
+		if c.Err() != nil {
+			return c.Err()
+		}
+		if got.Start == "" && time.Now().After(end) {
+			leave()
+			return &node.Problem{Code: "simulator_waiting", Later: true, Text: "no Mac has room yet. " + got.Why,
+				Next: []node.Next{{Command: "lynk simulator list", Why: "see who has one"}}}
+		}
+	}
+}
+
+// owner finds for whom a simulator is, or somebody who waits for one.
+func owner(c *cli.Ctx, name string) (t Thread, by string) {
+	looks, _ := c.Node.Looks(c)
+	if h, ok := held(looks, name); ok {
+		return h.Thread, h.By
+	}
+	for _, l := range looks {
+		t, _ := told(l)
+		for _, w := range t.Waiting {
+			if w.Name == name {
+				return w.Thread, w.By
+			}
+		}
+	}
+	return thread(c), ""
+}
+
+func rm(c *cli.Ctx) error {
+	if me := thread(c); me.ID != "" && !c.Has("--force") {
+		if t, by := owner(c, c.Text("name")); t.ID != me.ID {
+			return node.Fix("simulator_taken", c.Text("name")+" is there for "+cmp.Or(t.Title, by), "lynk simulator rm "+c.Text("name")+" --force", true)
+		}
+	}
+	var withdrawn bool
+	if err := c.Node.JSON(c, c.Node.Settings().Network().Hub, "POST", "/simulator/cancel", Ask{Name: c.Text("name")}, &withdrawn); err == nil && withdrawn {
+		c.Say("%s does not wait any more", c.Text("name"))
+		return nil
+	}
+	h, err := mine(c)
+	if err != nil {
+		return err
+	}
+	if err := c.Node.JSON(c, h.Machine, "POST", "/simulator/drop", h.Name, nil); err != nil {
+		return err
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && c.Err() == nil; time.Sleep(50 * time.Millisecond) {
+		if _, err := mine(c); err != nil { // the hub knows it too
+			break
+		}
+	}
+	c.Say("removed %s from %s", h.Name, h.Machine)
+	return nil
+}
+
+func list(c *cli.Ctx) error {
+	looks, err := c.Node.Looks(c)
+	if err != nil {
+		return err
+	}
+	all, waiting, systems := []Held{}, []Waiting{}, map[string]map[string][]string{}
+	for name, l := range looks {
+		t, ok := told(l)
+		all, waiting = append(all, t.Held...), append(waiting, t.Waiting...)
+		if len(t.Systems) > 0 {
+			systems[name] = t.Systems
+			if !ok {
+				c.Note("%s is away", name)
+			}
+		}
+	}
+	slices.SortFunc(all, func(a, b Held) int { return a.Until.Compare(b.Until) })
+	c.Set("simulators", all)
+	c.Set("waiting", waiting)
+	c.Set("systems", systems)
+	rows := [][]string{{"NAME", "MACHINE", "DEVICE", "UNTIL", "FOR"}}
+	for _, h := range all {
+		rows = append(rows, []string{h.Name, h.Machine, h.Device + ", iOS " + h.System, h.Until.Local().Format("Mon 15:04"), cmp.Or(h.Thread.Title, h.By)})
+	}
+	for _, w := range waiting {
+		state := "waiting"
+		if w.Machine != "" {
+			state = "starting"
+		}
+		rows = append(rows, []string{w.Name, w.Machine, w.Device, state, cmp.Or(w.Thread.Title, w.By)})
+	}
+	if len(rows) > 1 {
+		c.Table(rows)
+	} else {
+		c.Say("Nobody has a simulator from LYNK. Get one: lynk simulator add NAME")
+	}
+	var macs []string
+	for name, s := range systems {
+		var v []string
+		for x := range s {
+			v = append(v, x)
+		}
+		slices.SortFunc(v, versionOrder)
+		macs = append(macs, name+" has iOS "+strings.Join(v, " and "))
+	}
+	slices.Sort(macs)
+	for _, m := range macs {
+		c.Say("%s", m)
+	}
+	return nil
+}

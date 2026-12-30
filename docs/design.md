@@ -11,7 +11,7 @@ One Go program, `lynk`, on every machine.
 - **One pool.** No machine has a fixed job. Work goes to a machine that can do it and has the most room. No fixed orders.
 - **Every button runs a command.** The page calls the same command an agent would, through `POST /api/run`. There is no second API for actions.
 - **Nothing hidden.** What LYNK detects, decides and generates can be shown: why this machine, which route, which container, which file.
-- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, site, artifact, cron, hook, work, task, posthog, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
+- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, simulator, site, artifact, cron, hook, work, task, posthog, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
 - No Python. The page is plain JavaScript without a build step. No owner names, addresses or projects in the code; tests use made-up ones.
 - Simple code. Few packages, few dependencies, comments only for what is surprising. Plain English in every message, and say what to do next.
 
@@ -32,6 +32,8 @@ Both are user services: systemd user units with lingering, LaunchAgents on macOS
 - **The page** is on the hub at `https://HOST:8445`, published content on `:8444`, another origin. Any device on the tailnet may use it, without signing in.
   One exception keeps containers out: a request that comes from a machine which hosts sites or runs GitHub jobs needs the network key or the cookie that `lynk admin open` sets.
   Writes need the header `X-Lynk: 1` and an Origin of the page itself.
+- **A simulator's picture** goes from the Mac to the browser itself, by WebTransport on a random UDP port of the Mac's tailnet address. The page asks for a pass with `simulator pass`: a token for one
+  connection within 30 seconds, and the hash of the certificate the Mac made for it. The listener takes only requests with the Origin of the page, and is gone with the connection. Only `/simulator/` may connect to other machines (its `connect-src`).
 - **T3 Code** of each machine is on `https://HOST:8443`, tailnet only, with its own pairing. Browsers send cookies to every port of a machine, so the gateway keeps
   the sign-ins of the page and of T3 away from sites.
 - **Hooks** are answered by the gateway process and by nothing else. The listener says which way in it is, never the request: port 8446 on the hook's machine for the tailnet,
@@ -88,6 +90,7 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/work` | tasks for agents, each once: the ledger in the hub's database, receipts on the machine that starts the thread, isolated repositories |
 | `internal/task` | what apps, crons and scripts may ask an agent for: the ledger with the answers, the locked desk, the door for sites |
 | `internal/posthog` | questions to PostHog, without an opinion about the answer |
+| `internal/simulator` | iOS simulators: the queue on the hub, the ones LYNK made on each Mac, the picture and touches for the page. `engine/` is Swift, compiled on the Mac |
 | `internal/runner` | GitHub jobs: listening for them on the hub, one runner per job on a machine |
 | `internal/site` | detection, plan, deploy, versions, gateway, domain setup, site data and its backup |
 | `internal/project` | projects, vault and `.env` files, databases, dev servers |
@@ -158,6 +161,7 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | env (on) | `list` `set KEY` `share KEY…` `take KEY…` `keep KEY…` `local KEY…` `rm KEY…` `pull`, all with `--file` |
 | db (on) | `list` `add [NAME] [--days]` `reset [NAME]` `start` `rm [NAME]` `refresh [--from] [--to]` |
 | server (on) | `list` `show` `logs` `stop` `start` `move NAME MACHINE [--copy]` `rm` |
+| simulator | `add NAME [--device] [--system] [--hours] [--on] [--share] [--wait MINUTES]` `list` `keep NAME --hours N` `rm NAME [--force]` `open NAME` (on); hidden: `pass` |
 | site | `publish NAME [FOLDER\|PORT\|OWNER/REPO[#REF]] [--dir PATH] [--trust] [--drop-data NAME] [--no-backup] [--on] [--dry-run] …` `list` `show` `fix NAME` `logs` `env NAME [FILE\|-] [--ask] [--rm KEY]` `tools NAME [--allow TOOL] [--deny TOOL]` `call NAME TOOL [--data FILE\|-]` `public` `private` `keep` `set NAME [--who on\|off] [--drop-data NAME] [--no-backup] …` `rollback NAME [VERSION] [--drop-data NAME] [--no-backup]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start NAME [--drop-data NAME]` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
 | artifact | `publish list show read diff get rollback rename keep asks answer rm restore` |
 | cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `fix NAME` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |

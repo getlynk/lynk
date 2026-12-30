@@ -140,7 +140,7 @@ func keepJob(argv []string) bool {
 		return false
 	}
 	switch strings.Join(argv[:2], " ") {
-	case "task run", "task show", "admin settings", "cron logs", "hook add", "hook logs", "hook run", "site call", "site tools":
+	case "task run", "task show", "admin settings", "cron logs", "hook add", "hook logs", "hook run", "simulator pass", "site call", "site tools":
 		return false
 	case "hook set":
 		return !slices.Contains(argv, "--new-secret")

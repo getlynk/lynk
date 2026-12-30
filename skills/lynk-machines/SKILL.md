@@ -1,6 +1,6 @@
 ---
 name: lynk-machines
-description: Choose a machine for heavy work, move work through T3 Code, and manage dev servers, services, containers and simulators.
+description: Choose a machine for heavy work, move work through T3 Code, and manage dev servers, services and containers, or get an iOS simulator.
 ---
 
 # Machines
@@ -20,3 +20,5 @@ Push the branch first. Use `lynk project sync` if the checkout is missing. Pass 
 - Start another top-level thread with `t3_thread_launch` only when asked.
 
 Use `lynk server list` and `lynk server show NAME --on MACHINE` to identify a server. `lynk server move NAME MACHINE` includes uncommitted files and waits for the destination to listen. Add `--copy` to leave the source running. A stopped server can be started again for two weeks. LYNK stops the dev servers of a worktree nobody used for a day. Leave protected services alone.
+
+Need an iOS simulator? Run `lynk simulator add NAME`, named after the task, instead of booting one yourself: LYNK picks the Mac with the most room or puts you in line, and the command waits. Add `--device "iPhone Duo"`, `--system 27` or `--on MACHINE` when it matters. Build and install on the Mac it names, with the ID it prints. The address it prints lets a person use it in a browser. Ask for several, each with its own name, when the work needs them side by side. Run `lynk simulator keep NAME --hours N` if you need one longer and `lynk simulator rm NAME` when you are done. It belongs to your thread and is deleted soon after the thread is settled. Add `--share` only to use one of another thread together, and leave removing it to that thread.
