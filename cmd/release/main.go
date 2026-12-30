@@ -126,7 +126,7 @@ func program(version, platform, dir, public string) error {
 		return err
 	}
 	var small bytes.Buffer
-	z, _ := gzip.NewWriterLevel(&small, gzip.DefaultCompression)
+	z, _ := gzip.NewWriterLevel(&small, gzip.BestCompression)
 	if _, err := z.Write(b); err != nil {
 		return err
 	}

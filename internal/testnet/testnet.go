@@ -25,6 +25,7 @@ import (
 func init() {
 	node.Retry = 50 * time.Millisecond
 	node.Shutdown = 100 * time.Millisecond
+	node.CloseOnShutdown = true
 	os.Setenv("TMPDIR", node.Real(os.TempDir())) // behind a link on a Mac. Homes have one spelling, see node.Real
 }
 

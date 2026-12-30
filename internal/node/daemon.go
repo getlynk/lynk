@@ -30,6 +30,9 @@ var Retry = 5 * time.Second
 // Shutdown is how long Serve waits for open requests after ctx ends. Tests make it short.
 var Shutdown = 5 * time.Second
 
+// CloseOnShutdown cuts requests that are still open after Shutdown. Tests set it; production leaves it false.
+var CloseOnShutdown bool
+
 // Look is what a machine tells about itself. Each module adds a part, under its own name.
 type Look struct {
 	Hub     string                     `json:"hub"`
@@ -280,7 +283,7 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	last, cancel := context.WithTimeout(context.WithoutCancel(ctx), Shutdown)
 	defer cancel()
 	for _, s := range servers {
-		if s.Shutdown(last) != nil {
+		if s.Shutdown(last) != nil && CloseOnShutdown {
 			_ = s.Close()
 		}
 	}

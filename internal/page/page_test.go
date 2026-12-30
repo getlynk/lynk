@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/getlynk/lynk/internal/artifact"
@@ -337,17 +336,16 @@ func TestDetachedUpdate(t *testing.T) {
 	}
 	hub := w.Start("hub", install)
 	w.Start("two", install)
-	// Keep peer connections inside the test clock while polling both updates.
-	node.CloseIdle()
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		var out strings.Builder
-		code, err := pageRunner(hub)(ctx, "hub", node.Call{Argv: []string{"admin", "update", "--all", "--back"}}, nil, &out, &out)
-		if err != nil || code != 0 || len(started) != 2 || <-started != "two" || <-started != "hub" || strings.Count(out.String(), "Installed previous") != 2 {
-			t.Errorf("update failed or hub was not last: %d, %v, %s", code, err, out.String())
-		}
-	})
+	old := updatePoll
+	updatePoll = 5 * time.Millisecond
+	defer func() { updatePoll = old }()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var out strings.Builder
+	code, err := pageRunner(hub)(ctx, "hub", node.Call{Argv: []string{"admin", "update", "--all", "--back"}}, nil, &out, &out)
+	if err != nil || code != 0 || len(started) != 2 || <-started != "two" || <-started != "hub" || strings.Count(out.String(), "Installed previous") != 2 {
+		t.Errorf("update failed or hub was not last: %d, %v, %s", code, err, out.String())
+	}
 }
 func checkCardParents(t *testing.T) {
 	t.Helper()

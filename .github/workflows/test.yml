@@ -45,6 +45,7 @@ jobs:
         with:
           path: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
           key: go-cross-${{ matrix.os }}-${{ matrix.arch }}-v1-${{ hashFiles('go.sum') }}
+          restore-keys: go-cross-${{ matrix.os }}-${{ matrix.arch }}-v1-
       - name: Vet and build ${{ matrix.os }}/${{ matrix.arch }}
         env:
           GOCACHE: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
@@ -59,9 +60,9 @@ jobs:
       matrix:
         include:
           - shard: core
-            packages: ./internal/node ./internal/settings ./internal/artifact/store ./internal/artifact/web ./internal/cron ./internal/hook ./internal/work ./internal/runner ./internal/notify ./internal/project ./internal/machine
+            packages: ./internal/node ./internal/settings ./internal/artifact/store ./internal/artifact/web ./internal/cron ./internal/hook ./internal/work ./internal/runner ./internal/notify ./internal/machine
           - shard: web
-            packages: ./internal/site ./internal/page ./internal/task ./internal/artifact
+            packages: ./internal/site ./internal/page ./internal/task ./internal/artifact ./internal/project
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env: { CGO_ENABLED: "1" }
@@ -74,6 +75,7 @@ jobs:
         with:
           path: /home/runner/.cache/go-race-${{ matrix.shard }}
           key: go-race-${{ matrix.shard }}-v1-${{ hashFiles('go.sum') }}
+          restore-keys: go-race-${{ matrix.shard }}-v1-
       - run: git config --global user.name test && git config --global user.email test@example.com
       - name: Build test binary
         run: CGO_ENABLED=0 go build -o /tmp/lynk-test-bin ./cmd/lynk
