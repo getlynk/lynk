@@ -508,7 +508,7 @@ async function walk(browser, width) {
     assert.equal(await sim('checkout').locator('.cap a').first().getAttribute('href'), '/simulator/?on=studio&name=checkout');
     await click('Add a simulator');
     await field('device').selectOption('iPhone Duo');
-    assert((await page.locator('#edit details pre').textContent()).includes("simulator add phone --hours 4 --device 'iPhone Duo'"));
+    assert((await page.locator('#edit details pre').textContent()).includes("simulator add phone --hours 2 --device 'iPhone Duo'"));
     await shot('add-simulator');
     await submit('Add');
     await page.locator('#edit').waitFor({ state: 'hidden' });

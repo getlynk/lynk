@@ -120,7 +120,7 @@ func versionOrder(a, b string) int {
 }
 
 // grace is how long a simulator stays after its thread was finished.
-const grace = 10 * time.Minute
+const grace = 3 * time.Minute
 
 // shelf has the simulators that LYNK made on this Mac. It never touches another one.
 type shelf struct {

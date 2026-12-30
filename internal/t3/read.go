@@ -189,21 +189,41 @@ JOIN orchestration_v2_projection_threads f ON f.thread_id=coalesce(json_extract(
 	return x, err
 }
 
-// Finished says when a thread was settled, archived or deleted. It has no time for one that T3 does not know, or
-// where somebody still works.
+const subagents = "orchestration_v2_projection_subagents"
+
+// family is a thread with its subagents, idle when none of them works. One on another machine has no thread here.
+const family = `(SELECT thread_id FROM ` + threads + ` WHERE coalesce(json_extract(payload_json,'$.lineage.rootThreadId'),thread_id)=t.thread_id)`
+const idle = ` NOT EXISTS (SELECT 1 FROM ` + runs + ` WHERE coalesce(status,'') NOT IN ` + over + ` AND thread_id IN ` + family + `)
+AND NOT EXISTS (SELECT 1 FROM ` + subagents + ` WHERE completed_at IS NULL AND coalesce(status,'') NOT IN ` + over + ` AND thread_id IN ` + family + `)`
+
+// Finished says when a thread was settled, archived or deleted, or when its work was merged. It has no time for one
+// that T3 does not know, or where somebody still works.
 func Finished(ctx context.Context, n *node.Node, id string) (at time.Time, err error) {
-	err = read(ctx, n, map[string]string{threads: "thread_id,payload_json,archived_at,deleted_at", runs: "thread_id,status"}, `SELECT coalesce(t.deleted_at,t.archived_at,json_extract(t.payload_json,'$.settledAt'))
-FROM orchestration_v2_projection_threads t WHERE t.thread_id=?
-AND (t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL OR json_extract(t.payload_json,'$.settledOverride')='settled' AND json_extract(t.payload_json,'$.settledAt') IS NOT NULL)
-AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads c USING(thread_id)
-WHERE coalesce(r.status,'') NOT IN `+over+` AND coalesce(json_extract(c.payload_json,'$.lineage.rootThreadId'),c.thread_id)=t.thread_id)`, func(r *sql.Rows) error {
+	need := map[string]string{threads: "thread_id,payload_json,archived_at,deleted_at", runs: "thread_id,status,requested_at,completed_at", subagents: "thread_id,status,completed_at"}
+	each := func(r *sql.Rows) error {
 		var text string
 		if err := r.Scan(&text); err != nil {
 			return err
 		}
 		at, err = time.Parse(time.RFC3339Nano, text)
 		return err
-	}, id)
+	}
+	err = read(ctx, n, need, `SELECT coalesce(t.deleted_at,t.archived_at,json_extract(t.payload_json,'$.settledAt'))
+FROM orchestration_v2_projection_threads t WHERE t.thread_id=?
+AND (t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL OR json_extract(t.payload_json,'$.settledOverride')='settled' AND json_extract(t.payload_json,'$.settledAt') IS NOT NULL)
+AND `+idle, each, id)
+	if err != nil || !at.IsZero() {
+		return at, err
+	}
+	// Merged: every pull request of the thread is closed and one of them merged. Who went on after that, or opened the
+	// thread again, is not finished. The run that merged it may still have checked something, so its end counts.
+	err = read(ctx, n, need, `SELECT max(done,coalesce((SELECT max(completed_at) FROM `+runs+` WHERE thread_id IN `+family+`),'')) FROM
+(SELECT t.thread_id, t.payload_json, max(coalesce(json_extract(p.value,'$.snapshot.mergedAt'),json_extract(p.value,'$.snapshot.closedAt'))) done
+FROM `+threads+` t, json_each(t.payload_json,'$.pullRequests') p WHERE t.thread_id=? GROUP BY t.thread_id
+HAVING count(*)=count(CASE WHEN json_extract(p.value,'$.snapshot.state') IN ('merged','closed') THEN coalesce(json_extract(p.value,'$.snapshot.mergedAt'),json_extract(p.value,'$.snapshot.closedAt')) END)
+AND count(json_extract(p.value,'$.snapshot.mergedAt'))>0) t
+WHERE coalesce(json_extract(payload_json,'$.settledOverride'),'')<>'active' AND coalesce(json_extract(payload_json,'$.unsettledAt'),'')<=done
+AND NOT EXISTS (SELECT 1 FROM `+runs+` WHERE requested_at>done AND thread_id IN `+family+`) AND `+idle, each, id)
 	return at, err
 }
 

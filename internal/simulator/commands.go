@@ -18,20 +18,32 @@ import (
 	"github.com/getlynk/lynk/internal/t3"
 )
 
+// An agent holds one only while it needs it. Without this, they ask for a day to be safe.
+const (
+	agentAdds  = 4
+	agentKeeps = 24 // for a person who tries it later
+)
+
 func Commands() []cli.Command {
-	hours := cli.Count("--hours", "how long you need it from now on, at most 72")
+	hours := func(agent int) cli.Arg {
+		return cli.Count("--hours", fmt.Sprintf("how long you need it from now on, at most 72, or %d for an agent", agent))
+	}
 	return []cli.Command{
 		{Noun: "simulator", Verb: "add", Summary: "get an iOS simulator of your own on the Mac with the most room, or wait for one",
 			Args: []cli.Arg{cli.Name, cli.Option("--device", "DEVICE", `such as "iPhone Duo" or iPad. Without it, the newest iPhone`),
-				cli.Option("--system", "VERSION", "of iOS, such as 27 or 26.5. Without it, the newest"), hours.Or("4"),
+				cli.Option("--system", "VERSION", "of iOS, such as 27 or 26.5. Without it, the newest"), hours(agentAdds).Or("2"),
 				cli.Option("--on", "MACHINE", "only this Mac"), cli.Yes("--share", "use the one that is there with this name, also when it is for another thread"), cli.Count("--wait", "minutes to wait for room").Or("30")}, Run: add},
 		{Noun: "simulator", Verb: "list", Summary: "show who has which simulator until when, and who waits", Run: list},
-		{Noun: "simulator", Verb: "keep", Summary: "keep a simulator longer", Args: []cli.Arg{cli.Name, hours.Must()}, Run: func(c *cli.Ctx) error {
+		{Noun: "simulator", Verb: "keep", Summary: "keep a simulator longer", Args: []cli.Arg{cli.Name, hours(agentKeeps).Must()}, Run: func(c *cli.Ctx) error {
 			h, err := mine(c)
 			if err != nil {
 				return err
 			}
-			n, err := number(c)
+			me := thread(c)
+			if me.ID != "" && me.ID != h.Thread.ID {
+				return node.Fix("simulator_taken", h.Name+" is there for "+cmp.Or(h.Thread.Title, h.By), "lynk simulator list", false)
+			}
+			n, err := number(c, me, agentKeeps)
 			if err != nil {
 				return err
 			}
@@ -74,10 +86,13 @@ func address(n *node.Node, on, name string) string {
 	return site.PageAddress(n.Settings()) + "/simulator/?" + url.Values{"on": {on}, "name": {name}}.Encode()
 }
 
-func number(c *cli.Ctx) (int, error) {
+func number(c *cli.Ctx, by Thread, agent int) (int, error) {
 	n := c.Int("--hours")
 	if n < 1 || n > 72 {
 		return 0, cli.Wrong{Text: "--hours is a number from 1 to 72"}
+	}
+	if by.ID != "" && n > agent {
+		return 0, cli.Wrong{Text: fmt.Sprintf("an agent gets at most %d hours at a time here. Need it longer? Run lynk simulator add %s again before they are over", agent, c.Text("name"))}
 	}
 	return n, nil
 }
@@ -114,11 +129,12 @@ func add(c *cli.Ctx) error {
 			return err
 		}
 	}
-	hours, err := number(c)
+	me := thread(c)
+	hours, err := number(c, me, agentAdds)
 	if err != nil {
 		return err
 	}
-	a := Ask{Name: name, Device: c.Text("--device"), System: c.Text("--system"), Hours: hours, On: c.Text("--on"), By: c.By, Thread: thread(c), Share: c.Has("--share")}
+	a := Ask{Name: name, Device: c.Text("--device"), System: c.Text("--system"), Hours: hours, On: c.Text("--on"), By: c.By, Thread: me, Share: c.Has("--share")}
 	hub := c.Node.Settings().Network().Hub
 	leave := func() {
 		ctx, stop := context.WithTimeout(context.WithoutCancel(c), 5*time.Second)
@@ -153,7 +169,7 @@ func add(c *cli.Ctx) error {
 			c.Say("%s, iOS %s, ID %s", h.Device, h.System, h.ID)
 			c.Say("Use it in a browser: %s", at)
 			if h.Thread.ID == a.Thread.ID {
-				c.Next("lynk simulator rm "+h.Name, "give it back when you are done", false)
+				c.Next("lynk simulator rm "+h.Name, "give it back right after the last check that needs it, before you report or wait", false)
 			}
 			return nil
 		}
