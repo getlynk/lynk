@@ -107,7 +107,7 @@ func (j job) recover(h *history) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer node.Unlock(f)
 	return j.recoverLocked(h)
 }
 
@@ -147,7 +147,7 @@ func run(c *cli.Ctx) error {
 		return err
 	}
 	r, err := j.runLocked(c)
-	f.Close()
+	node.Unlock(f)
 	if r.ID == "" {
 		return err
 	}

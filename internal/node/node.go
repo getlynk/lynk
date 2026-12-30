@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/getlynk/lynk/internal/settings"
 )
@@ -179,6 +180,13 @@ func (n *Node) Save(ctx context.Context, by, why string, edit func(settings.File
 		last = err
 	}
 	return n.Settings(), last
+}
+
+// Unlock releases the lock before closing f. A child between fork and exec
+// may still have a copy of the descriptor, keeping the lock alive.
+func Unlock(f *os.File) {
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	f.Close()
 }
 
 // WriteFile writes a file as a whole and in one step, readable only by the user.

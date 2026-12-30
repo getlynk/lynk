@@ -91,7 +91,7 @@ func (q *queue) schedule(ctx context.Context, d *node.Daemon, wake <-chan struct
 					s.Problem = err.Error()
 					break
 				}
-				lock.Close()
+				node.Unlock(lock)
 				args := []string{"admin", "hook-run", h.Name}
 				if h.Paused {
 					args = append(args, "--drain")
@@ -148,12 +148,12 @@ func run(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer node.Unlock(lock)
 	slot, err := q.slot()
 	if err != nil {
 		return err
 	}
-	defer slot.Close()
+	defer node.Unlock(slot)
 	for first := true; ; first = false {
 		// Whoever ends this process ends neither the command nor what waits: the daemon starts another one within a minute.
 		if c.Err() != nil {

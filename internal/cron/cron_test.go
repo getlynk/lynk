@@ -104,7 +104,7 @@ func TestTransfer(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	lock.Close()
+	node.Unlock(lock)
 	w.Stop("two")
 	if out := call(false, "", "move", "daily", "one"); !strings.Contains(out, "--gone") {
 		t.Fatal(out)
@@ -169,7 +169,7 @@ func TestRestartAndTimeout(t *testing.T) {
 	d = w.Start("one", Start)
 	if lock, err := j.lock(); !errors.Is(err, busy) {
 		if lock != nil {
-			lock.Close()
+			node.Unlock(lock)
 		}
 		t.Fatal("lost the active runner")
 	}
@@ -400,7 +400,7 @@ func TestWriteFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal("report still holds the lock", err)
 	}
-	f.Close()
+	node.Unlock(f)
 	release <- struct{}{}
 	if <-done == 0 {
 		t.Fatal("lost write error")
