@@ -44,6 +44,16 @@ type Agents struct {
 	WorkADay int    `yaml:"work_a_day,omitempty" json:"work_a_day,omitempty"` // how many agents lynk work may start in 24 hours, default 20
 }
 
+// Disk configures disk thresholds, warm-cache age and quiet windows for a machine.
+type Disk struct {
+	Auto     string   `yaml:"auto,omitempty" json:"auto,omitempty"`           // safe or off
+	FloorGB  int      `yaml:"floor_gb,omitempty" json:"floor_gb,omitempty"`   // full below this (decimal GB)
+	WarnGB   int      `yaml:"warn_gb,omitempty" json:"warn_gb,omitempty"`     // tight below this (decimal GB)
+	WarmDays int      `yaml:"warm_days,omitempty" json:"warm_days,omitempty"` // 1-90
+	Freeze   []string `yaml:"freeze,omitempty" json:"freeze,omitempty"`       // HH:MM-HH:MM TZ windows
+	Mounts   []string `yaml:"mounts,omitempty" json:"mounts,omitempty"`       // extra mounts to watch
+}
+
 // Machine is machines/NAME.yaml.
 type Machine struct {
 	Name      string            `yaml:"-" json:"name"`
@@ -58,6 +68,7 @@ type Machine struct {
 	Watch     map[string]Watch  `yaml:"watch,omitempty" json:"watch,omitempty"`
 	Checks    map[string]int    `yaml:"checks,omitempty" json:"checks,omitempty"` // a mark must be younger than so many hours
 	Labels    map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"` // name of a process group: pattern
+	Disk      *Disk             `yaml:"disk,omitempty" json:"disk,omitempty"`
 	AllImages bool              `yaml:"all_images,omitempty" json:"all_images,omitempty"`
 	Keep      []string          `yaml:"keep,omitempty" json:"keep,omitempty"`     // what cleaning up leaves alone, such as images
 	Docker    string            `yaml:"docker,omitempty" json:"docker,omitempty"` // DOCKER_HOST for sites, if not the user's own

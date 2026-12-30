@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -265,6 +267,30 @@ func init() {
 		if err != nil {
 			return err
 		}
+		if d := m.Disk; d != nil {
+			if d.Auto != "" && d.Auto != "safe" && d.Auto != "off" {
+				return errors.New("disk auto must be safe or off")
+			}
+			if d.FloorGB < 0 || d.WarnGB < 0 || d.FloorGB > 1_000_000 || d.WarnGB > 1_000_000 {
+				return errors.New("disk floor_gb and warn_gb must be between 0 and 1000000")
+			}
+			if d.WarnGB > 0 && d.WarnGB <= d.FloorGB {
+				return errors.New("disk warn_gb must exceed floor_gb")
+			}
+			if d.WarmDays < 0 || d.WarmDays > 90 {
+				return errors.New("disk warm_days must be between 0 and 90")
+			}
+			for _, spec := range d.Freeze {
+				if _, _, _, err := ParseFreeze(spec); err != nil {
+					return err
+				}
+			}
+			for _, p := range d.Mounts {
+				if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" {
+					return errors.New("disk mounts must be clean absolute paths below /")
+				}
+			}
+		}
 		for g, v := range m.Groups {
 			if !slices.Contains(Groups, g) {
 				return fmt.Errorf("there is no group %q. There are: %s", g, strings.Join(Groups, ", "))
@@ -275,4 +301,26 @@ func init() {
 		}
 		return nil
 	})
+}
+
+// ParseFreeze reads HH:MM-HH:MM TZ. An earlier end means the next day.
+func ParseFreeze(spec string) (startMin, endMin int, loc *time.Location, err error) {
+	fields := strings.Fields(spec)
+	invalid := errors.New("disk freeze needs HH:MM-HH:MM TZ with different start and end times")
+	if len(fields) != 2 || len(fields[0]) != 11 || fields[0][5] != '-' {
+		return 0, 0, nil, invalid
+	}
+	start, e1 := time.Parse("15:04", fields[0][:5])
+	end, e2 := time.Parse("15:04", fields[0][6:])
+	if e1 != nil || e2 != nil || start.Equal(end) {
+		return 0, 0, nil, invalid
+	}
+	loc = time.Local
+	if fields[1] != "local" {
+		loc, err = time.LoadLocation(fields[1])
+		if err != nil {
+			return 0, 0, nil, fmt.Errorf("disk freeze: %w", err)
+		}
+	}
+	return start.Hour()*60 + start.Minute(), end.Hour()*60 + end.Minute(), loc, nil
 }

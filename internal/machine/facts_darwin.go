@@ -68,5 +68,8 @@ func (s *sampler) system(ctx context.Context, f *Facts, slow bool) {
 
 func dockerInServices(context.Context, *node.Node) bool { return false }
 
+func reserved(string) int64 { return 0 }
+
 // otherDisks: on a Mac an extra volume is mostly a backup disk, which is meant to fill up, or an installer.
+// Users opt in explicitly with `lynk disk set NAME --mount PATH`.
 func otherDisks(string) []string { return nil }

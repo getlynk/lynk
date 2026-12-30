@@ -50,6 +50,7 @@ lynk cron add report --when "0 8 * * 1-5" --readme docs/report.md -- npm run rep
 lynk hook add deploy --public --verify github --readme docs/deploy.md -- ./deploy
 lynk work add fix-login --project shop --prompt task.md   # an agent, in a worktree of its own
 lynk runner add shop --repo you/shop           # its GitHub Actions jobs run on your machines
+lynk disk list                                # free space on each machine
 lynk artifact publish summary.html             # a private link that keeps every version
 ```
 

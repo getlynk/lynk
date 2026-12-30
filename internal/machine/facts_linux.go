@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -115,4 +116,12 @@ func mountedDisks(table, home string) []string {
 		}
 	}
 	return out
+}
+
+func reserved(path string) int64 {
+	var s syscall.Statfs_t
+	if syscall.Statfs(path, &s) != nil {
+		return 0
+	}
+	return max(0, (int64(s.Bfree)-int64(s.Bavail))*int64(s.Bsize))
 }

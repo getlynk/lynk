@@ -70,4 +70,4 @@ A computer removed from this network can run `lynk machine join HUB` again. To s
 
 An always-on Mac needs automatic login after a restart. With FileVault on, someone must unlock the Mac before its user services can start.
 
-Every night LYNK removes finished worktrees, old build files, unused caches and old dangling or LYNK Docker images. Run `lynk machine set NAME --keep all` to switch cleaning off. See [operations](operations.md) for exceptions.
+LYNK runs safe cleanup each night. Use `lynk disk` to see the commands and `lynk disk set NAME --auto off` to stop automatic cleanup. See [operations](operations.md) for what stays.

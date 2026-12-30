@@ -51,6 +51,8 @@ export const due = time => {
   return `${d < 0.5 ? 'today' : d < 1.5 ? 'tomorrow' : date(time)} at ${clock(time)}`;
 };
 
+export const diskSize = b =>
+  b <= 0 ? '0 GB' : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
 export const size = b =>
   b >= 1000 * 2 ** 20
     ? `${(b / 2 ** 30).toFixed(1)} GB`
@@ -253,6 +255,7 @@ let revision;
 let fetching = false;
 function prepare(data) {
   const resources = { ...artifacts };
+  const dgb = bytes => +(bytes / 1e9).toFixed(1);
   const gb = bytes => +(bytes / 2 ** 30).toFixed(1);
   for (const key of ['projects', 'sites', 'crons', 'hooks', 'tasks', 'posthog', 'runners', 'jobs', 'machines']) data[key] ||= [];
   for (const m of data.machines) {
@@ -261,8 +264,18 @@ function prepare(data) {
     const facts = parts.machine || {};
     const watched = parts.watched || [];
     const down = watched.find(w => !w.ok && !w.hidden);
-    const problem = facts.problems?.[0] || (down && { what: down.name });
+    const isDiskProblem = p => p.what === 'disk' || p.what === 'temporary folder' || p.what.startsWith('disk ');
+    const shownProblems = parts.disk ? (facts.problems || []).filter(p => !isDiskProblem(p)) : (facts.problems || []);
+    const problem = shownProblems[0] || (down && { what: down.name });
+    const diskHot = Boolean(
+      parts.disk?.disks?.some(d => d.level === 'emergency' || d.level === 'tight') ||
+      (!parts.disk && ((facts.disk > 0 && facts.disk_free <= Math.min(facts.disk / 10, 20e9)) || facts.problems?.some(p => p.what === 'disk')))
+    );
+    // prepare can run again on the same snapshot. Keep the policy separate from the report.
+    if (!('diskSettings' in m)) m.diskSettings = m.disk || {};
     Object.assign(m, {
+      disk: parts.disk || null,
+      diskHot,
       id: 'machine:' + m.name,
       online: !!look && !look.away,
       always: m.always_on,
@@ -271,7 +284,7 @@ function prepare(data) {
       watched,
       seen: Math.max(0, Date.parse(look?.at) / 1000) || 0, // year 1 is never
       version: look?.version,
-      flag: problem && ['Needs a look', problem.what],
+      flag: (problem || diskHot) && ['Needs a look', problem ? problem.what : 'disk'],
       threads: facts.threads || [],
       usage: facts.memory && {
         busy: facts.busy,
@@ -279,8 +292,8 @@ function prepare(data) {
         cores: facts.cores,
         memory_gb: gb(facts.memory),
         memory_free_gb: gb(facts.mem_free),
-        disk_gb: gb(facts.disk),
-        disk_free_gb: gb(facts.disk_free),
+        disk_gb: dgb(facts.disk),
+        disk_free_gb: dgb(facts.disk_free),
       },
     });
     // Those that LYNK made are there also when they are off.

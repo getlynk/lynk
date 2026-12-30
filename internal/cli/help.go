@@ -26,6 +26,7 @@ var Nouns = [][2]string{
 	{"posthog", "questions to a PostHog project"},
 	{"runner", "GitHub Actions jobs that run on these machines"},
 	{"machine", "the computers, what each is for, and how busy they are"},
+	{"disk", "free space, cleanup, growth and what fills each disk"},
 	{"phone", "a notification on the owner's phone, from a script. T3 sends one itself when a thread ends"},
 	{"admin", "running LYNK itself"},
 }
@@ -190,6 +191,7 @@ func Table(rows [][]string, indent string, most int) string {
 
 // What people and agents say instead. The answer names the right word; nothing is accepted silently.
 var otherVerbs = map[string]string{
+	"prune": "clean", "reclaim": "clean", "purge": "clean", "scan": "show", "usage": "show",
 	"ls": "list", "status": "list show", "info": "show list", "get": "show", "view": "show", "describe": "show", "inspect": "show",
 	"details": "show", "health": "show", "check": "doctor show list", "find": "list", "search": "list", "create": "add publish",
 	"new": "add publish", "make": "add publish", "init": "add setup ready", "schedule": "add", "delete": "rm", "remove": "rm", "destroy": "rm",
@@ -201,6 +203,7 @@ var otherVerbs = map[string]string{
 	"change": "edit set", "refresh": "pull sync",
 }
 var otherNouns = map[string]string{
+	"storage": "disk", "space": "disk", "cleanup": "disk clean", "clean": "disk clean", "du": "disk show",
 	"webhook": "hook", "event": "hook", "trigger": "hook", "task": "work", "agent": "work", "analytics": "posthog", "job": "cron", "actions": "runner", "workflow": "runner", "ci": "runner", "timer": "cron", "schedule": "cron", "notify": "phone send", "notification": "phone", "health": "machine show",
 	"ready": "project ready", "setup": "machine setup", "join": "machine join", "doctor": "machine doctor", "update": "admin update",
 	"open": "admin open", "key": "env", "secret": "env", "database": "db", "doc": "artifact",
@@ -254,7 +257,17 @@ func (t Commands) noNoun(word string, rest []string) error {
 	return unknown(s+"\n  it has: "+strings.Join(nouns, ", "), right)
 }
 
+var movedVerb = map[string]string{"machine clean": "lynk disk clean --dry-run"}
+var movedOption = map[string]string{
+	"machine set --keep":       "lynk disk set NAME --keep ITEM",
+	"machine set --all-images": "lynk disk set NAME --all-images yes|no",
+}
+
 func (t Commands) noVerb(noun, word string, named bool) error {
+	if dest := movedVerb[noun+" "+word]; dest != "" {
+		text := fmt.Sprintf("%s %s moved to %s.", noun, word, dest)
+		return &Problem{Code: "unknown_command", Text: text, Err: Wrong{text}, Next: []Next{{Command: dest}}}
+	}
 	verbs := t.verbs(noun)
 	right := meant(word, verbs)
 	if named && slices.Contains(verbs, "show") && slices.Contains(strings.Fields(otherVerbs[word]), "show") {

@@ -53,7 +53,9 @@ func (t Commands) parse(line, rest []string, tail bool) (*Ctx, *Command, string,
 		}
 		p.Text = fmt.Sprintf("%s\n  %s", err, cmd.usage())
 		p.Err = Wrong{p.Text}
-		p.Next = []Next{{Command: "lynk " + noun + " " + cmd.Verb + " --help"}}
+		if p.Code != "unknown_command" || len(p.Next) == 0 {
+			p.Next = []Next{{Command: "lynk " + noun + " " + cmd.Verb + " --help"}}
+		}
 		return nil, nil, "", p
 	}
 	n, err := node.Open()
@@ -86,6 +88,9 @@ func (c *Command) read(line []string) (map[string][]string, string, error) {
 		name, value, has := strings.Cut(word, "=")
 		at := slices.IndexFunc(args, func(a Arg) bool { return a.option() && (a.Name == name || a.Short == name) })
 		if at < 0 {
+			if dest := movedOption[c.Noun+" "+c.Verb+" "+name]; dest != "" {
+				return nil, "", &Problem{Code: "unknown_command", Text: fmt.Sprintf("%s moved to %s.", name, dest), Next: []Next{{Command: dest}}}
+			}
 			var known []string
 			for _, a := range args {
 				if a.option() {

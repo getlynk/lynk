@@ -1,0 +1,361 @@
+package disk
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/notify"
+	"github.com/getlynk/lynk/internal/settings"
+)
+
+const rules = "Use lynk disk show and lynk disk clean --dry-run. Never delete by hand. Never touch ask items without explicit user approval. Check active T3 threads before proposing any worktree. Never restart services."
+
+type State struct {
+	Tried      time.Time         `json:"tried"`
+	Next       time.Time         `json:"next"`
+	WakeAt     time.Time         `json:"wake_at"`
+	Poll       time.Time         `json:"poll"`
+	Last       time.Time         `json:"last"`
+	Backoff    time.Time         `json:"backoff"`
+	TmpBackoff time.Time         `json:"tmp_backoff"`
+	Level      string            `json:"level"`
+	TmpLevel   string            `json:"tmp_level"`
+	Episodes   map[string]string `json:"episodes,omitempty"`
+	Warning    string            `json:"warning,omitempty"`
+	Freeze     []string          `json:"-"`
+	Busy       bool              `json:"-"`
+}
+
+func frozen(specs []string, now time.Time) bool {
+	for _, s := range specs {
+		start, end, loc, e := settings.ParseFreeze(s)
+		if e != nil {
+			return true
+		}
+		t := now.In(loc)
+		v := t.Hour()*60 + t.Minute()
+		if start < end && v >= start && v < end || start > end && (v >= start || v < end) {
+			return true
+		}
+	}
+	return false
+}
+func three(now time.Time) time.Time {
+	return time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
+}
+func Due(st State, now time.Time, onMains bool, batteryPct int, pressureLevel string) (bool, bool, string) {
+	now = now.Round(0)
+	if frozen(st.Freeze, now) {
+		return false, false, "freeze"
+	}
+	urgent := false
+	urgentReason := ""
+	if pressureLevel == "tight" || pressureLevel == "emergency" {
+		switch {
+		case now.Before(st.Backoff):
+			urgentReason = "backoff"
+		case !onMains && batteryPct <= 30:
+			urgentReason = "battery"
+		default:
+			urgent = true
+		}
+	}
+	night := false
+	nightReason := ""
+	switch {
+	case !onMains:
+		nightReason = "battery"
+	case st.Busy:
+		nightReason = "busy"
+	default:
+		due := st.Next
+		if due.IsZero() || due.After(now.Add(day)) {
+			due = three(now)
+		}
+		if now.Before(due) || !st.Tried.Before(due) || !st.Tried.Before(three(now)) {
+			nightReason = "already scheduled"
+		} else if !st.WakeAt.IsZero() && now.Sub(st.WakeAt) < 15*time.Minute {
+			nightReason = "waking"
+		} else {
+			night = true
+		}
+	}
+	switch {
+	case night && urgent:
+		return true, true, "nightly+pressure"
+	case night:
+		return true, false, "nightly"
+	case urgent:
+		return false, true, "pressure"
+	case urgentReason != "":
+		return false, false, urgentReason
+	default:
+		return false, false, nightReason
+	}
+}
+func load[T any](n *node.Node, file string) (v T) {
+	data, _ := os.ReadFile(n.State("disk", file))
+	_ = json.Unmarshal(data, &v)
+	return
+}
+func held(level string, t Thresholds, free int64) string {
+	if t.Level == "unknown" {
+		return t.Level
+	}
+	if level == "emergency" && free <= t.Floor+t.Floor/10 {
+		return "emergency"
+	}
+	if level == "tight" && free <= t.Tight+t.Tight/10 && t.Level != "emergency" {
+		return "tight"
+	}
+	if level == "watch" && free <= t.Watch+t.Watch/10 && t.Level == "fine" {
+		return "watch"
+	}
+	return t.Level
+}
+func applyCachedBreakdown(n *node.Node, d *DiskInfo) {
+	cached := load[ScanSnapshot](n, "scan.json")
+	if len(cached.Breakdown) == 0 {
+		return
+	}
+	sum := int64(0)
+	for _, c := range cached.Breakdown {
+		if c.Name != "cannot-look-inside" {
+			sum += c.Bytes
+			d.Breakdown = append(d.Breakdown, c)
+		}
+	}
+	d.Unseen = max(0, d.Used-sum)
+	d.Shared = max(0, sum-d.Used)
+	if d.Unseen > 0 {
+		d.Breakdown = append(d.Breakdown, Category{Name: "cannot-look-inside", Bytes: d.Unseen})
+	}
+}
+func summarize(n *node.Node, st State, now time.Time, ds []DiskInfo) Told {
+	t := Told{Disks: ds, Last: st.Last, Next: st.Next, Warning: st.Warning}
+	if len(ds) == 0 {
+		return t
+	}
+	t.Growth, t.Daily = trends(n, ds[0], now)
+	if ds[0].Breakdown == nil {
+		applyCachedBreakdown(n, &ds[0])
+	}
+	t.Breakdown = ds[0].Breakdown
+	t.Growers = load[[]Grower](n, "growers.json")
+	return t
+}
+func applyLevels(m settings.Machine, st *State, ds []DiskInfo) {
+	if len(ds) == 0 {
+		return
+	}
+	home := &ds[0]
+	st.Level = held(st.Level, Policy(m, home.Total, home.Free, "home"), home.Free)
+	home.Level = st.Level
+	prevTmp := st.TmpLevel
+	st.TmpLevel = ""
+	for i := range ds {
+		if ds[i].Mount == "/tmp" && i > 0 {
+			st.TmpLevel = held(prevTmp, Policy(m, ds[i].Total, ds[i].Free, "tmpfs"), ds[i].Free)
+			ds[i].Level = st.TmpLevel
+		}
+	}
+}
+func check(ctx context.Context, d *node.Daemon) error {
+	n := d.Node
+	now := time.Now().Round(0)
+	m := n.Me()
+	cfg := config(m)
+	st := load[State](n, "state.json")
+	if st.Next.IsZero() || st.Next.After(now.Add(day)) {
+		st.Next = three(now)
+	}
+	if !st.Poll.IsZero() && (now.Sub(st.Poll) > 10*time.Minute || now.Before(st.Poll)) {
+		st.WakeAt = now
+	}
+	st.Poll = now
+	st.Freeze = cfg.Freeze
+	st.Busy = ioBusy()
+	ds := inventory(n, mounts())
+	if len(ds) == 0 {
+		return nil
+	}
+	_ = record(n, now, ds, "")
+	applyLevels(m, &st, ds)
+	if st.Level != "emergency" {
+		ensureReserve(n)
+	}
+	t := summarize(n, st, now, ds)
+	homePressure := st.Level
+	if days := t.Growth.DaysLeft; days != nil && *days < 7 && homePressure != "emergency" {
+		homePressure = "tight"
+	}
+	mains, pct := power(ctx)
+	night, homeUrgent, _ := Due(st, now, mains, pct, homePressure)
+	tmpUrgent := !frozen(st.Freeze, now) && (st.TmpLevel == "tight" || st.TmpLevel == "emergency") && !now.Before(st.TmpBackoff) && (mains || pct > 30)
+	prevTried := st.Tried
+	if night {
+		st.Tried = now
+		st.Next = three(now)
+		if !now.Before(st.Next) {
+			st.Next = st.Next.AddDate(0, 0, 1)
+		}
+	}
+	if homeUrgent {
+		st.Backoff = now.Add(10 * time.Minute)
+	}
+	if tmpUrgent {
+		st.TmpBackoff = now.Add(10 * time.Minute)
+	}
+	save := func() error { return node.WriteJSON(n.State("disk", "state.json"), st) }
+	_ = save()
+	t.Next = st.Next
+	_ = d.Tell("disk", RoundTold(t))
+	if isRealHome(n) && (night || homeUrgent || tmpUrgent) {
+		st.Warning = ""
+		var warnings []string
+		addWarn := func(msg string) {
+			if msg != "" && !slices.Contains(warnings, msg) {
+				warnings = append(warnings, msg)
+			}
+		}
+		if cfg.Auto != "off" && !slices.Contains(m.Keep, "all") {
+			if night || homeUrgent {
+				o := Options{Auto: true, Level: homePressure}
+				p, e := BuildPlan(ctx, n, o)
+				if e != nil {
+					if prob := node.Explain(e); prob != nil && prob.Code == "disk_busy" && night {
+						st.Tried = prevTried
+					}
+					addWarn(e.Error())
+				} else {
+					r, e := RunPlan(ctx, n, p, o)
+					if e != nil {
+						addWarn(e.Error())
+					} else {
+						st.Last = now
+						for _, w := range r.Warnings {
+							addWarn(w)
+						}
+						if homeUrgent && r.FreeAfter-r.FreeBefore < gb {
+							st.Backoff = now.Add(time.Hour)
+							addWarn("Cleanup freed less than 1 GB. Waiting one hour")
+						}
+					}
+				}
+			}
+			if (night || tmpUrgent) && separateTmp() {
+				tmpOpts := Options{Auto: true, Level: st.TmpLevel, TmpOnly: true}
+				tmpPlan, e := BuildPlan(ctx, n, tmpOpts)
+				if e != nil {
+					if prob := node.Explain(e); prob != nil && prob.Code == "disk_busy" && night {
+						st.Tried = prevTried
+					}
+					addWarn(e.Error())
+				} else {
+					tmpResult, e := RunPlan(ctx, n, tmpPlan, tmpOpts)
+					if e != nil {
+						addWarn(e.Error())
+					} else {
+						st.Last = now
+						for _, w := range tmpResult.Warnings {
+							addWarn(w)
+						}
+						if tmpUrgent && tmpResult.FreeAfter-tmpResult.FreeBefore < 100e6 {
+							st.TmpBackoff = now.Add(time.Hour)
+							addWarn("Temporary cleanup freed less than 100 MB. Waiting one hour")
+						}
+					}
+				}
+			}
+		}
+		if night && !frozen(st.Freeze, time.Now()) {
+			ds = Scan(ctx, n)
+			if len(ds) > 0 && !ds[0].Partial {
+				snap := ScanSnapshot{At: now, Breakdown: ds[0].Breakdown}
+				if prev := load[ScanSnapshot](n, "scan.json"); !prev.At.IsZero() {
+					_ = node.WriteJSON(n.State("disk", "growers.json"), TopGrowers(prev, snap))
+				}
+				_ = node.WriteJSON(n.State("disk", "scan.json"), snap)
+			}
+		} else {
+			ds = inventory(n, mounts())
+		}
+		applyLevels(m, &st, ds)
+		if len(warnings) > 0 {
+			st.Warning = warnings[0]
+		}
+		_ = save()
+		t = summarize(n, st, now, ds)
+		_ = d.Tell("disk", RoundTold(t))
+	}
+	if len(ds) == 0 {
+		return nil
+	}
+	type alert struct {
+		active bool
+		title  string
+		log    string
+	}
+	alerts := map[string]alert{
+		"home": {},
+		"tmp":  {},
+		"data": {},
+	}
+	for i, disk := range ds {
+		if disk.Level != "emergency" {
+			continue
+		}
+		msg := fmt.Sprintf("%.1f GB free of %.1f GB on %s. %s", float64(disk.Free)/gb, float64(disk.Total)/gb, disk.Mount, st.Warning)
+		switch {
+		case disk.Mount == "/tmp":
+			alerts["tmp"] = alert{true, "Temporary folder is nearly full on " + n.Name, msg}
+		case i == 0:
+			alerts["home"] = alert{true, "Disk is almost full on " + n.Name, msg}
+		default:
+			if !alerts["data"].active {
+				alerts["data"] = alert{true, "Data disk " + disk.Mount + " is almost full on " + n.Name, msg}
+			}
+		}
+	}
+	if st.Episodes == nil {
+		st.Episodes = map[string]string{}
+	}
+	episodesChanged := false
+	for _, kind := range []string{"home", "tmp", "data"} {
+		a := alerts[kind]
+		key := "disk/" + n.Name + "/" + kind
+		if !a.active {
+			if _, ok := st.Episodes[kind]; ok {
+				delete(st.Episodes, kind)
+				episodesChanged = true
+			}
+			_ = notify.Solved(ctx, n, key)
+			continue
+		}
+		ep := st.Episodes[kind]
+		if ep == "" {
+			ep = now.UTC().Format(time.RFC3339Nano)
+			st.Episodes[kind] = ep
+			episodesChanged = true
+		}
+		_ = notify.Report(ctx, n, notify.Trouble{
+			Key: key, Run: ep, Do: "tell", Rules: rules, Title: a.title, Show: "lynk disk show " + n.Name, Log: a.log,
+		})
+	}
+	if episodesChanged {
+		_ = save()
+	}
+	return nil
+}
+func Start(d *node.Daemon) {
+	d.Mux.HandleFunc("GET /disk/show", func(w http.ResponseWriter, r *http.Request) {
+		node.Reply(w, report(r.Context(), d.Node, r.URL.Query().Get("scan") == "1"))
+	})
+	d.Every("disk", 5*time.Minute, func(ctx context.Context) error { return check(ctx, d) })
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/getlynk/lynk/internal/artifact"
 	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/disk"
 	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
@@ -42,7 +43,7 @@ func Look(commands cli.Commands) artifact.Look {
 		if err != nil || !log {
 			return v, err
 		}
-		if name == "" || noun == "status" || noun == "work" {
+		if name == "" || noun == "status" || noun == "work" || noun == "disk" {
 			return v, errors.New("a site, cron, hook or server has a log. Give its name")
 		}
 		line := []string{noun, "logs", name}
@@ -84,6 +85,11 @@ func (l looker) view(noun, name string) (view, error) {
 			return v, errors.New("status has no name")
 		}
 		l.status(&v)
+	case "disk":
+		if name == "" {
+			v.Link = site.PageAddress(l.f) + "#disks"
+		}
+		err = l.disks(&v)
 	case "site":
 		err = l.sites(&v)
 	case "cron":
@@ -95,7 +101,7 @@ func (l looker) view(noun, name string) (view, error) {
 	case "work":
 		err = l.work(&v)
 	default:
-		err = errors.New("look at status, site, cron, hook, server or work")
+		err = errors.New("look at status, site, cron, hook, server, work or disk")
 	}
 	for i := range v.Sections {
 		if s := &v.Sections[i]; len(s.Rows) > sideways {
@@ -118,7 +124,7 @@ func (l looker) status(v *view) {
 	var fixes, machines []row
 	for _, x := range r.Fixes {
 		f := row{Title: x.What, Text: x.About, Bad: true, Command: x.Command, Ask: x.Ask, Link: x.Link}
-		if w := strings.Fields(x.Command); len(w) == 4 && w[2] == "show" && slices.Contains([]string{"site", "cron", "hook", "work"}, w[1]) {
+		if w := strings.Fields(x.Command); len(w) == 4 && w[2] == "show" && slices.Contains([]string{"site", "cron", "hook", "work", "disk"}, w[1]) {
 			f.Noun, f.Name = w[1], w[3]
 		}
 		if x.Agent == "working" {
@@ -146,6 +152,94 @@ func (l looker) status(v *view) {
 	}
 	v.Add("Needs a look", fixes)
 	v.Add("Machines", machines)
+}
+
+func diskSize(b int64) string {
+	if b < 0 {
+		return "-" + size(-b)
+	}
+	return cmp.Or(size(b), "0 MB")
+}
+
+func (l looker) disks(v *view) error {
+	bad := func(d disk.DiskInfo) bool { return d.Level == "emergency" || d.Level == "tight" }
+	space := func(free, total int64) string { return diskSize(free) + " free of " + diskSize(total) }
+	one := func(m settings.Machine) (row, disk.Told) {
+		x := row{Title: m.Name, Noun: "disk", Name: m.Name, State: "Waiting"}
+		look := l.looks[m.Name]
+		var t disk.Told
+		if look.Part("disk", &t) && len(t.Disks) > 0 {
+			d := t.Disks[0]
+			x.State, x.Text = capital(d.Level), space(d.Free, d.Total)
+			x.Bad = slices.ContainsFunc(t.Disks, bad)
+			if days := t.Growth.DaysLeft; days != nil && *days < 14 {
+				x.Text += fmt.Sprintf(", %.1f days to the floor", *days)
+				x.Bad = x.Bad || *days < 7
+			}
+		} else {
+			var f machine.Facts
+			if look.Part("machine", &f) && f.Disk > 0 {
+				x.State, x.Text = "", space(f.DiskFree, f.Disk)
+			}
+		}
+		if l.away(m.Name) {
+			x.State, x.At, x.Bad, x.Text = "Away", look.At, m.AlwaysOn, ""
+		}
+		return x, t
+	}
+	if v.Name == "" {
+		var rows []row
+		for _, m := range l.f.Machines() {
+			x, _ := one(m)
+			rows = append(rows, x)
+		}
+		return v.List("Disks", rows)
+	}
+	m, err := l.f.Machine(v.Name)
+	if err != nil {
+		return err
+	}
+	x, t := one(m)
+	v.Take(x)
+	if !x.At.IsZero() {
+		v.At = x.At
+	}
+	if len(t.Disks) == 0 {
+		v.Add("Disks", []row{x})
+		return nil
+	}
+	var disks, categories []row
+	for _, d := range t.Disks {
+		disks = append(disks, row{Title: d.Mount, Text: space(d.Free, d.Total) + ", " + diskSize(d.Reserved) + " reserved", State: capital(d.Level), Bad: bad(d)})
+	}
+	v.Add("Disks", disks)
+	for _, c := range t.Breakdown {
+		categories = append(categories, row{Title: c.Name, Text: diskSize(c.Bytes)})
+	}
+	v.Add("What uses space", categories)
+	g := t.Growth
+	var growth []row
+	for _, item := range []struct {
+		title string
+		rate  *int64
+	}{{"1 day", g.D1}, {"7 days", g.D7}, {"28 days", g.D28}} {
+		if item.rate != nil {
+			growth = append(growth, row{Title: item.title, Text: diskSize(*item.rate) + "/day"})
+		}
+	}
+	if g.DaysLeft != nil {
+		growth = append(growth, row{Title: "Days to the floor", Text: fmt.Sprintf("%.1f", *g.DaysLeft), Bad: *g.DaysLeft < 7})
+	}
+	for _, item := range t.Growers {
+		growth = append(growth, row{Title: item.Name, Text: diskSize(item.Delta)})
+	}
+	v.Add("Growth", growth)
+	cleanup := []row{{Title: "Last", At: t.Last}, {Title: "Next", At: t.Next}}
+	if t.Warning != "" {
+		cleanup = append(cleanup, row{Title: "Warning", Text: t.Warning, Bad: true})
+	}
+	v.Add("Cleanup", cleanup)
+	return nil
 }
 
 func (l looker) sites(v *view) error {

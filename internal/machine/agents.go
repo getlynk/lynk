@@ -19,7 +19,7 @@ import (
 func instructions(n *node.Node) string {
 	f := n.Settings()
 	var b strings.Builder
-	b.WriteString("# LYNK\n\nRun `lynk` to see commands. Run `lynk project ready` before the first install, test or server in a checkout and after changing branches. Use `lynk artifact publish` to share a file, `lynk site publish` for a running site, `lynk cron add` for a schedule and `lynk runner add` for GitHub Actions on these machines. Use `lynk machine list` for availability.\n\n")
+	b.WriteString("# LYNK\n\nRun `lynk` to see commands. Run `lynk project ready` before the first install, test or server in a checkout and after changing branches. Use `lynk artifact publish` to share a file, `lynk site publish` for a running site, `lynk cron add` for a schedule and `lynk runner add` for GitHub Actions on these machines. Use `lynk machine list` for availability and `lynk disk show NAME` for disk use. Preview cleanup with `lynk disk clean --dry-run --on NAME`.\n\n")
 	b.WriteString("With `--json`, `next` names the command that comes next. Never run one with `ask: true` without asking the person.\n\n")
 	for _, m := range f.Machines() {
 		fmt.Fprintf(&b, "- %s — %s\n", m.Name, m.About)

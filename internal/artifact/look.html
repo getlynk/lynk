@@ -35,7 +35,7 @@ function row(r){const more=r.noun&&r.name&&!(r.noun==view.noun&&r.name==view.nam
 const go=url=>ask("ui/open-link",{url}).catch(()=>note("This link could not be opened."))
 function draw(v){view=v;$("title").textContent=v.title;$("about").className=v.bad?"bad":"";$("about").textContent=[v.state,"as of "+time(v.at)].filter(Boolean).join(" · ")
  $("back").hidden=!before.length;$("again").hidden=false;$("open").hidden=!url(v.link);$("large").hidden=!modes.includes("fullscreen")
- $("log").hidden=!v.name||v.noun=="work"||!!v.log
+ $("log").hidden=!v.name||v.noun=="work"||v.noun=="disk"||!!v.log
  const b=$("body");b.replaceChildren()
  if(v.log)b.append(make("h2","Log"),make("pre",v.log.replace(/^<outside>\n|\n<\/outside>$/g,"")))
  for(const s of v.sections||[])b.append(make("h2",s.title),...s.rows.map(row))
