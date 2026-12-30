@@ -26,7 +26,7 @@ func own(ctx context.Context, n *node.Node) (Project, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return Project{}, e
 	}
-	if e := saveProject(ctx, n, Project{Dir: dir, Title: "LYNK"}, false); e != nil {
+	if e := saveProject(ctx, n, Project{Dir: dir, Title: "Automations"}, false); e != nil {
 		return Project{}, e
 	}
 	ps, _, e := projects(ctx, n)

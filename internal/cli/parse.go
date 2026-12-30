@@ -36,10 +36,10 @@ func (t Commands) parse(line, rest []string, tail bool) (*Ctx, *Command, string,
 		return nil, nil, "", helpText(cmd.help())
 	}
 	values, on, err := cmd.read(words)
-	if err == nil && tail != (cmd.Tail != "") {
-		if tail {
+	if err == nil {
+		if tail && cmd.Tail == "" {
 			err = errors.New("it takes nothing after --")
-		} else {
+		} else if !tail && cmd.Tail != "" && !cmd.OptionalTail {
 			err = usage("missing", "it needs -- %s at the end", cmd.Tail)
 		}
 	}

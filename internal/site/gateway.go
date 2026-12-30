@@ -1,6 +1,7 @@
 package site
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"maps"
@@ -172,6 +174,7 @@ func Who(ctx context.Context, ip string) (login, device string, err error) {
 type route struct {
 	Disks                                       *disks `json:",omitempty"`
 	ID, Home                                    string
+	Site, Kind                                  string `json:",omitempty"`
 	Root, Target, Password, PublicName, Gateway string
 	Forward, Tunnel, Control                    bool
 	Dial, PageToken                             string
@@ -338,7 +341,7 @@ func (h route) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Han
 	}
 	if h.ID != "" {
 		if h.Disks != nil && !h.Disks.current() || !h.confirm(r.Context()) {
-			w.WriteHeader(503)
+			h.unavailable(w, r, http.StatusServiceUnavailable)
 			return nil
 		}
 	}
@@ -432,8 +435,93 @@ func (h route) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Han
 	if h.transport != nil {
 		p.Transport = h.transport
 	}
+	p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, _ error) {
+		if r.Context().Err() != nil {
+			return
+		}
+		h.unavailable(w, r, http.StatusBadGateway)
+	}
 	p.ServeHTTP(w, r)
 	return nil
+}
+
+func (h route) unavailable(w http.ResponseWriter, r *http.Request, status int) {
+	w.Header().Set("Cache-Control", "no-store")
+	public := h.PublicName != "" || h.Forward
+	name := cmp.Or(h.Site, "This site")
+	if public {
+		name = cmp.Or(h.PublicName, "This site")
+	} else if h.Control {
+		name = "LYNK"
+	}
+	heading := name + " is not answering"
+	if status == http.StatusServiceUnavailable {
+		heading = name + " is unavailable"
+	}
+	reason := "The app behind this link is not answering right now."
+	if public {
+		reason = "The server behind this address is not answering right now. Try again in a moment."
+	} else if h.Control {
+		reason = "This service is starting or not answering right now. Try again in a moment."
+	} else if h.Kind == "proxy" {
+		reason = "The dev server behind this link is not running or stopped listening."
+	}
+	hint := ""
+	if !public && !h.Control && h.Site != "" {
+		hint = fmt.Sprintf("Check it with <code>lynk site show %s</code> or <code>lynk site logs %s</code>.", html.EscapeString(h.Site), html.EscapeString(h.Site))
+	}
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	if strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html") {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		if r.Method == http.MethodHead {
+			return
+		}
+		body := object{"error": heading, "detail": reason}
+		if !public && !h.Control && h.Site != "" {
+			body["site"] = h.Site
+		}
+		_ = json.NewEncoder(w).Encode(body)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if r.Method == http.MethodHead {
+		return
+	}
+	hintHTML := ""
+	if hint != "" {
+		hintHTML = "<p class=\"hint\">" + hint + "</p>"
+	}
+	fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>%s</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:Canvas;color:CanvasText}
+main{max-width:440px;width:100%%}
+h1{margin:0 0 8px;font-size:20px;line-height:1.3}
+p{margin:0 0 12px;color:GrayText}
+.hint{font-size:13px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.actions{margin-top:20px;display:flex;align-items:center;gap:12px}
+a{display:inline-block;padding:8px 14px;border-radius:8px;border:1px solid ButtonBorder;color:inherit;text-decoration:none;font-size:14px}
+small{color:GrayText;font-size:12px}
+</style>
+</head>
+<body>
+<main>
+<h1>%s</h1>
+<p>%s</p>
+%s
+<div class="actions"><a href="">Try again</a><small>HTTP %d</small></div>
+</main>
+</body>
+</html>
+`, html.EscapeString(heading), html.EscapeString(heading), html.EscapeString(reason), hintHTML, status)
 }
 
 // A browser sends the cookies of a machine to every port of it, so a site would get the sign-ins of the page and of T3 Code.
@@ -451,7 +539,7 @@ func rule(host string, h route) object {
 }
 func publicRule(f settings.Files, s Site, m settings.Machine) object {
 	name := publicName(f, s)
-	return rule(name, route{Forward: true, Tunnel: f.Network().Route == "tunnel", PublicName: name, Target: origin(f, s.On, s.Port), Dial: net.JoinHostPort(hostIP(m.Address), fmt.Sprint(s.Port))})
+	return rule(name, route{Site: s.Name, Kind: s.Kind, Forward: true, Tunnel: f.Network().Route == "tunnel", PublicName: name, Target: origin(f, s.On, s.Port), Dial: net.JoinHostPort(hostIP(m.Address), fmt.Sprint(s.Port))})
 }
 func config(n *node.Node) ([]byte, error) {
 	f := n.Settings()
@@ -524,7 +612,7 @@ func config(n *node.Node) ([]byte, error) {
 			if s.Kind == "proxy" && (validate(f, s) != nil || live.Target != "http://"+s.To) {
 				continue
 			}
-			h := route{Root: live.Root, Target: live.Target, Password: s.Password}
+			h := route{Site: s.Name, Kind: s.Kind, Root: live.Root, Target: live.Target, Password: s.Password}
 			if containerized(s) {
 				if live.ID == "" {
 					continue

@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/cron"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/notify"
 	"github.com/getlynk/lynk/internal/project"
@@ -74,11 +75,24 @@ func publishSource(c *cli.Ctx, s *Site) error {
 	if c.Has("source") || c.Has("--include") {
 		s.Include = c.All("--include")
 	}
-	if c.Has("--dir") {
-		if s.Repo == "" || !filepath.IsLocal(c.Text("--dir")) {
-			return errors.New("use --dir with a folder inside the repository")
+	if len(c.Rest) > 0 {
+		if !c.Has("source") {
+			return errors.New("give the port the command listens on, such as lynk site publish NAME 3000 -- COMMAND")
 		}
-		s.Dir = filepath.Clean(c.Text("--dir"))
+		if _, err := strconv.Atoi(c.Text("source")); err != nil {
+			return errors.New("use -- COMMAND with a port number, not a folder or repository")
+		}
+		if err := notify.CheckSecret("command", cron.Line(c.Rest)); err != nil {
+			return err
+		}
+	}
+	if c.Has("--dir") {
+		if len(c.Rest) == 0 && (s.Repo == "" || !filepath.IsLocal(c.Text("--dir"))) {
+			return errors.New("use --dir with a folder inside the repository, or with -- COMMAND")
+		}
+		if s.Repo != "" {
+			s.Dir = filepath.Clean(c.Text("--dir"))
+		}
 	}
 	if s.Repo != oldRepo || s.Repo != "" && s.Dir != oldDir {
 		s.Compose, s.Docker, s.Service, s.Inner, s.To = "", "", "", 0, ""
@@ -131,7 +145,19 @@ func again(c *cli.Ctx, verb, more string) string {
 	if c.JSON {
 		args = append(args, "--json")
 	}
-	return strings.Join(append(args, more), " ")
+	if more != "" {
+		args = append(args, more)
+	}
+	if len(c.Rest) > 0 {
+		args = append(args, "--")
+		for _, value := range c.Rest {
+			if !simple.MatchString(value) || strings.HasPrefix(value, "#") {
+				value = "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+			}
+			args = append(args, value)
+		}
+	}
+	return strings.Join(args, " ")
 }
 
 func publishRemote(c *cli.Ctx, f settings.Files, s Site, q request, pw string) error {
@@ -166,6 +192,11 @@ func publishRemote(c *cli.Ctx, f settings.Files, s Site, q request, pw string) e
 	}
 	if ans.Plan != nil {
 		if !q.Dry {
+			for _, w := range ans.Warnings {
+				if !slices.Contains(ans.Plan.Warnings, w) {
+					ans.Plan.Warnings = append(ans.Plan.Warnings, w)
+				}
+			}
 			ans.Plan.finish(ans)
 		}
 		showPlan(c, *ans.Plan)

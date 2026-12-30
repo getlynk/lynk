@@ -20,14 +20,15 @@ import (
 
 // Command is one row of the table.
 type Command struct {
-	Noun, Verb string
-	Summary    string // one line, starting small, without a full stop
-	Args       []Arg
-	Tail       string // what follows a literal --, such as COMMAND; it is passed on untouched
-	On         bool   // --on MACHINE runs all of it there. A command that places something brings an option --on of its own
-	Early      bool   // also before this machine is set up
-	Hidden     bool   // only LYNK itself calls it
-	Run        func(*Ctx) error
+	Noun, Verb   string
+	Summary      string // one line, starting small, without a full stop
+	Args         []Arg
+	Tail         string // what follows a literal --, such as COMMAND; it is passed on untouched
+	OptionalTail bool   // -- TAIL may be omitted
+	On           bool   // --on MACHINE runs all of it there. A command that places something brings an option --on of its own
+	Early        bool   // also before this machine is set up
+	Hidden       bool   // only LYNK itself calls it
+	Run          func(*Ctx) error
 }
 
 // Arg is a word or an option of a command.

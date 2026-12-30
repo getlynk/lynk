@@ -21,6 +21,7 @@ func table(run func(*Ctx) error) Commands {
 			Option("--when", "TIME", "when").Must(), Option("--timeout", "TIME", "stop it").Or("1h"), Option("--on", "MACHINE", "where")}},
 		{Noun: "cron", Verb: "show", Summary: "one of them", On: true, Run: keep, Args: []Arg{Name}},
 		{Noun: "cron", Verb: "list", Summary: "all", Run: keep},
+		{Noun: "site", Verb: "publish", Summary: "publish", Tail: "COMMAND", OptionalTail: true, Run: keep, Args: []Arg{Name, Word("source", "PORT", "")}},
 		{Noun: "env", Verb: "share", Summary: "share", Run: keep, Args: []Arg{Word("names", "KEY", "").Several(), Word("to", "PLACE", ""),
 			Count("--days", "how long"), Yes("--force", "yes"), Option("--from", "X", "from").Several()}},
 	}
@@ -52,6 +53,18 @@ func TestArguments(t *testing.T) {
 	}
 	if len(got.All("names")) != 2 || got.Text("to") != "C" || got.Int("--days") != 3 || len(got.All("--from")) != 2 || !got.Has("--force") {
 		t.Fatal(got)
+	}
+	if code, _, e := try(t, fine, "site", "publish", "demo", "3000"); code != 0 || len(got.Rest) != 0 {
+		t.Fatal(code, e, got)
+	}
+	if code, _, e := try(t, fine, "site", "publish", "demo", "3000", "--", "pnpm", "dev"); code != 0 || strings.Join(got.Rest, " ") != "pnpm dev" {
+		t.Fatal(code, e, got)
+	}
+	if code, _, e := try(t, fine, "site", "publish", "demo", "3000", "--"); code != 2 || !strings.Contains(e, "it needs a COMMAND after --") {
+		t.Fatal(code, e)
+	}
+	if code, out, _ := try(t, fine, "site", "publish", "--help"); code != 0 || !strings.Contains(out, "[-- COMMAND]") {
+		t.Fatal(code, out)
 	}
 	for said, line := range map[string]string{
 		"it needs NAME":                       "cron add --when x -- y",

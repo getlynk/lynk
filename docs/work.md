@@ -16,7 +16,7 @@ It starts a thread in T3 Code, in a worktree of its own. **The key is what makes
 | `--from KEY` | Start from the commit another work left, on the same machine |
 | `--model PROVIDER/MODEL` | Normally the project's own choice |
 | `--on MACHINE` | Normally the one with the most room that has the project and T3 Code |
-| `--isolated` | A repository of its own with only that commit: no remotes, no `.env`, no database. With `--from` also what the other work changed: `git diff before`. Its thread is in the project `LYNK` in T3 Code |
+| `--isolated` | A repository of its own with only that commit: no remotes, no `.env`, no database. With `--from` also what the other work changed: `git diff before`. Its thread is in the project `Automations` in T3 Code |
 | `--then HOOK` | When it ends, that hook gets `{key, project, status, commit, machine, thread, link}` |
 
 ```sh

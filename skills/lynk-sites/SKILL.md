@@ -13,12 +13,13 @@ Use a site for a website or a program. Use an artifact for a single page, report
 lynk site publish NAME FOLDER --dry-run
 lynk site publish NAME FOLDER
 lynk site publish NAME OWNER/REPO#REF --dir PATH
+lynk site publish NAME 3000 -- pnpm dev
 lynk site publish NAME 3000
 lynk site show NAME
 lynk site logs NAME
 ```
 
-Check the plan for the machine, upload, access and route. A port runs on the chosen machine. A folder can have a Compose file, Dockerfile or index.html. Use --service, --port and --health to choose what answers. Publishing again keeps the address and access.
+Check the plan for the machine, upload, access and route. A port runs on the chosen machine. To publish a dev server, pass a foreground start command after `--` (and `--dir PATH` if it runs in another folder on the target machine; bind `127.0.0.1` if your tool defaults to `::1`): LYNK runs it as a background service that keeps running after your session ends, until the site stops or expires, and `lynk site logs`, `stop`, `start` and `rm` control it. For apps with several processes, publish one site per port, use one supervising command, or use Compose. Do not start a dev server in your shell and publish its port—it stops when your session ends, and LYNK refuses ports owned by an agent session. Plain `lynk site publish NAME 3000` is only for a port already kept alive by a service or container outside your session. A folder can have a Compose file, Dockerfile or index.html. Use --service, --port and --health to choose what answers. Publishing again keeps the address and access.
 
 OWNER/REPO means GitHub. Use ./owner/repo for a local folder. HTTPS and SSH Git addresses work without credentials in the address. Omit #REF for the default branch and --dir for the root. The site machine needs Git access. On exit 3 with repo_not_trusted, show the plan and ask the person before adding --trust. Building runs the repository's code. Existing network projects need no confirmation. For submodules, symbolic links or Git LFS, supply ordinary files instead.
 

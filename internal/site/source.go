@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/getlynk/lynk/internal/cli"
+	"github.com/getlynk/lynk/internal/cron"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/project"
@@ -437,8 +438,9 @@ func showPlan(c *cli.Ctx, p Plan) {
 		c.Say("%s", v)
 	}
 }
-func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, error) {
+func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, *devServer, error) {
 	var src source
+	var srv *devServer
 	var found []string
 	var err error
 	path := expandHome(c.Node.Home, c.Text("source"))
@@ -452,7 +454,7 @@ func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, erro
 	on := c.Text("--on")
 	if s.On != "" {
 		if on != "" && on != s.On {
-			return Plan{}, src, cli.Fix("site_location", "move the site to change machines", "lynk site move "+s.Name+" "+on, true)
+			return Plan{}, src, nil, cli.Fix("site_location", "move the site to change machines", "lynk site move "+s.Name+" "+on, true)
 		}
 		on = s.On
 	}
@@ -463,7 +465,33 @@ func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, erro
 		s.SourceFolder = path
 		s.Kind = "proxy"
 		s.To = local(port)
-		found = []string{"use the program listening on " + s.To}
+		if len(c.Rest) > 0 {
+			dir := c.Dir
+			if c.Has("--dir") {
+				dir = expandHome(c.Node.Home, c.Text("--dir"))
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(c.Dir, dir)
+				}
+				dir = filepath.Clean(dir)
+			}
+			if on != c.Node.Name {
+				if rel, ok := c.Node.FromHome(dir); ok {
+					dir = "~/" + rel
+				}
+			}
+			cmdLine := cron.Line(c.Rest)
+			srv = &devServer{Unit: siteUnit(s.Name), Dir: dir, Command: cmdLine, Env: safeServerEnv(on == c.Node.Name)}
+			found = []string{fmt.Sprintf("run %q in %s as service %s and proxy %s", cmdLine, dir, srv.Unit, s.To)}
+		} else if !c.Has("source") {
+			var saved devServer
+			if read(c.Node.Data("sites", s.Name, "server.json"), &saved) == nil && saved.Unit != "" && saved.Command != "" {
+				srv = &saved
+				found = []string{fmt.Sprintf("run %q in %s as service %s and proxy %s", saved.Command, saved.Dir, saved.Unit, s.To)}
+			}
+		}
+		if len(found) == 0 {
+			found = []string{"use the program listening on " + s.To}
+		}
 	} else {
 		if s.Repo != "" {
 			path = filepath.Join(tree, s.Dir)
@@ -483,12 +511,12 @@ func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, erro
 		}
 		src, err = scanTree(c, path, s.Include, s.Repo != "")
 		if err != nil {
-			return Plan{}, src, err
+			return Plan{}, src, nil, err
 		}
 		if on != "" {
 			s.On = on
 			if err = expandFolders(c, &s); err != nil {
-				return Plan{}, src, err
+				return Plan{}, src, nil, err
 			}
 		}
 		found, err = detect(c, c.Node, &s, src)
@@ -504,33 +532,91 @@ func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, erro
 			})
 		}
 		if err != nil {
-			return Plan{}, src, err
+			return Plan{}, src, nil, err
 		}
 	}
 	choice, err := place(c, c.Node, machine.Need{Only: on, Group: "sites", Disk: src.v.Size * 2})
 	if err != nil {
-		return Plan{}, src, err
+		return Plan{}, src, nil, err
 	}
 	s.On = choice.Machine
+	if s.Kind == "proxy" {
+		s.SourceMachine = s.On
+	}
 	if err = expandFolders(c, &s); err != nil {
-		return Plan{}, src, err
+		return Plan{}, src, nil, err
 	}
 	s.By = c.By
 	if s.Port == 0 {
 		s.Port = freePort(f, s.On)
 	}
 	if err = validate(f, s); err != nil {
-		return Plan{}, src, err
+		return Plan{}, src, nil, err
 	}
-	if s.Kind == "proxy" && s.On == c.Node.Name {
+	var sessionWarning string
+	if srv != nil {
+		if strings.HasPrefix(srv.Dir, "~/") {
+			if s.On == c.Node.Name {
+				srv.Dir = expandHome(c.Node.Home, srv.Dir)
+			} else {
+				ans, e := send(c, c.Node, s.On, request{Name: s.Name, Action: "home"}, nil)
+				if e != nil {
+					return Plan{}, src, nil, e
+				}
+				srv.Dir = expandHome(ans.Text, srv.Dir)
+			}
+		}
+		if s.On == c.Node.Name {
+			if info, e := os.Stat(srv.Dir); e != nil || !info.IsDir() {
+				return Plan{}, src, nil, fmt.Errorf("working folder %s does not exist", srv.Dir)
+			}
+			port := proxyPort(s)
+			owner, hasOwner := portInspector(c, port)
+			ownedByUs := hasOwner && sameSiteUnit(owner.Unit, s.Name)
+			if !ownedByUs && (!hasOwner || owner.Unit == "") && exists(c.Node.Data("sites", s.Name, "server.json")) {
+				var live deployment
+				if read(c.Node.Data("sites", s.Name, "live.json"), &live) == nil && live.Unit == srv.Unit && live.Target == "http://"+s.To {
+					if st, e := lookUnit(c, srv.Unit); e == nil && st.Running {
+						ownedByUs = true
+					}
+				}
+			}
+			if port > 0 && portBusy(s.To) && !ownedByUs {
+				return Plan{}, src, nil, fmt.Errorf("port %d is already in use. Stop what listens there or publish %d without -- COMMAND", port, port)
+			}
+		}
+	} else if s.Kind == "proxy" && s.On == c.Node.Name {
 		if _, err = check(c, s, deployment{Target: "http://" + s.To, Version: s.Version}); err != nil {
-			return Plan{}, src, err
+			err = dialHint(proxyPort(s), err)
+			if strings.HasPrefix(err.Error(), "the app did not answer on ") {
+				return Plan{}, src, nil, fmt.Errorf("%w. Start it under LYNK with: lynk site publish %s %d -- COMMAND", err, s.Name, proxyPort(s))
+			}
+			return Plan{}, src, nil, err
+		}
+		var live deployment
+		alreadyManaged := read(c.Node.Data("sites", s.Name, "live.json"), &live) == nil && live.Unit == siteUnit(s.Name) && live.Target == "http://"+s.To
+		if alreadyManaged {
+			if st, e := lookUnit(c, live.Unit); e != nil || !st.Running {
+				alreadyManaged = false
+			}
+		}
+		if !alreadyManaged {
+			sessionWarning, err = checkPortSession(c, s.Name, proxyPort(s))
+			if err != nil {
+				return Plan{}, src, nil, err
+			}
 		}
 	}
 	src.v.At = time.Now()
 	src.v.By = c.By
 	src.v.Note = c.Text("--note")
 	p := describe(f, s)
+	if srv != nil {
+		p.Files = append([]Generated{{srv.Unit, fmt.Sprintf("managed dev server in %s", srv.Dir)}}, p.Files...)
+	}
+	if sessionWarning != "" {
+		p.Warnings = append(p.Warnings, sessionWarning)
+	}
 	if s.Repo == "" && s.Kind != "proxy" {
 		found = append([]string{"Folder " + s.SourceFolder + " on " + s.SourceMachine}, found...)
 	}
@@ -538,7 +624,7 @@ func plan(c *cli.Ctx, f settings.Files, s Site, tree string) (Plan, source, erro
 	p.Upload = src.v.Size
 	p.Why = choice.Why
 	preview(c, f, &p, src)
-	return p, src, nil
+	return p, src, srv, nil
 }
 
 func hidden(p string) bool {

@@ -90,7 +90,7 @@ func (m *manager) republish(ctx context.Context, q request) (response, error) {
 	} else if e != nil || old.SourceMachine != m.Name || old.SourceFolder == "" || s.SourceFolder != old.SourceFolder || s.On != old.On || s.Repo != "" {
 		return response{}, errors.New("source changed. Check site show")
 	}
-	p, src, e := plan(&cli.Ctx{Context: ctx, Node: m.Node, By: q.By}, f, s, tree)
+	p, src, srv, e := plan(&cli.Ctx{Context: ctx, Node: m.Node, By: q.By}, f, s, tree)
 	if e != nil {
 		return response{}, e
 	}
@@ -107,6 +107,7 @@ func (m *manager) republish(ctx context.Context, q request) (response, error) {
 	q.Action = "publish"
 	q.Spec = settings.Encode(p.Site)
 	q.Version = src.v
+	q.Server = srv
 	body := src.stream()
 	defer body.Close()
 	ans, e := send(ctx, m.Node, s.On, q, body)
@@ -300,6 +301,14 @@ func (j *job) files(s Site) map[string]string {
 	if read(j.path("live.json"), &live) == nil {
 		add("live.json", live)
 	}
+	if srv, ok := j.savedServer(); ok {
+		add("server.json", object{
+			"unit":    srv.Unit,
+			"dir":     srv.Dir,
+			"command": redact(j.Node, j.name, srv.Command),
+			"env":     slices.Sorted(maps.Keys(srv.Env)),
+		})
+	}
 	b, e := config(j.Node)
 	var cfg struct {
 		Apps struct {
@@ -323,7 +332,7 @@ func (j *job) files(s Site) map[string]string {
 	}
 	return out
 }
-func showDetails(c *cli.Ctx, s Site, base string, st *State) {
+func fetchDetails(c *cli.Ctx, s Site, base string, st *State) (map[string]string, []copyInfo) {
 	ctx, cancel := context.WithTimeout(c, 10*time.Second)
 	defer cancel()
 	files := map[string]string{}
@@ -334,6 +343,18 @@ func showDetails(c *cli.Ctx, s Site, base string, st *State) {
 		files = ans.Files
 		*st = ans.State
 	}
+	copies := []copyInfo{}
+	if b := s.Backup; b != nil {
+		ctx, cancel := context.WithTimeout(c, 10*time.Second)
+		defer cancel()
+		if e := c.Node.JSON(ctx, b.To, "GET", "/site/copy/"+s.Name+"?copies=1&dir="+url.QueryEscape(b.Dir), nil, &copies); e != nil {
+			c.Note("Cannot list backups on %s. %v", b.To, e)
+		}
+	}
+	return files, copies
+}
+
+func printDetails(c *cli.Ctx, s Site, st State, files map[string]string, copies []copyInfo) {
 	for _, v := range st.Versions {
 		if v.N == s.Version && v.Repo != "" {
 			c.Say("Version %d  %s#%s  %s", v.N, v.Repo, v.Ref, v.Commit)
@@ -349,14 +370,6 @@ func showDetails(c *cli.Ctx, s Site, base string, st *State) {
 	}
 	for _, k := range slices.Sorted(maps.Keys(files)) {
 		c.Say("%s\n%s", k, files[k])
-	}
-	copies := []copyInfo{}
-	if b := s.Backup; b != nil {
-		ctx, cancel := context.WithTimeout(c, 10*time.Second)
-		defer cancel()
-		if e := c.Node.JSON(ctx, b.To, "GET", "/site/copy/"+s.Name+"?copies=1&dir="+url.QueryEscape(b.Dir), nil, &copies); e != nil {
-			c.Note("Cannot list backups on %s. %v", b.To, e)
-		}
 	}
 	c.Set("backups", copies)
 	for _, v := range copies {
