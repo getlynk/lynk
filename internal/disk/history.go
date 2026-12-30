@@ -137,11 +137,7 @@ func record(n *node.Node, now time.Time, ds []DiskInfo, marker string) error {
 			continue
 		}
 		if s.Marker == "" {
-			step := 10 * time.Minute
-			if age > 2*day {
-				step = time.Hour
-			}
-			if last[s.Mount].Truncate(step) == s.At.Truncate(step) {
+			if last[s.Mount].Truncate(time.Hour) == s.At.Truncate(time.Hour) {
 				continue
 			}
 			last[s.Mount] = s.At

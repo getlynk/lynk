@@ -333,7 +333,7 @@ func TestHardlinksAndHistory(t *testing.T) {
 	}
 	n := &node.Node{Home: root}
 	now := time.Now().Truncate(time.Hour)
-	for _, offset := range []time.Duration{-3 * day, -3*day + time.Minute, -day, -day + time.Minute} {
+	for _, offset := range []time.Duration{-3 * day, -3*day + time.Minute, -day, -day + time.Minute, -day + 15*time.Minute} {
 		must(t, record(n, now.Add(offset), []DiskInfo{{Mount: "/", Total: 100 * gb, Free: 80 * gb, Used: 20 * gb}}, ""))
 	}
 	must(t, record(n, now, []DiskInfo{{Mount: "/", Total: 100 * gb, Free: 80 * gb, Used: 20 * gb}}, "before"))
