@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: { go-version-file: go.mod }
+        with: { go-version-file: go.mod, cache: false }
       - run: git config --global user.name test && git config --global user.email test@example.com
       - name: Format, vet, and build test binary
         run: |
@@ -40,12 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: { go-version-file: go.mod }
-      - uses: actions/cache@v4
-        with:
-          path: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
-          key: go-cross-${{ matrix.os }}-${{ matrix.arch }}-v1-${{ hashFiles('go.sum') }}
-          restore-keys: go-cross-${{ matrix.os }}-${{ matrix.arch }}-v1-
+        with: { go-version-file: go.mod, cache: false }
       - name: Vet and build ${{ matrix.os }}/${{ matrix.arch }}
         env:
           GOCACHE: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
@@ -71,13 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: { go-version-file: go.mod }
-      - uses: actions/cache@v4
-        id: race-cache
-        with:
-          path: /home/runner/.cache/go-race-${{ matrix.shard }}
-          key: go-race-${{ matrix.shard }}-v1-${{ hashFiles('go.sum') }}
-          restore-keys: go-race-${{ matrix.shard }}-v1-
+        with: { go-version-file: go.mod, cache: false }
       - run: git config --global user.name test && git config --global user.email test@example.com
       - name: Build test binary
         run: CGO_ENABLED=0 go build -o /tmp/lynk-test-bin ./cmd/lynk
