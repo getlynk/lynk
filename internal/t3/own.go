@@ -141,9 +141,9 @@ func Delete(ctx context.Context, n *node.Node, id string) error {
 }
 
 // OpenDesk registers the locked folder of text tasks. It has to be a project of its own: a thread that lost its folder would
-// otherwise work unlocked. Nobody works there by hand, so the person's list does not show it.
+// otherwise work unlocked. Nobody works there by hand, so the person's list does not show it. Its threads do show, under the same name as the rest.
 func OpenDesk(ctx context.Context, n *node.Node, dir string) error {
-	if e := saveProject(ctx, n, Project{Dir: dir, Title: "LYNK tasks"}, false); e != nil {
+	if e := saveProject(ctx, n, Project{Dir: dir, Title: "Automations"}, false); e != nil {
 		return e
 	}
 	_ = tidy(ctx, n) // or within the hour
