@@ -249,15 +249,15 @@ func (q *queue) step(ctx context.Context) {
 
 func (q *queue) start(ctx context.Context, e *entry, a Ask, p *promise) {
 	defer e.stop()
-	drop := func(name string) {
+	drop := func() { // only what was made for this ask, never one that was there before
 		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer stop()
-		_ = q.d.JSON(ctx, p.machine, "POST", "/simulator/drop", name, nil)
+		_ = q.d.JSON(ctx, p.machine, "POST", "/simulator/drop", leave{Name: a.Name, By: "the queue", Since: a.Since}, nil)
 	}
 	var h Held
 	err := q.d.JSON(ctx, p.machine, "POST", "/simulator/make", a, &h)
 	if err != nil {
-		drop(a.Name) // it may be only the answer that got lost
+		drop() // it may be only the answer that got lost
 	}
 	for end := time.Now().Add(5 * time.Second); err == nil && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if _, ok := held(q.d.Looks(), h.Name); ok { // from here on every command finds it
@@ -284,7 +284,7 @@ func (q *queue) start(ctx context.Context, e *entry, a Ask, p *promise) {
 	}
 	q.mu.Unlock()
 	if err == nil && !wanted {
-		drop(h.ID)
+		drop()
 	}
 	signal(q.wake)
 }

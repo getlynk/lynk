@@ -42,7 +42,7 @@ func Commands() []cli.Command {
 			c.Say("%s stays on %s until %s", h.Name, h.Machine, h.Until.Local().Format("Mon 15:04"))
 			return nil
 		}},
-		{Noun: "simulator", Verb: "rm", Summary: "give a simulator back, or stop waiting for one. What is on it is lost", Args: []cli.Arg{cli.Name, cli.Yes("--force", "also when it is for another thread")}, Run: rm},
+		{Noun: "simulator", Verb: "rm", Summary: "give a simulator back, or stop waiting for one. What is on it is lost", Args: []cli.Arg{cli.Name, cli.Yes("--force", "also when it is for another thread, or somebody watches it")}, Run: rm},
 		{Noun: "simulator", Verb: "open", Summary: "show the address where you use a running simulator in a browser", Args: []cli.Arg{cli.Name}, On: true, Run: func(c *cli.Ctx) error {
 			on, name := c.Node.Name, c.Text("name")
 			if _, err := local.find(c, name); err == nil {
@@ -185,30 +185,30 @@ func add(c *cli.Ctx) error {
 }
 
 // owner finds for whom a simulator is, or somebody who waits for one.
-func owner(c *cli.Ctx, name string) (t Thread, by string) {
+func owner(c *cli.Ctx, name string) (t Thread, by string, ok bool) {
 	looks, _ := c.Node.Looks(c)
 	if h, ok := held(looks, name); ok {
-		return h.Thread, h.By
+		return h.Thread, h.By, true
 	}
 	for _, l := range looks {
 		t, _ := told(l)
 		for _, w := range t.Waiting {
 			if w.Name == name {
-				return w.Thread, w.By
+				return w.Thread, w.By, true
 			}
 		}
 	}
-	return thread(c), ""
+	return Thread{}, "", false
 }
 
 func rm(c *cli.Ctx) error {
-	if me := thread(c); me.ID != "" && !c.Has("--force") {
-		if t, by := owner(c, c.Text("name")); t.ID != me.ID {
-			return node.Fix("simulator_taken", c.Text("name")+" is there for "+cmp.Or(t.Title, by), "lynk simulator rm "+c.Text("name")+" --force", true)
-		}
+	me := thread(c)
+	agent := me.ID != "" && !c.Has("--force")
+	if t, by, ok := owner(c, c.Text("name")); ok && agent && t.ID != me.ID {
+		return taken(c.Text("name"), t, by)
 	}
 	var withdrawn bool
-	if err := c.Node.JSON(c, c.Node.Settings().Network().Hub, "POST", "/simulator/cancel", Ask{Name: c.Text("name")}, &withdrawn); err == nil && withdrawn {
+	if err := c.Node.JSON(c, c.Node.Settings().Network().Hub, "POST", "/simulator/cancel", Ask{Name: c.Text("name"), Thread: me, Share: agent}, &withdrawn); err == nil && withdrawn {
 		c.Say("%s does not wait any more", c.Text("name"))
 		return nil
 	}
@@ -216,7 +216,7 @@ func rm(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if err := c.Node.JSON(c, h.Machine, "POST", "/simulator/drop", h.Name, nil); err != nil {
+	if err := c.Node.JSON(c, h.Machine, "POST", "/simulator/drop", leave{Name: h.ID, By: c.By, Thread: me, Force: c.Has("--force")}, nil); err != nil {
 		return err
 	}
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && c.Err() == nil; time.Sleep(50 * time.Millisecond) {
