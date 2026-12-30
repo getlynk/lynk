@@ -17,12 +17,12 @@ lynk simulator keep checkout --hours 4           # from now on
 lynk simulator rm checkout                       # give it back, or stop waiting or starting
 ```
 
-Asking again for the same name gives you the same simulator, booted again if it was shut down. When its time is over it is deleted with everything on it, unless somebody watches it at that moment. LYNK never touches a simulator that it did not make.
+Asking again for the same name gives you the same simulator, booted again if it was shut down. When its time is over it is deleted with everything on it, unless somebody watches it at that moment. LYNK never touches a simulator that it did not make. When one goes, the Mac's `~/.local/state/lynk/lynk.log` says who gave it back, or why LYNK removed it: `grep "simulator removed"`.
 
 One that an agent asked for belongs to its T3 thread, together with the subagents of that thread:
 
 - The list and the page show the thread.
-- Another thread that takes the same name is refused, unless it adds `--share`. It can't remove the simulator either.
+- Another thread that takes the same name is refused, unless it adds `--share`. It can't remove the simulator either, and no agent removes one that somebody watches in the browser, unless it adds `--force`.
 - Ten minutes after the thread is settled, archived or deleted, the simulator goes too. It stays if somebody asked for it after that or watches it. One that somebody kept with `simulator keep` stays until that time is over. If the machine of the thread is away, it stays until its time is over.
 
 A Mac takes part when it has Xcode with an iOS runtime and may do iOS work: `lynk machine set NAME --group ios=allow`, or `ios=deny` to keep it out.

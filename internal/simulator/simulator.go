@@ -3,6 +3,7 @@
 package simulator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -93,15 +94,11 @@ func start(d *node.Daemon, m mac, choose func([]settings.Machine, map[string]nod
 		return own.make(ctx, a)
 	})
 	handle("drop", func(ctx context.Context, body *json.Decoder) (any, error) {
-		var name string
-		if err := body.Decode(&name); err != nil {
+		var l leave
+		if err := body.Decode(&l); err != nil {
 			return nil, err
 		}
-		h, ok := own.find(name)
-		if !ok {
-			return nil, missing(name)
-		}
-		return true, own.drop(ctx, h.ID, nil)
+		return true, own.giveBack(ctx, l)
 	})
 	handle("keep", func(ctx context.Context, body *json.Decoder) (any, error) {
 		var a Ask
@@ -171,6 +168,10 @@ func signal(c chan struct{}) {
 	case c <- struct{}{}:
 	default:
 	}
+}
+
+func taken(name string, t Thread, by string) error {
+	return node.Fix("simulator_taken", name+" is there for "+cmp.Or(t.Title, by), "lynk simulator rm "+name+" --force", true)
 }
 
 func missing(name string) error {

@@ -69,6 +69,7 @@ var Codes = map[string]string{
 	"settings_conflict":   "The settings changed during an edit.",
 	"simulator_taken":     "The simulator is for another thread or a person.",
 	"simulator_unfit":     "No Mac here has what was asked for.",
+	"simulator_watched":   "Somebody watches the simulator in a browser.",
 	"simulator_missing":   "LYNK holds no simulator with this name.",
 	"simulator_waiting":   "No Mac had room for the simulator in time.",
 	"site_backup":         "A site backup failed or is overdue.",

@@ -358,12 +358,40 @@ func TestTidy(t *testing.T) {
 	s.exists = look
 	remove := s.remove
 	s.remove = func(context.Context, string) error { return errors.New("Xcode is busy") }
-	if err := s.drop(t.Context(), "ID-2", nil); err == nil || len(s.list()) != 1 {
+	if err := s.giveBack(t.Context(), leave{Name: "watched"}); err == nil || len(s.list()) != 1 {
 		t.Fatal(err, s.list())
 	}
 	s.remove = remove
 	if err := s.tidy(t.Context()); err != nil || !slices.Equal(r.names(), []string{"Somebody's own", "new"}) {
 		t.Fatal(err, r.names())
+	}
+
+	// An agent takes neither one of another thread nor one that somebody watches, and a failed ask only what it made.
+	mine, ask := Thread{ID: "mine"}, time.Now()
+	h, err := s.make(t.Context(), Ask{Name: "shown", Hours: 1, Thread: mine, Since: ask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watched = h.ID
+	for want, l := range map[string]leave{
+		"simulator_taken":   {Name: "shown", Thread: Thread{ID: "another"}},
+		"simulator_watched": {Name: h.ID, Thread: mine},
+		"":                  {Name: "shown", Since: ask.Add(time.Second)},
+	} {
+		err := s.giveBack(t.Context(), l)
+		var p *node.Problem
+		if errors.As(err, &p); (p == nil) != (want == "") || p != nil && p.Code != want || len(s.list()) != 2 {
+			t.Fatal(want, err, s.list())
+		}
+	}
+	watched = ""
+	if err := s.giveBack(t.Context(), leave{Name: "shown", Thread: mine}); err != nil || len(s.list()) != 1 {
+		t.Fatal(err, s.list())
+	}
+	// Programs up to v0.5.3 send only the name.
+	var old leave
+	if err := json.Unmarshal([]byte(`"new"`), &old); err != nil || old.Name != "new" || !old.Force {
+		t.Fatal(old, err)
 	}
 
 	// It goes soon after its thread is finished. One that somebody wanted after that stays, and one that somebody kept.

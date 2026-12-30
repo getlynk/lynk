@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -53,9 +54,29 @@ type Held struct {
 	System  string    `json:"system"`
 	By      string    `json:"by"`
 	Thread  Thread    `json:"thread,omitzero"`
+	Since   time.Time `json:"since,omitzero"` // of the ask it was made for
 	Asked   time.Time `json:"asked"`          // the last time somebody wanted it
 	Until   time.Time `json:"until"`          // none when it is about to be deleted
 	Kept    bool      `json:"kept,omitempty"` // somebody chose how long, so it does not go with its thread
+}
+
+// leave gives a simulator back.
+type leave struct {
+	Name   string    `json:"name"` // or the ID
+	By     string    `json:"by"`
+	Thread Thread    `json:"thread,omitzero"` // the one that asks, none for a person
+	Force  bool      `json:"force,omitempty"`
+	Since  time.Time `json:"since,omitzero"` // only what was made for this ask
+}
+
+// UnmarshalJSON also takes the name alone, as programs up to v0.5.3 send it.
+func (l *leave) UnmarshalJSON(b []byte) error {
+	if json.Unmarshal(b, &l.Name) == nil {
+		l.By, l.Force = "an older LYNK", true
+		return nil
+	}
+	type plain leave
+	return json.Unmarshal(b, (*plain)(l))
 }
 
 // Told is what a Mac can make and has made, and on the hub who waits.
@@ -178,7 +199,7 @@ func (s *shelf) make(ctx context.Context, a Ask) (Held, error) {
 	}
 	if err := s.boot(ctx, h.ID); err != nil {
 		if made {
-			err = errors.Join(err, s.drop(context.WithoutCancel(ctx), h.ID, nil))
+			err = errors.Join(err, s.drop(context.WithoutCancel(ctx), h.ID, func(Held) string { return "it did not start" }))
 		}
 		return Held{}, err
 	}
@@ -217,22 +238,28 @@ func (s *shelf) get(ctx context.Context, a Ask) (h Held, made bool, err error) {
 	if err != nil {
 		return h, false, err
 	}
-	h = Held{ID: id, Name: a.Name, Machine: s.name, Device: device, System: system, By: a.By, Thread: a.Thread, Asked: time.Now(), Until: until}
+	h = Held{ID: id, Name: a.Name, Machine: s.name, Device: device, System: system, By: a.By, Thread: a.Thread, Since: a.Since, Asked: time.Now(), Until: until}
 	if err := s.change(func(all []Held) []Held { return append(all, h) }); err != nil {
 		return h, false, errors.Join(err, s.remove(ctx, id))
 	}
 	return h, true, nil
 }
 
-// drop takes it from whoever has it, unless `still` says that it stays, and deletes it. If that fails, tidy
-// tries again.
-func (s *shelf) drop(ctx context.Context, id string, still func(Held) bool) error {
+// drop takes it from whoever has it and deletes it, if `why` has a reason. If that fails, tidy tries again.
+func (s *shelf) drop(ctx context.Context, id string, why func(Held) string) error {
 	going := false
+	var gone []any
 	err := s.change(func(all []Held) []Held {
 		for i, h := range all {
-			if h.ID == id && (h.Until.IsZero() || still == nil || !still(h)) {
-				all[i].Until = time.Time{}
-				going = true
+			if h.ID != id {
+				continue
+			}
+			if going = h.Until.IsZero(); going {
+				continue
+			}
+			if reason := why(h); reason != "" {
+				all[i].Until, going = time.Time{}, true
+				gone = []any{"name", h.Name, "id", h.ID, "for", cmp.Or(h.Thread.Title, h.By), "until", h.Until, "kept", h.Kept, "why", reason}
 			}
 		}
 		return all
@@ -240,10 +267,36 @@ func (s *shelf) drop(ctx context.Context, id string, still func(Held) bool) erro
 	if err != nil || !going {
 		return err
 	}
+	if gone != nil {
+		slog.Info("simulator removed", gone...)
+	}
 	if err := s.remove(ctx, id); err != nil {
 		return err
 	}
 	return s.forget(id)
+}
+
+// giveBack is for whoever does not need it any more. An agent takes none from another thread, or from somebody who watches it.
+func (s *shelf) giveBack(ctx context.Context, l leave) error {
+	h, ok := s.find(l.Name)
+	if !ok {
+		return missing(l.Name)
+	}
+	var no error
+	err := s.drop(ctx, h.ID, func(h Held) string {
+		switch agent := l.Thread.ID != "" && !l.Force; {
+		case !l.Since.IsZero() && !l.Since.Equal(h.Since):
+			return ""
+		case agent && l.Thread.ID != h.Thread.ID:
+			no = taken(h.Name, h.Thread, h.By)
+			return ""
+		case agent && s.used(h.ID):
+			no = node.Fix("simulator_watched", "somebody watches "+h.Name+" in a browser. It goes by itself when its time is over", "lynk simulator rm "+h.Name+" --force", true)
+			return ""
+		}
+		return "given back by " + cmp.Or(l.Thread.Title, l.Thread.ID, l.By, "somebody")
+	})
+	return cmp.Or(no, err)
 }
 
 func (s *shelf) forget(id string) error {
@@ -267,6 +320,9 @@ func (s *shelf) tidy(ctx context.Context) error {
 	var failed []error
 	for _, h := range all {
 		if !there[h.ID] {
+			if !h.Until.IsZero() {
+				slog.Info("simulator removed", "name", h.Name, "id", h.ID, "why", "somebody deleted it without LYNK")
+			}
 			failed = append(failed, s.forget(h.ID))
 			continue
 		}
@@ -274,10 +330,18 @@ func (s *shelf) tidy(ctx context.Context) error {
 		if h.Thread.ID != "" {
 			over = s.over(ctx, h.Thread)
 		}
-		failed = append(failed, s.drop(ctx, h.ID, func(h Held) bool {
+		failed = append(failed, s.drop(ctx, h.ID, func(h Held) string {
 			// It goes with its thread, unless somebody wanted it after that. A thread can also go on.
 			done := !over.IsZero() && time.Since(over) > grace && h.Asked.Before(over) && !h.Kept
-			return time.Now().Before(h.Until) && !done || s.used(h.ID)
+			switch {
+			case s.used(h.ID):
+				return ""
+			case done:
+				return "its thread is finished"
+			case time.Now().After(h.Until):
+				return "its time is over"
+			}
+			return ""
 		}))
 	}
 	return errors.Join(failed...)
