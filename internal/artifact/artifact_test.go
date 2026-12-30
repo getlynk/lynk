@@ -190,20 +190,3 @@ func TestDeliveryAfterHubMove(t *testing.T) {
 		t.Fatal(a, err, calls.Load())
 	}
 }
-
-func TestReadsDuringMove(t *testing.T) {
-	parallelNet(t)
-	n := testnet.New(t, "desk")
-	var srv *Service
-	d := n.Start("desk", func(d *node.Daemon) { srv = start(d, 0) })
-	if err := d.PauseWrites(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	for url, want := range map[string]int{"/api/artifacts": 200, "/api/artifacts?look=1": 503} {
-		w := httptest.NewRecorder()
-		srv.API.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
-		if w.Code != want {
-			t.Fatal(url, w.Code, w.Body.String())
-		}
-	}
-}

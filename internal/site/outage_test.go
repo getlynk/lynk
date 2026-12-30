@@ -93,6 +93,26 @@ func TestRecoveryGoneBadDownload(t *testing.T) {
 	}
 }
 
+// The list of set-aside copies is unreadable.
+func TestOutageBadIndex(t *testing.T) {
+	t.Parallel()
+	nw := setup(t)
+	publishFixture(t, nw, "one")
+	nw.call(true, "backup", "demo")
+	write(t, nw.Node["two"].Data("site-copies", "demo.json"), "")
+	for _, args := range [][]string{{"restore", "demo"}, {"restore", "demo", "--undo"}, {"clean", "demo"}, {"start", "demo"}, {"backup", "demo"}, {"stop", "demo"}} {
+		nw.try(args...)
+		j := nw.hosts["two"].lock("demo")
+		j.inspect(t.Context(), nw.site())
+		j.unlock()
+	}
+	j := nw.hosts["two"].lock("demo")
+	defer j.unlock()
+	if exists(j.path(journal)) {
+		t.Fatal("stuck:", j.record().Step, j.st.State, j.st.Text)
+	}
+}
+
 // It runs alone: a command that another test starts holds a copy of the released lock for a moment.
 func TestUpdateGuard(t *testing.T) {
 	n := &node.Node{Home: t.TempDir()}

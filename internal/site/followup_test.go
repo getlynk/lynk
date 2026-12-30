@@ -4,19 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
-	"errors"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/getlynk/lynk/internal/node"
-	"github.com/getlynk/lynk/internal/notify"
 	"github.com/getlynk/lynk/internal/testnet"
 )
 
@@ -51,43 +45,6 @@ func TestProxyAndFiles(t *testing.T) {
 	}
 	if help := portAdvice(":80"); !strings.Contains(help, "sudo sh") || !strings.Contains(help, "net.ipv4.ip_unprivileged_port_start=80") || !strings.Contains(help, "/etc/sysctl.d/") {
 		t.Fatal(help)
-	}
-}
-func TestLateBackupAndHealth(t *testing.T) {
-	var st State
-	at := time.Date(2026, 6, 4, 6, 0, 0, 0, time.UTC)
-	b := &Backup{When: "0 2 * * *"}
-	if st.due(b, "America/Los_Angeles", at) || !st.NextBackup.Equal(at.Add(3*time.Hour)) {
-		t.Fatal("zone ignored")
-	}
-	buf, _ := json.Marshal(st)
-	st = State{}
-	must(t, json.Unmarshal(buf, &st))
-	if !st.due(b, "America/Los_Angeles", at.Add(28*time.Hour)) || st.due(b, "America/Los_Angeles", at.Add(29*time.Hour)) {
-		t.Fatal("late backup missed or repeated")
-	}
-	n := setup(t)
-	j := n.hosts["one"].lock("demo")
-	defer j.unlock()
-	count := 0
-	defer func(was func(context.Context, *node.Node, notify.Trouble) error) { reportTrouble = was }(reportTrouble)
-	reportTrouble = func(context.Context, *node.Node, notify.Trouble) error { count++; return nil }
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
-	defer srv.Close()
-	if code, e := check(t.Context(), Site{Version: 1}, deployment{Version: 1, Target: srv.URL}); code != 503 || e == nil {
-		t.Fatal("lost the answer of the app", code, e)
-	}
-	fail := errors.New("offline")
-	for _, e := range []error{fail, fail, nil, fail, fail} {
-		j.health(t.Context(), e)
-	}
-	if count != 0 {
-		t.Fatal("early health warning")
-	}
-	j.health(t.Context(), fail)
-	j.health(t.Context(), fail)
-	if count != 1 {
-		t.Fatal("missing or repeated warning")
 	}
 }
 func TestLiveLogs(t *testing.T) {

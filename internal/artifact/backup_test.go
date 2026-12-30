@@ -375,6 +375,33 @@ func TestBackupRejectsReplacedVault(t *testing.T) {
 	}
 }
 
+func TestCleanInterruptedBackup(t *testing.T) {
+	t.Parallel()
+	n := &node.Node{Home: t.TempDir()}
+	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(stamp)
+	recent := time.Now().UTC().Format(stamp)
+	obsolete := []string{"old-hub-" + old, "backups/.part-1", "backups/.drill-2", "backups/.deleting-" + old, "move-1", "final-2", "recover-3", "bundle-4"}
+	keep := []string{"old-hub-" + recent, "incoming-hub", "backups/" + recent, "backups/held", "vault"}
+	for _, p := range append(obsolete, keep...) {
+		if e := os.MkdirAll(n.Data(p), 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := cleanUp(n, true); e != nil {
+		t.Fatal(e)
+	}
+	for _, p := range obsolete {
+		if _, e := os.Stat(n.Data(p)); !os.IsNotExist(e) {
+			t.Fatal("stale", p)
+		}
+	}
+	for _, p := range keep {
+		if _, e := os.Stat(n.Data(p)); e != nil {
+			t.Fatal("lost", p)
+		}
+	}
+}
+
 func TestRecoverLostMoveTarget(t *testing.T) {
 	if !isolated(t) {
 		return

@@ -15,22 +15,53 @@ jobs:
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
       - run: git config --global user.name test && git config --global user.email test@example.com
-      - name: Format, vet, cross-build, and build test binary
+      - name: Format, vet, and build test binary
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
-          GOOS=darwin GOARCH=arm64 go vet ./...
-          GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/lynk
-          GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/lynk
           go build -o /tmp/lynk-test-bin ./cmd/lynk
       - name: Quick tests
         run: |
           start=$(date +%s)
           LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -short -vet=off -timeout 2m ./...
           took=$(($(date +%s) - start))
-          echo "quick tests took ${took}s (limit 50s)"
-          test "$took" -le 50
+          echo "quick tests took ${took}s (limit 45s)"
+          test "$took" -le 45
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: darwin, arch: arm64, vet: true }
+          - { os: linux, arch: arm64, vet: false }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: { CGO_ENABLED: "0" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
+          key: go-cross-${{ matrix.os }}-${{ matrix.arch }}-v1-${{ hashFiles('go.sum') }}
+      - name: Vet and build ${{ matrix.os }}/${{ matrix.arch }}
+        env:
+          GOCACHE: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
+        run: |
+          if [ "${{ matrix.vet }}" = "true" ]; then
+            GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go vet ./...
+          fi
+          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -o /dev/null ./cmd/lynk
   race:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            packages: ./internal/node ./internal/settings ./internal/artifact/store ./internal/artifact/web ./internal/cron ./internal/hook ./internal/work ./internal/runner ./internal/notify ./internal/project ./internal/machine
+          - shard: web
+            packages: ./internal/site ./internal/page ./internal/task ./internal/artifact
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env: { CGO_ENABLED: "1" }
@@ -38,16 +69,22 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
+      - uses: actions/cache@v4
+        id: race-cache
+        with:
+          path: /home/runner/.cache/go-race-${{ matrix.shard }}
+          key: go-race-${{ matrix.shard }}-v1-${{ hashFiles('go.sum') }}
       - run: git config --global user.name test && git config --global user.email test@example.com
       - name: Build test binary
         run: CGO_ENABLED=0 go build -o /tmp/lynk-test-bin ./cmd/lynk
-      - name: Race tests on concurrent packages
+      - name: Race tests (${{ matrix.shard }})
+        env:
+          GOCACHE: /home/runner/.cache/go-race-${{ matrix.shard }}
         run: |
+          limit=55
+          if [ "${{ steps.race-cache.outputs.cache-hit }}" != "true" ]; then limit=120; fi
           start=$(date +%s)
-          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -race -short -vet=off -timeout 2m \
-            ./internal/node ./internal/settings ./internal/artifact ./internal/artifact/store \
-            ./internal/cron ./internal/hook ./internal/work ./internal/task ./internal/runner \
-            ./internal/notify ./internal/page ./internal/project ./internal/site ./internal/machine
+          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -race -short -vet=off -timeout 2m ${{ matrix.packages }}
           took=$(($(date +%s) - start))
-          echo "race tests took ${took}s (limit 65s)"
-          test "$took" -le 65
+          echo "race (${{ matrix.shard }}) took ${took}s (limit ${limit}s)"
+          test "$took" -le "$limit"
