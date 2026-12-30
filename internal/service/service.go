@@ -26,6 +26,7 @@ type Unit struct {
 	Dir   string
 	Env   map[string]string
 	Log   string // file on macOS; Linux has the journal
+	Group bool   // stop the whole process group with the service
 }
 
 type State struct {
@@ -67,9 +68,9 @@ func Install(ctx context.Context, u Unit) error {
 	if !valid.MatchString(u.Name) || len(u.Argv) == 0 || !filepath.IsAbs(u.Argv[0]) || strings.ContainsAny(u.Dir+u.About, "\r\n") {
 		return errors.New("give the service a name and an absolute program path")
 	}
-	for k := range u.Env {
-		if !regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$").MatchString(k) {
-			return errors.New("invalid environment variable name")
+	for k, v := range u.Env {
+		if !regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$").MatchString(k) || strings.ContainsAny(v, "\r\n") {
+			return errors.New("invalid environment variable")
 		}
 	}
 	home, e := os.UserHomeDir()

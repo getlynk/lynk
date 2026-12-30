@@ -30,7 +30,10 @@ func render(u Unit, keys []string) string {
 		fmt.Fprintf(&b, "<key>%s</key>", k)
 		str(u.Env[k])
 	}
-	b.WriteString("</dict><key>KeepAlive</key><true/><key>RunAtLoad</key><true/><key>AbandonProcessGroup</key><true/>")
+	b.WriteString("</dict><key>KeepAlive</key><true/><key>RunAtLoad</key><true/>")
+	if !u.Group {
+		b.WriteString("<key>AbandonProcessGroup</key><true/>")
+	}
 	if u.Dir != "" {
 		b.WriteString("<key>WorkingDirectory</key>")
 		str(u.Dir)

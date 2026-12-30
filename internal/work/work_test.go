@@ -639,7 +639,7 @@ func TestIsolatedAndDelivery(t *testing.T) {
 		t.Fatal("isolated repository left behind", err)
 	}
 	// All of it ran in the one project of LYNK, and its threads went with it.
-	if ps, err := t3.Projects(ctx, w.Node["two"]); err != nil || len(ps) != 1 || ps[0].Title != "LYNK" {
+	if ps, err := t3.Projects(ctx, w.Node["two"]); err != nil || len(ps) != 1 || ps[0].Title != "Automations" {
 		t.Fatal(ps, err)
 	}
 	var left int

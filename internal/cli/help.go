@@ -110,7 +110,11 @@ func (c *Command) usage() string {
 		}
 	}
 	if c.Tail != "" {
-		said = append(said, "-- "+c.Tail)
+		if c.OptionalTail {
+			said = append(said, "[-- "+c.Tail+"]")
+		} else {
+			said = append(said, "-- "+c.Tail)
+		}
 	}
 	return strings.Join(said, " ")
 }

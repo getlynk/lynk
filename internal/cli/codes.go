@@ -73,6 +73,7 @@ var Codes = map[string]string{
 	"simulator_waiting":   "No Mac had room for the simulator in time.",
 	"site_backup":         "A site backup failed or is overdue.",
 	"site_disk":           "Site data could not be read.",
+	"site_ephemeral":      "The server on this port will stop when the current session ends.",
 	"site_location":       "Changing hosts requires a site move.",
 	"site_move":           "A site switch has not finished.",
 	"site_problem":        "A site failed, is unhealthy or is waiting.",

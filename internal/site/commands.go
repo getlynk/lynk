@@ -32,13 +32,18 @@ import (
 func Commands() []cli.Command {
 	var all []cli.Command
 	add := func(verb, summary string, args ...cli.Arg) {
-		all = append(all, cli.Command{Noun: "site", Verb: verb, Summary: summary, Args: args, Run: func(c *cli.Ctx) error {
+		cmd := cli.Command{Noun: "site", Verb: verb, Summary: summary, Args: args, Run: func(c *cli.Ctx) error {
 			err := onward(c, verb, run(c, verb))
 			if (verb == "move" || verb == "rm") && !c.Has("--gone") && errors.Is(err, node.ErrAway) {
 				return c.Gone("site", err)
 			}
 			return err
-		}})
+		}}
+		if verb == "publish" {
+			cmd.Tail = "COMMAND"
+			cmd.OptionalTail = true
+		}
+		all = append(all, cmd)
 	}
 	name, opt, yes, num := cli.Name, cli.Option, cli.Yes, cli.Count
 	wait := opt("--wait", "DURATION", "longest startup wait, such as 45m")
@@ -52,7 +57,7 @@ func Commands() []cli.Command {
 	drop := opt("--drop-data", "NAME", "leave this folder on disk without its old mount").Several()
 	skip := yes("--no-backup", "skip the backup before this upgrade")
 	options := []cli.Arg{drop, skip, exclude, opt("--service", "NAME", "web service"), num("--port", "port inside the container"), opt("--health", "PATH", "path to check"), opt("--data", "HOST:INSIDE[:ro]", "host folder").Several(), opt("--wait-for", "MOUNT", "required disk").Several(), to, backupDir, keep, opt("--before", "SERVICE:COMMAND", "run before a backup"), opt("--when", "SCHEDULE", "five cron fields"), pass, yes("--no-password", "remove the password"), host}
-	add("publish", "give a folder, repository or port an HTTPS address", append([]cli.Arg{name, wait, cli.Word("source", "FOLDER|PORT|OWNER/REPO[#REF]", "use ./owner/repo for a local folder").Maybe(), yes("--trust", "allow code from this repository"), opt("--dir", "PATH", "folder inside the repository"), opt("--on", "MACHINE", "where to run"), yes("--dry-run", "show the plan"), yes("--keep", "keep until removed"), days, yes("--public", "let anyone visit"), opt("--include", "FILE", "send an ignored file").Several(), opt("--compose", "FILE", "Compose file"), opt("--dockerfile", "FILE", "Dockerfile"), opt("--note", "TEXT", "version note")}, options...)...)
+	add("publish", "give a folder, repository or port an HTTPS address", append([]cli.Arg{name, wait, cli.Word("source", "FOLDER|PORT|OWNER/REPO[#REF]", "use ./owner/repo for a local folder").Maybe(), yes("--trust", "allow code from this repository"), opt("--dir", "PATH", "folder inside the repository, or working folder for -- COMMAND"), opt("--on", "MACHINE", "where to run"), yes("--dry-run", "show the plan"), yes("--keep", "keep until removed"), days, yes("--public", "let anyone visit"), opt("--include", "FILE", "send an ignored file").Several(), opt("--compose", "FILE", "Compose file"), opt("--dockerfile", "FILE", "Dockerfile"), opt("--note", "TEXT", "version note")}, options...)...)
 	add("list", "show sites and their addresses")
 	add("show", "explain a site", name)
 	add("tools", "review the lookups this app offers", name, opt("--allow", "TOOL", "allow the current description and input").Several(), opt("--deny", "TOOL", "remove a lookup").Several(), opt("--expect", "HASH", "allow only the declaration shown by tools --json"))
@@ -385,18 +390,21 @@ type request struct {
 	Space                                                        map[string]int64
 	Dir, Action, Name, By, Base, Spec, Dest, From, Copy, Service string
 	Version                                                      Version
+	Server                                                       *devServer `json:",omitempty"`
 	Data                                                         bool
 	Lines                                                        int
 }
 type response struct {
-	Tools  []Tool    `json:",omitempty"`
-	Base   *snapshot `json:",omitempty"`
-	Copies []savedCopy
-	Plan   *Plan
-	Files  map[string]string
-	Site   Site
-	State  State
-	Text   string
+	Tools    []Tool    `json:",omitempty"`
+	Base     *snapshot `json:",omitempty"`
+	Copies   []savedCopy
+	Plan     *Plan
+	Files    map[string]string
+	Site     Site
+	State    State
+	Text     string
+	Unit     string   `json:",omitempty"`
+	Warnings []string `json:",omitempty"`
 }
 
 func siteShow(name string) string { return "lynk site show " + name + " and lynk site logs " + name }
@@ -501,15 +509,11 @@ func run(c *cli.Ctx, verb string) error {
 			l.Part("sites", &told)
 			st := told[v.Name]
 			away := !ok || l.Away
-			label := st.State
-			if away {
-				label += " (away)"
-			}
-			rows = append(rows, object{"site": v, "address": Address(f, v), "state": st, "away": away})
-			c.Say("%s  %s  %s  %s", v.Name, Address(f, v), v.On, label)
 			if verb == "show" {
+				files, copies := fetchDetails(c, v, f.Data["sites/"+name+".yaml"], &st)
+				c.Say("%s  %s  %s  %s", v.Name, Address(f, v), v.On, siteLabel(st, away))
 				showPlan(c, describe(f, v))
-				showDetails(c, v, f.Data["sites/"+name+".yaml"], &st)
+				printDetails(c, v, st, files, copies)
 				if progress != nil {
 					st.Progress = progress
 				}
@@ -526,6 +530,9 @@ func run(c *cli.Ctx, verb string) error {
 				c.Set("state", st)
 				c.Set("site", v)
 				c.Say("%s\n%s", settings.Encode(vForDisplay(v)), settings.Encode(st))
+			} else {
+				rows = append(rows, object{"site": v, "address": Address(f, v), "state": st, "away": away})
+				c.Say("%s  %s  %s  %s", v.Name, Address(f, v), v.On, siteLabel(st, away))
 			}
 		}
 		if verb == "show" {
@@ -637,7 +644,7 @@ func run(c *cli.Ctx, verb string) error {
 		if !c.Has("source") || s.Repo != "" {
 			return publishRemote(c, f, s, q, pw)
 		}
-		p, src, err := plan(c, f, s, "")
+		p, src, srv, err := plan(c, f, s, "")
 		if err != nil {
 			return err
 		}
@@ -648,6 +655,7 @@ func run(c *cli.Ctx, verb string) error {
 		published = p
 		s = p.Site
 		q.Version = src.v
+		q.Server = srv
 		body := src.stream()
 		defer body.Close()
 		input = body
@@ -715,7 +723,15 @@ func run(c *cli.Ctx, verb string) error {
 		return err
 	}
 	if verb == "publish" {
+		if q.Server != nil && ans.Unit != q.Server.Unit {
+			return cli.Fix("update_needed", "LYNK on "+s.On+" is too old to manage a dev server command", "lynk admin update --all", true)
+		}
 		warnings := len(published.Warnings)
+		for _, w := range ans.Warnings {
+			if !slices.Contains(published.Warnings, w) {
+				published.Warnings = append(published.Warnings, w)
+			}
+		}
 		published.finish(ans)
 		for _, w := range published.Warnings[warnings:] {
 			c.Say("%s", w)
@@ -741,6 +757,16 @@ func run(c *cli.Ctx, verb string) error {
 	return nil
 }
 func vForDisplay(s Site) Site { s.Password, s.Salt = "", ""; return s }
+func siteLabel(st State, away bool) string {
+	label := st.State
+	if away {
+		label += " (away)"
+	}
+	if st.Text != "" && slices.Contains([]string{"unhealthy", "failed", "waiting"}, st.State) {
+		label += "  " + st.Text
+	}
+	return strings.TrimSpace(label)
+}
 func send(ctx context.Context, n *node.Node, to string, q request, body io.Reader) (ans response, err error) {
 	q.Knows = 1
 	b, err := json.Marshal(q)

@@ -242,6 +242,14 @@ func TestGateway(t *testing.T) {
 	if string(body) != "proxied /check" {
 		t.Fatalf("gateway proxy response %d", resp.StatusCode)
 	}
+	upstream.Close()
+	resp = ask()
+	defer resp.Body.Close()
+	body, e = io.ReadAll(resp.Body)
+	must(t, e)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "app is not answering") {
+		t.Fatalf("gateway down response %d: %q", resp.StatusCode, string(body))
+	}
 }
 
 func TestExpiryAndMount(t *testing.T) {

@@ -34,6 +34,10 @@ esac`), 0700); e != nil {
 	if !strings.Contains(string(b), `ExecStart=:"/a b" "100%%" "$HOME"`) || !strings.Contains(string(b), "KillMode=process") {
 		t.Fatal("bad unit")
 	}
+	grouped := render(Unit{Name: "site", Argv: []string{"/bin/sh", "-c", "true"}, Group: true}, nil)
+	if !strings.Contains(grouped, "KillMode=control-group") || !strings.Contains(grouped, "TimeoutStopSec=10") {
+		t.Fatal("bad grouped unit", grouped)
+	}
 	b, _ = os.ReadFile(h + "/calls")
 	if strings.Count(string(b), "restart") != 1 {
 		t.Fatal("restarted unchanged service")

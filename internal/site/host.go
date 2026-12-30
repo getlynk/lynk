@@ -1,6 +1,7 @@
 package site
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -37,12 +38,14 @@ type deployment struct {
 	Profiles                 []string `json:"profiles,omitempty"`
 	Version                  int
 	Root, Target, File, Slot string
+	Unit                     string `json:"unit,omitempty"`
 }
 type release struct {
 	Version
 	Left                                       []DataMount `json:"left,omitempty"`
 	Kind, To, Compose, Docker, Service, Health string
 	Inner                                      int
+	Server                                     *devServer `json:"server,omitempty"`
 }
 
 func read(path string, v any) error {
@@ -63,8 +66,9 @@ type manager struct {
 	lookups  map[string]int
 }
 type job struct {
-	omit    map[string]bool
-	skipped []string
+	omit     map[string]bool
+	skipped  []string
+	warnings []string
 	*manager
 	name, dir string
 	st        State
@@ -211,7 +215,14 @@ func (m *manager) handle(w http.ResponseWriter, r *http.Request) {
 			m.mu.Lock()
 			st := m.told[q.Name]
 			m.mu.Unlock()
-			node.Reply(w, response{Text: stepLog(st) + m.tail(r.Context(), q.Name, app.slot)})
+			var tail string
+			if app.slot.Unit != "" {
+				j := &job{manager: m, name: q.Name, dir: m.Data("sites", q.Name)}
+				tail = j.serverTail(r.Context(), app.slot.Unit)
+			} else {
+				tail = m.tail(r.Context(), q.Name, app.slot)
+			}
+			node.Reply(w, response{Text: stepLog(st) + tail})
 			return
 		case "stop":
 			app.cancel()
@@ -375,6 +386,9 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 	if q.Action == "files" {
 		r := j.record()
 		j.st.Undo = r.Stage != "" && r.Next == nil && r.Step != "live" && !r.Move
+		if old.Kind == "proxy" && active(old) && old.On == j.Name && j.live.Version == old.Version && !exists(j.path(journal)) && !exists(j.path("check-data")) && j.st.State != "building" && j.st.State != "starting" {
+			j.probeLive(ctx, old)
+		}
 		return response{Files: j.files(old), State: j.st}, nil
 	}
 	if q.Action == "env" || q.Action == "write-env" {
@@ -568,6 +582,12 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 				return ans, e
 			}
 			ans.Text += redact(j.Node, j.name, out)
+		} else if unit := j.managedUnit(); unit != "" {
+			out, e := unitLogs(ctx, unit, max(1, min(q.Lines, 1000)))
+			if e != nil {
+				return ans, e
+			}
+			ans.Text += redact(j.Node, j.name, out)
 		}
 		return ans, nil
 	case "publish", "rollback", "start", "set", "receive":
@@ -623,6 +643,7 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 			s.Service = v.Service
 			s.Inner = v.Inner
 			s.Health = v.Health
+			q.Server = v.Server
 		}
 		if q.Action == "set" && !active(s) {
 			err = j.setStopped(ctx, q, old, s)
@@ -699,6 +720,8 @@ func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, er
 	}
 	ans.Site = s
 	ans.State = j.st
+	ans.Unit = j.live.Unit
+	ans.Warnings = j.warnings
 	return
 }
 
@@ -710,6 +733,13 @@ func (j *job) stop(ctx context.Context) error {
 	}
 	if err := j.retire(ctx, j.live); err != nil {
 		return err
+	}
+	if j.live.Unit == "" {
+		if srv, ok := j.savedServer(); ok {
+			if err := removeUnit(ctx, srv.Unit); err != nil {
+				return err
+			}
+		}
 	}
 	os.Remove(j.path("live.json"))
 	j.live = deployment{}
@@ -728,7 +758,7 @@ func (j *job) remove(ctx context.Context, s Site, data bool) error {
 		}
 		return os.RemoveAll(j.dir)
 	}
-	for _, part := range []string{"versions", "runs", "state.json"} {
+	for _, part := range []string{"versions", "runs", "state.json", "server.json", "server.log"} {
 		if err := os.RemoveAll(j.path(part)); err != nil {
 			return err
 		}
@@ -777,7 +807,17 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 			if e := extract(r, filepath.Join(j.version(n), "source"), false); e != nil {
 				return e
 			}
-			return node.WriteJSON(filepath.Join(j.version(n), "version.json"), release{Version: q.Version, Kind: s.Kind, To: s.To, Compose: s.Compose, Docker: s.Docker, Service: s.Service, Health: s.Health, Inner: s.Inner})
+			var savedSrv *devServer
+			if q.Server != nil {
+				cp := *q.Server
+				cp.Unit = siteUnit(j.name)
+				savedSrv = &cp
+			} else if s.Kind == "proxy" && j.live.Unit != "" && j.live.Target == "http://"+s.To {
+				if prev, ok := j.savedServer(); ok {
+					savedSrv = &prev
+				}
+			}
+			return node.WriteJSON(filepath.Join(j.version(n), "version.json"), release{Version: q.Version, Kind: s.Kind, To: s.To, Compose: s.Compose, Docker: s.Docker, Service: s.Service, Health: s.Health, Inner: s.Inner, Server: savedSrv})
 		})
 		if err != nil {
 			os.RemoveAll(j.version(n))
@@ -793,6 +833,39 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 	old := j.live
 	d := deployment{Version: s.Version, Slot: "v" + strings.ToLower(rand.Text()[:10])}
 	q.Name = j.name
+	var srv devServer
+	managed := false
+	prevSrv, hadPrev := j.savedServer()
+	if s.Kind == "proxy" {
+		if q.Server != nil {
+			srv = *q.Server
+			srv.Unit = siteUnit(j.name)
+			managed = true
+		} else if q.Action == "rollback" {
+			managed = false
+		} else if q.Action != "publish" && hadPrev {
+			srv = prevSrv
+			managed = true
+		} else if q.Action == "publish" && hadPrev && old.Unit != "" && old.Target == "http://"+s.To {
+			if owner, ok := portInspector(ctx, proxyPort(*s)); ok && sameSiteUnit(owner.Unit, j.name) {
+				srv = prevSrv
+				managed = true
+			} else if st, e := lookUnit(ctx, old.Unit); e == nil && st.Running {
+				srv = prevSrv
+				managed = true
+			}
+		}
+		if q.Action == "publish" && !managed {
+			var warn string
+			warn, err = checkPortSession(ctx, j.name, proxyPort(*s))
+			if err != nil {
+				return err
+			}
+			if warn != "" {
+				j.warnings = append(j.warnings, warn)
+			}
+		}
+	}
 	u, err := j.checkUpgrade(ctx, q, *s, src, d.Slot)
 	if err != nil {
 		return err
@@ -802,6 +875,9 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 		d.Root = src
 	case "proxy":
 		d.Target = "http://" + s.To
+		if managed {
+			d.Unit = srv.Unit
+		}
 	default:
 		d.File = j.path("runs", d.Slot, "compose.json")
 		if err = j.step("Build", func() error { return build(ctx, j.Node, s, u.doc, &d) }); err != nil {
@@ -822,6 +898,7 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 	j.st.State = "starting"
 	shared := old.File != ""
 	attempted := false
+	serverTouched := false
 	paused := false
 	defer func() {
 		if err == nil || j.record().Next != nil {
@@ -841,7 +918,23 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 				j.tell()
 			}
 		}
-		if attempted {
+		if d.Unit != "" && serverTouched {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("dev server did not become ready on %s within %s (%w). Check site logs or allow more time with --wait", s.To, s.startupWait(), err)
+			}
+			if logs := j.serverTail(clean, d.Unit); logs != "" {
+				err = fmt.Errorf("%w\n%s", err, logs)
+				j.st.Steps = append(j.st.Steps, Step{Name: "Server logs", State: "failed", Start: time.Now(), End: time.Now(), Text: logs})
+				j.tell()
+			}
+			if old.Unit != "" && hadPrev {
+				if e := install(clean, prevSrv.serviceUnit(j)); e != nil {
+					err = errors.Join(err, e)
+				}
+			} else if e := removeUnit(clean, d.Unit); e != nil {
+				err = errors.Join(err, e)
+			}
+		} else if d.Unit == "" && attempted {
 			j.retire(clean, d)
 		} else if d.File != "" {
 			os.RemoveAll(filepath.Dir(d.File))
@@ -901,6 +994,22 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 			return err
 		}
 	}
+	if d.Unit != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.startupWait())
+		j.starting.Store(j.name, startingApp{cancel, d})
+		defer j.starting.Delete(j.name)
+		defer cancel()
+		err = j.step("Start", func() error {
+			attempted = true
+			touched, e := j.startServer(ctx, *s, old, srv, prevSrv, hadPrev, q.Action == "publish")
+			serverTouched = touched
+			return e
+		})
+		if err != nil {
+			return err
+		}
+	}
 	if err = j.step("Check", func() error {
 		return j.ready(ctx, *s, d)
 	}); err != nil {
@@ -953,6 +1062,11 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 		return err
 	}
 	j.live = d
+	if d.Unit != "" {
+		if e := node.WriteJSON(j.path("server.json"), srv); e != nil {
+			j.report(ctx, "publish", e)
+		}
+	}
 	if len(s.Data) > 0 {
 		if e := node.WriteJSON(j.path("folders.json"), s.Data); e != nil {
 			j.report(ctx, "original data", e)
@@ -971,10 +1085,21 @@ func (j *job) deploy(ctx context.Context, q request, s *Site, r io.Reader) (err 
 	} else if paused {
 		os.RemoveAll(filepath.Dir(old.File))
 	}
+	if old.Unit != "" && d.Unit == "" {
+		if e := j.retire(context.WithoutCancel(ctx), old); e != nil {
+			j.report(ctx, "retire", e)
+		}
+	}
+	if !managed && hadPrev {
+		_ = os.Remove(j.path("server.json"))
+	}
 	j.report(ctx, "publish", nil)
 	return nil
 }
 func (j *job) retire(ctx context.Context, d deployment) error {
+	if d.Unit != "" {
+		return removeUnit(ctx, d.Unit)
+	}
 	if d.File == "" {
 		return nil
 	}
@@ -1072,6 +1197,12 @@ func (s Site) waiting(end time.Time, err error) string {
 
 func (j *job) ready(ctx context.Context, s Site, d deployment) error {
 	end := s.deadline(ctx)
+	interval := time.Second
+	if d.Unit != "" {
+		interval = 250 * time.Millisecond
+	}
+	steady4xx := 0
+	var lastErr error
 	for attempt := 0; ; attempt++ {
 		var err error
 		if d.File != "" {
@@ -1080,23 +1211,65 @@ func (j *job) ready(ctx context.Context, s Site, d deployment) error {
 				return err
 			}
 		}
+		if d.Unit != "" {
+			st, e := lookUnit(ctx, d.Unit)
+			if e == nil {
+				if st.Failed {
+					return fmt.Errorf("dev server failed (%s)", cmp.Or(st.Why, "exited"))
+				}
+				if !st.Exists {
+					return errors.New("dev server service is missing")
+				}
+				if !st.Running && st.Restarts > 0 {
+					return fmt.Errorf("dev server stopped (%s)", cmp.Or(st.Why, "exited"))
+				}
+			}
+		}
 		if err == nil && containerized(s) && !owns(ctx, j.Node, d.ID, d.Target) {
 			err = errors.New("waiting for the web container port")
 		}
+		ans := 0
 		if err == nil {
-			_, err = check(ctx, s, d)
+			ans, err = check(ctx, s, d)
+			if err != nil && s.Kind == "proxy" {
+				err = dialHint(proxyPort(s), err)
+			}
 		}
-		if err != nil && attempt%10 == 0 && d.File != "" {
-			j.st.Text = s.waiting(end, err)
+		if err == nil && d.Unit != "" {
+			port := proxyPort(s)
+			if owner, ok := portInspector(ctx, port); ok && owner.Unit != "" && !sameSiteUnit(owner.Unit, j.name) {
+				return fmt.Errorf("port %d is answered by another process (%s), not %s", port, owner.Unit, d.Unit)
+			}
+		}
+		if d.Unit != "" && err != nil {
+			lastErr = err
+			if ans >= 400 {
+				steady4xx++
+				if steady4xx >= 3 {
+					return err
+				}
+			} else {
+				steady4xx = 0
+			}
+		}
+		if err != nil && (d.File != "" && attempt%10 == 0 || d.Unit != "" && attempt%20 == 0) {
+			if d.File != "" {
+				j.st.Text = s.waiting(end, err)
+			} else {
+				j.st.Text = fmt.Sprintf("Waiting for %s (%s left). %s", s.To, max(time.Duration(0), time.Until(end).Round(time.Second)), err)
+			}
 			j.tell()
 		}
-		if err == nil || d.File == "" || time.Now().After(end) {
+		if err == nil || d.File == "" && d.Unit == "" || time.Now().After(end) {
 			return err
 		}
 		select {
 		case <-ctx.Done():
+			if lastErr != nil {
+				return fmt.Errorf("%w: %v", ctx.Err(), lastErr)
+			}
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(interval):
 		}
 	}
 }
@@ -1192,6 +1365,15 @@ func (j *job) inspect(ctx context.Context, s Site) {
 			}
 			return
 		}
+		if s.Kind == "proxy" {
+			if srv, ok := j.savedServer(); ok {
+				if st, e := lookUnit(ctx, srv.Unit); e == nil && st.Exists {
+					if e := removeUnit(ctx, srv.Unit); e != nil {
+						j.report(ctx, "stop", e)
+					}
+				}
+			}
+		}
 		if len(s.Data) == 0 && s.Backup == nil && len(j.st.Before) == 0 && !s.Until.IsZero() && now.After(s.Until.AddDate(0, 0, 11)) {
 			if !now.After(s.Until.AddDate(0, 0, 14)) {
 				j.report(ctx, "expiry", errors.New("managed data will be removed on "+s.Until.AddDate(0, 0, 14).Format(time.DateOnly)))
@@ -1254,6 +1436,11 @@ func (j *job) inspect(ctx context.Context, s Site) {
 			}
 		}
 	}
+	if s.Kind == "proxy" && !needs && j.live.Unit != "" {
+		if st, e := lookUnit(ctx, j.live.Unit); e == nil && !st.Exists {
+			needs = true
+		}
+	}
 	if needs {
 		if now.Before(j.st.Retry) {
 			return
@@ -1271,8 +1458,20 @@ func (j *job) inspect(ctx context.Context, s Site) {
 	begin := time.Now()
 	j.st.Answer, err = check(ctx, s, j.live)
 	j.st.Took = int(time.Since(begin).Milliseconds())
+	if err == nil && j.live.Unit != "" {
+		port := proxyPort(s)
+		if owner, ok := portInspector(ctx, port); ok && owner.Unit != "" && !sameSiteUnit(owner.Unit, j.name) {
+			err = fmt.Errorf("port %d is answered by another process (%s), not %s", port, owner.Unit, j.live.Unit)
+		}
+	}
 	if err == nil {
 		err = j.listener(ctx, s)
+	}
+	if err != nil {
+		if s.Kind == "proxy" {
+			err = dialHint(proxyPort(s), err)
+		}
+		err = j.explainDown(ctx, s, err)
 	}
 	j.st.Checked = now
 	j.health(ctx, err)
@@ -1338,6 +1537,42 @@ func (j *job) diskError(err error) {
 		j.st.DiskError = true
 		j.tell()
 	}
+}
+func (j *job) probeLive(ctx context.Context, s Site) {
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	begin := time.Now()
+	ans, err := check(checkCtx, s, j.live)
+	took := int(time.Since(begin).Milliseconds())
+	if ctx.Err() != nil {
+		return
+	}
+	if err == nil && j.live.Unit != "" {
+		port := proxyPort(s)
+		if owner, ok := portInspector(checkCtx, port); ok && owner.Unit != "" && !sameSiteUnit(owner.Unit, j.name) {
+			err = fmt.Errorf("port %d is answered by another process (%s), not %s", port, owner.Unit, j.live.Unit)
+		}
+	}
+	if err == nil {
+		err = j.listener(checkCtx, s)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		err = j.explainDown(checkCtx, s, dialHint(proxyPort(s), err))
+	}
+	j.st.Answer = ans
+	j.st.Took = took
+	j.st.Checked = time.Now()
+	if err != nil {
+		j.st.State = "unhealthy"
+		j.st.Text = err.Error()
+	} else {
+		j.st.State = "live"
+		j.st.Text = ""
+	}
+	j.tell()
 }
 func (j *job) health(ctx context.Context, err error) {
 	j.diskError(err)

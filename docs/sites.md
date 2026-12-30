@@ -5,10 +5,13 @@ A site is anything with a web address: a folder with an index.html, an app with 
 ```sh
 lynk site publish shop ~/code/shop --dry-run   # what it will do: machine, files, containers, route
 lynk site publish shop ~/code/shop             # do it
-lynk site publish preview 3000                 # what listens on port 3000 here
+lynk site publish preview 3000 -- pnpm dev     # start a dev server under LYNK and publish port 3000
+lynk site publish preview 3000                 # what already listens on port 3000 here
 ```
 
 LYNK detects what the folder is, sends it to the machine that will run it, builds and starts it there, waits until it answers, and only then lets visitors in. If the new version does not answer, the old one stays. Publishing again under the same name is an update.
+
+With `-- COMMAND`, LYNK runs a foreground dev server as a user service (`lynk-site-NAME`) so it keeps running after your shell or agent session ends, restarts on crash, and stops automatically on the site's stop date or on `lynk site stop` / `rm`. Use `--dir PATH` for an existing folder on the target machine, bind `127.0.0.1` if the tool defaults to IPv6 only, and use `lynk site logs NAME` to read its output. For apps with several processes, publish one site per port, use one supervising command, or use Compose. Updating a managed dev server briefly restarts its service and restores the previous command if the new one fails. Publishing a bare port whose process runs inside an agent session is refused so a link does not go dead when the session ends. When a live site's server stops answering, its address shows a readable status page; stopped and expired sites close their listener.
 
 The page shows all of it for each site: the route from the address to the container, the steps of the last publish, the containers, logs, versions, keys, storage, and the files LYNK generated. For a failure, `lynk site fix NAME` sends an agent on the site machine or returns its T3 link.
 

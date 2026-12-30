@@ -16,7 +16,13 @@ func file(h, n string) string { return filepath.Join(h, ".config/systemd/user", 
 func render(u Unit, keys []string) string {
 	pct := func(s string) string { return strings.ReplaceAll(s, "%", "%%") }
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Unit]\nDescription=%s\n[Service]\nType=simple\nKillMode=process\nRestart=always\nRestartSec=4\n", pct(u.About))
+	kill := "process"
+	stop := ""
+	if u.Group {
+		kill = "control-group"
+		stop = "TimeoutStopSec=10\n"
+	}
+	fmt.Fprintf(&b, "[Unit]\nDescription=%s\n[Service]\nType=simple\nKillMode=%s\n%sRestart=always\nRestartSec=4\n", pct(u.About), kill, stop)
 	if u.Dir != "" {
 		fmt.Fprintf(&b, "WorkingDirectory=%s\n", pct(u.Dir))
 	}

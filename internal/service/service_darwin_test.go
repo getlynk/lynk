@@ -32,6 +32,10 @@ esac`), 0700); e != nil {
 	if e != nil || xml.Unmarshal(b, &plist) != nil || !strings.Contains(string(b), "AbandonProcessGroup") {
 		t.Fatal("invalid plist")
 	}
+	grouped := render(Unit{Name: "site", Argv: []string{"/bin/sh", "-c", "true"}, Group: true}, nil)
+	if strings.Contains(grouped, "AbandonProcessGroup") {
+		t.Fatal("grouped launch agent kept AbandonProcessGroup")
+	}
 	calls, _ := os.ReadFile(h + "/calls")
 	if strings.Count(string(calls), "bootstrap") != 1 || strings.Contains(string(calls), "bootout") {
 		t.Fatal("restarted an unchanged service")
