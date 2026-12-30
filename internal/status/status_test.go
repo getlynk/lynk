@@ -39,6 +39,8 @@ func TestInspect(t *testing.T) {
 		{"sleeping and stopped", `{"sites":{"stopped":{"state":"failed"}},"watched":[{"name":"queue","hidden":true}],"hooks":{"build":{"hook":"old","problem":"stale"}}}`, ""},
 		{"machine", `{"machine":{"disk":100,"disk_free":2,"problems":[{"what":"disk"},{"what":"reach portable"},{"what":"Docker engine","fix":true}]},"watched":[{"name":"queue"}],"projects":{"shop":{"behind":2,"ahead":1}}}`, "disk_full service_down doctor project_conflict"},
 		{"disk", `{"machine":{"disk":100,"disk_free":2,"problems":[{"what":"disk"},{"what":"temporary folder"},{"what":"disk /data"}]},"disk":{"disks":[{"mount":"/","level":"emergency"},{"mount":"/tmp","level":"emergency"},{"mount":"/data","level":"tight"}],"growth":{"days_left":6.5}},"agents":[{"key":"disk/main/home","thread":"test","finished":true,"do":"tell"},{"key":"disk/main/tmp","thread":"test2","finished":true,"do":"tell"}]}`, "disk_full disk_tmp_full disk_regrowth disk_tight"},
+		{"pool growth warning", `{"disk":{"disks":[{"mount":"/","level":"fine","growth":{"days_left":30}},{"mount":"/data","level":"fine","growth":{"days_left":10}}]}}`, "disk_regrowth"},
+		{"pool growth fine", `{"disk":{"disks":[{"mount":"/","level":"fine","growth":{"days_left":30}},{"mount":"/data","level":"fine","growth":{"days_left":20}}]}}`, ""},
 		{"temporary pressure", `{"machine":{"problems":[{"what":"disk"}]},"disk":{"disks":[{"mount":"/tmp","level":"tight"}],"growth":{"days_left":7}}}`, "disk_tight"},
 		{"hub conflict", `{"machine":{"problems":[{"what":"hub conflict"},{"what":"hub paused"}]},"move_problem":"in progress"}`, "hub_conflict"},
 		{"paused", `{"machine":{"problems":[{"what":"hub paused"}]}}`, "hub_paused"},

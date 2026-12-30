@@ -323,6 +323,7 @@ func (r *Report) machine(name string, l node.Look, online map[string]node.Look) 
 	clean := "lynk disk clean --dry-run --on " + name
 	if hasDisk {
 		show := "lynk disk show " + name
+		anyPerDiskGrowth := false
 		for i, d := range dt.Disks {
 			kind := "data"
 			if d.Mount == "/tmp" {
@@ -332,11 +333,13 @@ func (r *Report) machine(name string, l node.Look, online map[string]node.Look) 
 			}
 			switch d.Level {
 			case "emergency":
-				code, about := "disk_full", d.Mount+" is nearly full"
+				code, about, cmd := "disk_full", d.Mount+" is nearly full", clean
 				if kind == "tmp" {
 					code, about = "disk_tmp_full", "temporary folder nearly full"
+				} else if kind == "data" {
+					cmd = show
 				}
-				r.add(code, "error", name, about, clean, false).agent(l, "", "disk/"+name+"/"+kind, "lynk disk fix "+name)
+				r.add(code, "error", name, about, cmd, false).agent(l, "", "disk/"+name+"/"+kind, "lynk disk fix "+name)
 			case "tight":
 				about := d.Mount + " is getting low on free space"
 				if kind == "tmp" {
@@ -344,9 +347,21 @@ func (r *Report) machine(name string, l node.Look, online map[string]node.Look) 
 				}
 				r.add("disk_tight", "warning", name, about, show, false)
 			}
+			if d.Growth != nil {
+				anyPerDiskGrowth = true
+				if kind != "tmp" && d.Growth.DaysLeft != nil && *d.Growth.DaysLeft < disk.RegrowthDays(kind) {
+					about := fmt.Sprintf("free space projected to hit floor in %.1f days", *d.Growth.DaysLeft)
+					if kind == "data" {
+						about = fmt.Sprintf("%s free space projected to hit floor in %.1f days", d.Mount, *d.Growth.DaysLeft)
+					}
+					r.add("disk_regrowth", "warning", name, about, show, false)
+				}
+			}
 		}
-		if days := dt.Growth.DaysLeft; days != nil && *days < 7 {
-			r.add("disk_regrowth", "warning", name, fmt.Sprintf("free space projected to hit floor in %.1f days", *days), show, false)
+		if !anyPerDiskGrowth {
+			if days := dt.Growth.DaysLeft; days != nil && *days < 7 {
+				r.add("disk_regrowth", "warning", name, fmt.Sprintf("free space projected to hit floor in %.1f days", *days), show, false)
+			}
 		}
 	} else if full {
 		r.add("disk_full", "error", name, "disk nearly full", clean, false)

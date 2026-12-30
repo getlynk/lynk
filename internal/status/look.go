@@ -172,9 +172,27 @@ func (l looker) disks(v *view) error {
 			d := t.Disks[0]
 			x.State, x.Text = capital(d.Level), space(d.Free, d.Total)
 			x.Bad = slices.ContainsFunc(t.Disks, bad)
+			anyPerDiskGrowth := false
+			for i, dd := range t.Disks {
+				if dd.Growth == nil {
+					continue
+				}
+				anyPerDiskGrowth = true
+				kind := "home"
+				if dd.Mount == "/tmp" {
+					kind = "tmpfs"
+				} else if i > 0 {
+					kind = "data"
+				}
+				if kind != "tmpfs" && dd.Growth.DaysLeft != nil && *dd.Growth.DaysLeft < disk.RegrowthDays(kind) {
+					x.Bad = true
+				}
+			}
 			if days := t.Growth.DaysLeft; days != nil && *days < 14 {
 				x.Text += fmt.Sprintf(", %.1f days to the floor", *days)
-				x.Bad = x.Bad || *days < 7
+				if !anyPerDiskGrowth {
+					x.Bad = x.Bad || *days < 7
+				}
 			}
 		} else {
 			var f machine.Facts
@@ -209,8 +227,18 @@ func (l looker) disks(v *view) error {
 		return nil
 	}
 	var disks, categories []row
-	for _, d := range t.Disks {
-		disks = append(disks, row{Title: d.Mount, Text: space(d.Free, d.Total) + ", " + diskSize(d.Reserved) + " reserved", State: capital(d.Level), Bad: bad(d)})
+	for i, d := range t.Disks {
+		text := space(d.Free, d.Total) + ", " + diskSize(d.Reserved) + " reserved"
+		isBad := bad(d)
+		if d.Mount != "/tmp" && d.Growth != nil && d.Growth.DaysLeft != nil {
+			limit := disk.RegrowthDays("home")
+			if i > 0 {
+				limit = disk.RegrowthDays("data")
+				text += fmt.Sprintf(", %.1f days to the floor", *d.Growth.DaysLeft)
+			}
+			isBad = isBad || *d.Growth.DaysLeft < limit
+		}
+		disks = append(disks, row{Title: d.Mount, Text: text, State: capital(d.Level), Bad: isBad})
 	}
 	v.Add("Disks", disks)
 	for _, c := range t.Breakdown {

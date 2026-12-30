@@ -64,6 +64,7 @@ type DiskInfo struct {
 	Snapshots []string   `json:"snapshots,omitempty"`
 	Partial   bool       `json:"partial,omitempty"`
 	Notes     []string   `json:"notes,omitempty"`
+	Growth    *Growth    `json:"growth,omitempty"`
 }
 type Growth struct {
 	D1       *int64   `json:"d1,omitempty"`
@@ -121,6 +122,34 @@ func KeptPath(home, p string, keep []string) bool {
 	}
 	return false
 }
+func diskKind(i int, mount string) string {
+	switch {
+	case i == 0:
+		return "home"
+	case mount == "/tmp":
+		return "tmpfs"
+	default:
+		return "data"
+	}
+}
+func RegrowthDays(kind string) float64 {
+	if kind == "data" {
+		return 14
+	}
+	return 7
+}
+func roundGrowth(g *Growth) {
+	for _, p := range []**int64{&g.D1, &g.D7, &g.D28} {
+		if *p != nil {
+			v := rounded(**p)
+			*p = &v
+		}
+	}
+	if g.DaysLeft != nil {
+		days := math.Round(*g.DaysLeft*10) / 10
+		g.DaysLeft = &days
+	}
+}
 func rounded(v int64) int64 { return (v/1e8 + (v%1e8)/5e7) * 1e8 }
 func RoundTold(t Told) Told {
 	t.Disks = slices.Clone(t.Disks[:min(len(t.Disks), 12)])
@@ -131,6 +160,11 @@ func RoundTold(t Told) Told {
 		d.Snapshots = nil
 		for _, p := range []*int64{&d.Total, &d.Used, &d.Free, &d.Reserved, &d.Shared, &d.Unseen} {
 			*p = rounded(*p)
+		}
+		if d.Growth != nil {
+			g := *d.Growth
+			roundGrowth(&g)
+			d.Growth = &g
 		}
 	}
 	t.Breakdown = slices.Clone(t.Breakdown[:min(12, len(t.Breakdown))])
@@ -145,23 +179,20 @@ func RoundTold(t Told) Told {
 	for i := range t.Daily {
 		t.Daily[i] = rounded(t.Daily[i])
 	}
-	g := &t.Growth
-	for _, p := range []**int64{&g.D1, &g.D7, &g.D28} {
-		if *p != nil {
-			v := rounded(**p)
-			*p = &v
-		}
-	}
-	if g.DaysLeft != nil {
-		days := math.Round(*g.DaysLeft*10) / 10
-		g.DaysLeft = &days
-	}
+	roundGrowth(&t.Growth)
 	for {
 		b, _ := json.Marshal(t)
 		if len(b) < 4000 {
 			return t
 		}
 		switch {
+		case slices.ContainsFunc(t.Disks, func(d DiskInfo) bool { return d.Growth != nil }):
+			for i := len(t.Disks) - 1; i >= 0; i-- {
+				if t.Disks[i].Growth != nil {
+					t.Disks[i].Growth = nil
+					break
+				}
+			}
 		case len(t.Disks) > 1:
 			t.Disks = t.Disks[:len(t.Disks)-1]
 		case len(t.Breakdown) > 0:
@@ -198,6 +229,9 @@ func Policy(m settings.Machine, total, available int64, kind string) Thresholds 
 		p.Tight = total / 5
 		p.Floor = total / 10
 	case "data":
+		p.Watch = min(150*gb, total*15/100)
+		p.Tight = min(100*gb, total/10)
+		p.Floor = min(50*gb, total/20)
 	default:
 		if total >= 200*gb {
 			p.Watch = min(100*gb, max(60*gb, p.Watch))
