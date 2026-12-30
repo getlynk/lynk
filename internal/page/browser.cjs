@@ -498,6 +498,21 @@ async function walk(browser, width) {
     await page.keyboard.press('Enter');
     await page.locator('.view iframe').first().waitFor();
     await shot('viewer');
+    if (browser.browserType().name() === 'chromium') {
+      // A phone may draw its clock or camera over the sides of the page: no button may be under them.
+      const [full, left, right] = width < 720 ? [466, 0, 84] : [width, 50, 84]; // 466: a folded iPhone Duo
+      const { height } = page.viewportSize();
+      const cdp = await page.context().newCDPSession(page);
+      await page.setViewportSize({ width: full, height });
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left, bottom: 0, right } });
+      await shot('viewer-sides');
+      for (const b of await page.locator('.view header button:visible' + (width < 720 ? '' : ', .side button:visible')).all()) {
+        const at = await b.boundingBox();
+        assert(at.x >= left && at.x + at.width <= full - right, tag + ' covered: ' + (await b.getAttribute('aria-label')));
+      }
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, bottom: 0, right: 0 } });
+      await page.setViewportSize({ width, height });
+    }
     await page.locator('[data-panel="history"]').first().click();
     await shot('history');
     await page.reload();
