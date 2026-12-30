@@ -336,7 +336,7 @@ func TestTidy(t *testing.T) {
 	if _, e := db.Exec(`alter table projection_projects add column archived_at;
 insert into projection_projects(project_id,workspace_root) values ('desk',?),('old',?),('busy',?),('own',?),('near',?);
 insert into `+threads+` values ('b','','{}','busy',null,null);
-insert into `+runs+` values ('b','running','2026-01-02T03:04:05Z');`, desk, old, busy, n.Data("threads"), n.Data("work", "source")); e != nil {
+insert into `+runs+`(thread_id,status,requested_at) values ('b','running','2026-01-02T03:04:05Z');`, desk, old, busy, n.Data("threads"), n.Data("work", "source")); e != nil {
 		t.Fatal(e)
 	}
 	p := n.Home + "/.t3/bin/t3"
@@ -381,7 +381,7 @@ func TestInside(t *testing.T) {
 			payload["lineage"] = script{"rootThreadId": root, "relationshipToParent": "subagent"}
 		}
 		b, _ := json.Marshal(payload)
-		if _, e := db.Exec("delete from "+runs+" where thread_id=?1; delete from "+threads+" where thread_id=?1; insert into "+threads+" values (?1,'',?2,'p',null,?3); insert into "+runs+" values (?1,?4,'2026-01-02T03:04:05Z')", id, string(b), deleted, status); e != nil {
+		if _, e := db.Exec("delete from "+runs+" where thread_id=?1; delete from "+threads+" where thread_id=?1; insert into "+threads+" values (?1,'',?2,'p',null,?3); insert into "+runs+"(thread_id,status,requested_at) values (?1,?4,'2026-01-02T03:04:05Z')", id, string(b), deleted, status); e != nil {
 			t.Fatal(e)
 		}
 	}
