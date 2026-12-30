@@ -408,6 +408,10 @@ func TestServerSnapshot(t *testing.T) {
 	if len(s.Can) > 0 {
 		t.Fatal("can stop LYNK")
 	}
+	phone := instance{Server: Server{Name: "lab-lynk", Kind: "simulator", Command: "com.apple.CoreSimulator.SimRuntime.iOS-27-3"}}
+	if phone.capabilities(n, false); !slices.Equal(phone.Can, []string{"stop", "open"}) {
+		t.Fatal("a simulator named after LYNK can't be used", phone.Can)
+	}
 	s.At = time.Now().Add(-15 * 24 * time.Hour)
 	must(t, node.WriteJSON(n.State("servers.json"), []instance{s}))
 	if list, e := history(n); e != nil || len(list) != 0 {
