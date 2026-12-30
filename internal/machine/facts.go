@@ -3,6 +3,7 @@ package machine
 import (
 	"cmp"
 	"context"
+	"errors"
 	"github.com/getlynk/lynk/internal/docker"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/t3"
@@ -20,6 +21,12 @@ import (
 )
 
 func probe(ctx context.Context, args ...string) (string, bool) {
+	s, e := ask(ctx, args...)
+	return s, e == nil
+}
+
+// ask is a probe that also says why it has no answer.
+func ask(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
@@ -29,7 +36,10 @@ func probe(ctx context.Context, args ...string) (string, bool) {
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	cmd.WaitDelay = time.Second
 	b, e := cmd.Output()
-	return strings.TrimSpace(string(b)), e == nil
+	if e != nil && ctx.Err() != nil && !errors.Is(e, exec.ErrNotFound) {
+		e = ctx.Err()
+	}
+	return strings.TrimSpace(string(b)), e
 }
 func num(s string) int64       { i, _ := strconv.ParseInt(s, 10, 64); return i }
 func decimal(s string) float64 { v, _ := strconv.ParseFloat(s, 64); return v }
@@ -151,14 +161,27 @@ func dockerTool(ctx context.Context, n *node.Node) Tool {
 	}
 	return Tool{OK: true, Version: versionRE.FindString(s)}
 }
-func tools(ctx context.Context, n *node.Node) map[string]Tool {
-	out := map[string]Tool{}
+
+// tools is not sure when one did not answer. A busy machine is slow, but it still has what it had.
+func tools(ctx context.Context, n *node.Node, last map[string]Tool) (out map[string]Tool, sure bool) {
+	out, sure = map[string]Tool{}, true
+	silent := func(k string) {
+		sure = false
+		if out[k] = last[k]; !out[k].OK {
+			out[k] = Tool{Why: "It did not answer. LYNK asks again in a minute"}
+		}
+	}
+	late := func(e error) bool { return errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) }
 	check := func(k, why string, args ...string) {
-		s, ok := probe(ctx, args...)
-		if ok {
+		s, e := ask(ctx, args...)
+		if late(e) {
+			silent(k)
+			return
+		}
+		if e == nil {
 			why = ""
 		}
-		out[k] = Tool{ok, versionRE.FindString(s), why}
+		out[k] = Tool{e == nil, versionRE.FindString(s), why}
 	}
 	for _, k := range []string{"git", "gh", "tailscale", "codex", "claude", "gemini", "node", "go", "pnpm", "uv", "bun"} {
 		if k == "git" && !gitAvailable(ctx) {
@@ -173,9 +196,11 @@ func tools(ctx context.Context, n *node.Node) map[string]Tool {
 	}
 	if runtime.GOOS == "darwin" {
 		check("xcode", "Install Xcode and open it once", "xcodebuild", "-version")
-		devices, ok := probe(ctx, "xcrun", "simctl", "list", "devices", "available")
-		if v := iosRuntime(devices); ok && v != "" {
+		devices, e := ask(ctx, "xcrun", "simctl", "list", "devices", "available")
+		if v := iosRuntime(devices); e == nil && v != "" {
 			out["simulators"] = Tool{OK: true, Version: v}
+		} else if late(e) || e != nil && out["xcode"].OK { // with Xcode there, it can fail while the Mac is busy
+			silent("simulators")
 		} else {
 			out["simulators"] = Tool{Why: "Install an iOS runtime and create a device in Xcode"}
 		}
@@ -195,7 +220,7 @@ func tools(ctx context.Context, n *node.Node) map[string]Tool {
 	}
 	check("android", "Install Android SDK platform tools", adb, "version")
 	out["docker"] = dockerTool(ctx, n)
-	return out
+	return out, sure
 }
 
 type sampler struct {
@@ -213,9 +238,12 @@ func (s *sampler) sample(ctx context.Context, n *node.Node) Facts {
 	slow := time.Since(s.slow) > 5*time.Minute
 	s.system(ctx, &f, slow)
 	if slow {
-		f.Tools = tools(ctx, n)
+		var sure bool
+		f.Tools, sure = tools(ctx, n, f.Tools)
 		f.T3, _ = t3.Look(ctx, n)
-		s.slow = time.Now()
+		if s.slow = time.Now(); !sure {
+			s.slow = s.slow.Add(-4 * time.Minute)
+		}
 	}
 	f.Programs = programs(ctx, n)
 	f.Threads, _ = t3.Threads(ctx, n)
