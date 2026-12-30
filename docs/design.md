@@ -12,7 +12,7 @@ One Go program, `lynk`, on every machine.
 - **Every button runs a command.** The page calls the same command an agent would, through `POST /api/run`. There is no second API for actions.
 - **Nothing hidden.** What LYNK detects, decides and generates can be shown: why this machine, which route, which container, which file.
 - `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, simulator, site, artifact, cron, hook, work, task, posthog, runner, machine, disk, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
-- **T3's list of projects is the person's.** LYNK puts two things there: the owner's checkouts from `projects/`, and one project of its own, `Automations`, for all that it starts elsewhere. Only `internal/t3` can register one. Any other folder that T3 needs is archived, so that the list does not show it.
+- **T3's list of projects is the person's.** LYNK puts two things there: the owner's checkouts from `projects/`, and one project of its own, `Automations`, for all that it starts elsewhere. Its folder has the same Git origin on every machine, an address that leads nowhere, so T3 shows one row for all of them. Only `internal/t3` can register one. Any other folder that T3 needs is archived, so that the list does not show it.
 - No Python. The page is plain JavaScript without a build step. No owner names, addresses or projects in the code; tests use made-up ones.
 - Simple code. Few packages, few dependencies, comments only for what is surprising. Plain English in every message, and say what to do next.
 
