@@ -537,10 +537,19 @@ function diskPage(m) {
     'Last clean': diskTime(d.last),
     'Next clean': diskTime(d.next),
   }) +
-    section('Disks', join((d.disks || []).map(x =>
-      line(x.mount, `${diskSize(x.free)} free of ${diskSize(x.total)} · ${diskSize(x.reserved || 0)} reserved · ${cap(x.level || 'unknown')}`, '', hot(x.level)) +
-      meter(x.total ? 1 - x.free / x.total : 0, hot(x.level))
-    ))) +
+    section('Disks', join((d.disks || []).map((x, i) => {
+      const days = x.mount !== '/tmp' ? x.growth?.days_left : null;
+      const limit = i > 0 ? 14 : 7;
+      const warn = hot(x.level) || (days != null && days < limit);
+      const detail = [
+        `${diskSize(x.free)} free of ${diskSize(x.total)}`,
+        `${diskSize(x.reserved || 0)} reserved`,
+        i > 0 && days != null && `${days} days to floor`,
+        cap(x.level || 'unknown'),
+      ].filter(Boolean).join(' · ');
+      return line(x.mount, detail, '', warn) +
+        meter(x.total ? 1 - x.free / x.total : 0, warn);
+    }))) +
     freeHistory(d.daily) +
     breakdown(d, primary) +
     section('Growing lately', join((d.growers || []).map(c => line(categoryName(c.category), change(c.delta))))) +

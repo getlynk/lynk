@@ -292,35 +292,77 @@ func TestDue(t *testing.T) {
 	if night, _, _ := Due(State{Next: wantNext}, wantNext.Add(time.Minute), true, 100, "fine"); !night {
 		t.Fatal("expected nightly run after scheduled 03:00")
 	}
+	for _, tc := range []struct {
+		name string
+		st   State
+		at   time.Time
+		want bool
+	}{
+		{"fine recent", State{Looked: now.Add(-time.Hour), Next: wantNext}, now, false},
+		{"fine 6h", State{Looked: now.Add(-slowInterval), Next: wantNext}, now, true},
+		{"fast 1h", State{Looked: now.Add(-time.Hour), Next: wantNext, Fast: true}, now, true},
+		{"nightly due", State{Looked: now.Add(-time.Hour), Next: now}, now, true},
+		{"frozen at 03:00", State{Looked: now.Add(-time.Hour), Next: now, Freeze: []string{"08:00-10:00 UTC"}}, now, false},
+		{"wake catch up", State{Looked: now.Add(-time.Hour), Next: missed, WakeAt: now.Add(-15 * time.Minute)}, now, true},
+		{"clock back", State{Looked: now.Add(time.Hour), Next: wantNext}, now, true},
+	} {
+		t.Run("look/"+tc.name, func(t *testing.T) {
+			if got := lookDue(tc.st, tc.at); got != tc.want {
+				t.Fatalf("lookDue = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	d6, d10, d20 := 6.0, 10.0, 20.0
+	for _, tc := range []struct {
+		name string
+		ds   []DiskInfo
+		want bool
+	}{
+		{"all fine", []DiskInfo{{Mount: "/", Level: "fine"}, {Mount: "/data", Level: "fine", Growth: &Growth{DaysLeft: &d20}}}, false},
+		{"tmp watch", []DiskInfo{{Mount: "/", Level: "fine"}, {Mount: "/tmp", Level: "watch"}}, true},
+		{"home regrowth", []DiskInfo{{Mount: "/", Level: "fine", Growth: &Growth{DaysLeft: &d6}}}, true},
+		{"data regrowth", []DiskInfo{{Mount: "/", Level: "fine"}, {Mount: "/data", Level: "fine", Growth: &Growth{DaysLeft: &d10}}}, true},
+		{"data slow", []DiskInfo{{Mount: "/", Level: "fine"}, {Mount: "/data", Level: "fine", Growth: &Growth{DaysLeft: &d20}}}, false},
+	} {
+		t.Run("fast/"+tc.name, func(t *testing.T) {
+			if got := needsFast(tc.ds); got != tc.want {
+				t.Fatalf("needsFast = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 func TestGrowth(t *testing.T) {
 	now := time.Now()
-	var s []Sample
-	for h := 168; h >= 0; h-- {
-		used := int64(0)
-		if h < 12 {
-			used = 24 * gb
-		}
-		s = append(s, Sample{At: now.Add(-time.Duration(h) * time.Hour), Total: 200 * gb, Available: 100 * gb, Used: used})
-	}
-	g := ComputeGrowth(s, now, 0)
-	if g.DaysLeft == nil || *g.DaysLeft < 25 {
-		t.Fatal("one short spike set the rate", g)
-	}
-	for i := range s {
-		h := len(s) - 1 - i
-		if h <= 24 {
-			s[i].Used = int64(24-h) * gb
-		}
-	}
-	g = ComputeGrowth(s, now, 0)
-	if g.DaysLeft == nil || *g.DaysLeft > 5 {
-		t.Fatal("sustained growth missed", g)
-	}
-	s[len(s)-1].Total *= 2
-	g = ComputeGrowth(s, now, 0)
-	if !g.Resized || g.DaysLeft != nil {
-		t.Fatal(g)
+	for _, step := range []int{1, 6} {
+		t.Run(fmt.Sprintf("%dh", step), func(t *testing.T) {
+			var s []Sample
+			for h := 168; h >= 0; h -= step {
+				used := int64(0)
+				if h < 12 {
+					used = 24 * gb
+				}
+				s = append(s, Sample{At: now.Add(-time.Duration(h) * time.Hour), Total: 200 * gb, Available: 100 * gb, Used: used})
+			}
+			g := ComputeGrowth(s, now, 0)
+			if g.DaysLeft == nil || *g.DaysLeft < 25 {
+				t.Fatal("one short spike set the rate", g)
+			}
+			for i := range s {
+				h := (len(s) - 1 - i) * step
+				if h <= 24 {
+					s[i].Used = int64(24-h) * gb
+				}
+			}
+			g = ComputeGrowth(s, now, 0)
+			if g.DaysLeft == nil || *g.DaysLeft > 5 {
+				t.Fatal("sustained growth missed", g)
+			}
+			s[len(s)-1].Total *= 2
+			g = ComputeGrowth(s, now, 0)
+			if !g.Resized || g.DaysLeft != nil {
+				t.Fatal(g)
+			}
+		})
 	}
 }
 func TestHardlinksAndHistory(t *testing.T) {
@@ -348,8 +390,18 @@ func TestHardlinksAndHistory(t *testing.T) {
 	if h := history(n); len(h) != 3 || h[len(h)-1].Marker != "before" {
 		t.Fatal(h)
 	}
-	if _, pts := trends(n, DiskInfo{Mount: "/", Total: 100 * gb, Free: 80 * gb}, now); len(pts) == 0 || pts[len(pts)-1] != 80*gb {
+	if _, pts := trends(n, DiskInfo{Mount: "/", Total: 100 * gb, Free: 80 * gb}, "home", now); len(pts) == 0 || pts[len(pts)-1] != 80*gb {
 		t.Fatalf("expected available bytes in daily chart, got %v", pts)
+	}
+	for h := 168; h >= 0; h -= 6 {
+		used := int64(1500*gb) + int64(168-h)*gb/2
+		avail := 1900*gb - used
+		must(t, record(n, now.Add(-time.Duration(h)*time.Hour), []DiskInfo{{Mount: "/data", Total: 1900 * gb, Free: avail, Used: used}}, ""))
+	}
+	ds := []DiskInfo{{Mount: "/", Total: 100 * gb, Free: 80 * gb}, {Mount: "/data", Total: 1900 * gb, Free: 316 * gb}}
+	sum := summarize(n, State{}, now, ds)
+	if sum.Disks[1].Growth == nil || sum.Disks[1].Growth.DaysLeft == nil {
+		t.Fatalf("expected per-disk growth for /data, got %+v", sum.Disks[1])
 	}
 	snap := ScanSnapshot{At: now, Breakdown: []Category{{Name: "go", Bytes: gb}, {Name: "cannot-look-inside", Bytes: 2 * gb}}}
 	if got := TopGrowers(ScanSnapshot{}, snap); len(got) != 1 || got[0].Name != "go" {
@@ -380,6 +432,24 @@ func TestSummaryAndPolicy(t *testing.T) {
 	}
 	if p := Policy(settings.Machine{Disk: &settings.Disk{FloorGB: 900}}, 500*gb, 100*gb, "home"); p.Floor != 250*gb {
 		t.Fatalf("floor_gb not capped at 50%%: %+v", p)
+	}
+	pool := Policy(settings.Machine{Disk: &settings.Disk{WarnGB: 400, FloorGB: 300}}, 1900*gb, 307*gb, "data")
+	if pool.Watch != 150*gb || pool.Tight != 100*gb || pool.Floor != 50*gb || pool.Level != "fine" {
+		t.Fatalf("wrong storage pool policy: %+v", pool)
+	}
+	if p := Policy(settings.Machine{}, 1900*gb, 90*gb, "data"); p.Level != "tight" {
+		t.Fatalf("expected tight pool at 90 GB, got %+v", p)
+	}
+	if p := Policy(settings.Machine{}, 1900*gb, 40*gb, "data"); p.Level != "emergency" || p.Moderate {
+		t.Fatalf("expected non-moderate emergency pool at 40 GB, got %+v", p)
+	}
+	if p := Policy(settings.Machine{}, 200*gb, 150*gb, "data"); p.Watch != 30*gb || p.Tight != 20*gb || p.Floor != 10*gb {
+		t.Fatalf("expected percentage limits on small data disk, got %+v", p)
+	}
+	rate, days := int64(123456789), 12.34
+	roundedTold := RoundTold(Told{Disks: []DiskInfo{{Mount: "/", Total: 100 * gb, Free: 50 * gb}, {Mount: "/data", Total: 1900 * gb, Free: 300 * gb, Growth: &Growth{D7: &rate, DaysLeft: &days}}}})
+	if roundedTold.Disks[1].Growth == nil || *roundedTold.Disks[1].Growth.D7 != 1e8 || *roundedTold.Disks[1].Growth.DaysLeft != 12.3 {
+		t.Fatalf("per-disk growth not rounded: %+v", roundedTold.Disks[1].Growth)
 	}
 }
 

@@ -161,8 +161,12 @@ func show(c *cli.Ctx) error {
 	if s.Away {
 		c.Say("Away. Showing the last report")
 	}
-	for _, d := range s.Disks {
-		c.Say("%s  %.1f GB free of %.1f GB, %.1f GB reserved (%s)", d.Mount, float64(d.Free)/gb, float64(d.Total)/gb, float64(d.Reserved)/gb, d.Level)
+	for i, d := range s.Disks {
+		extra := ""
+		if i > 0 && d.Growth != nil && d.Growth.DaysLeft != nil {
+			extra = fmt.Sprintf(", %.1f days to floor", *d.Growth.DaysLeft)
+		}
+		c.Say("%s  %.1f GB free of %.1f GB, %.1f GB reserved (%s)%s", d.Mount, float64(d.Free)/gb, float64(d.Total)/gb, float64(d.Reserved)/gb, d.Level, extra)
 		for _, v := range d.Breakdown {
 			c.Say("  %-24s %.1f GB", v.Name, float64(v.Bytes)/gb)
 		}

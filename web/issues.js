@@ -235,12 +235,15 @@ const stories = {
     text: sentence(fix.about) || freeSpace(host),
     acts: [previewDisk(host)],
   }),
-  disk_regrowth: ({ host, fix }) => ({
-    title: host + ' is filling up quickly',
-    to: 'disk:' + host,
-    text: sentence(fix.about),
-    acts: [previewDisk(host)],
-  }),
+  disk_regrowth: ({ host, fix }) => {
+    const isPool = fix.about?.startsWith('/');
+    return {
+      title: host + ' is filling up quickly',
+      to: 'disk:' + host,
+      text: [sentence(fix.about), isPool ? 'Automatic cleanup does not touch separate data disks.' : ''].filter(Boolean).join(' '),
+      acts: isPool ? [] : [previewDisk(host)],
+    };
+  },
   doctor: ({ host, fix }) => ({
     title: [host, fix.what.split(' · ').slice(1).join(' · ')].filter(Boolean).join(': '),
     text: sentence(fix.about),

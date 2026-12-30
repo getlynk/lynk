@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/settings"
 )
 
 type Sample struct {
@@ -58,26 +59,35 @@ func ComputeGrowth(samples []Sample, now time.Time, floor int64) Growth {
 		}
 		s = append(s, v)
 	}
-	if len(s) < 6 {
+	if len(s) < 5 {
 		return g
 	}
 	last := s[len(s)-1]
 	median := func(a []Sample) int64 { v := []int64{a[0].Used, a[1].Used, a[2].Used}; slices.Sort(v); return v[1] }
 	end := median(s[len(s)-3:])
+	endAt := s[len(s)-2].At
 	start := func(d time.Duration) []Sample {
-		i, _ := slices.BinarySearchFunc(s, now.Add(-d), func(a Sample, b time.Time) int { return a.At.Compare(b) })
+		cut := now.Add(-d)
+		i, _ := slices.BinarySearchFunc(s, cut, func(a Sample, b time.Time) int { return a.At.Compare(b) })
+		if i > 0 && (i == len(s) || s[i].At.Sub(cut) > time.Hour) && cut.Sub(s[i-1].At) <= slowInterval {
+			i--
+		}
 		return s[i:]
 	}
 	rate := func(days int) *int64 {
 		window := start(time.Duration(days) * day)
-		if len(window) < 6 {
+		if len(window) < 5 {
 			return nil
 		}
 		span := last.At.Sub(window[0].At)
 		if span < time.Duration(days)*day-time.Hour && days != 7 || span < day-time.Hour {
 			return nil
 		}
-		v := int64(float64(end-median(window)) * float64(day) / float64(min(span, time.Duration(days)*day)))
+		dt := endAt.Sub(window[1].At)
+		if dt <= 0 {
+			return nil
+		}
+		v := int64(float64(end-median(window)) * float64(day) / float64(dt))
 		return &v
 	}
 	g.D1 = rate(1)
@@ -90,9 +100,13 @@ func ComputeGrowth(samples []Sample, now time.Time, floor int64) Growth {
 	if g.D7 != nil {
 		r = *g.D7
 	}
-	a, b := start(day), start(day/2)
-	if g.D1 != nil && g.D7 != nil && len(a) >= 6 && len(b) >= 3 && *g.D1 >= 3**g.D7 && median(a) < median(b) && median(b) < end {
-		r = max(r, *g.D1)
+	a := start(day)
+	if g.D1 != nil && g.D7 != nil && len(a) >= 5 && *g.D1 >= 3**g.D7 {
+		mid := len(a) / 2
+		early, middle := median(a[:3]), median(a[mid-1:mid+2])
+		if early < middle && middle < end {
+			r = max(r, *g.D1)
+		}
 	}
 	if r > 0 {
 		days := max(0, float64(last.Available-floor)/float64(r))
@@ -148,11 +162,11 @@ func record(n *node.Node, now time.Time, ds []DiskInfo, marker string) error {
 	}
 	return node.WriteFile(n.State("disk", "history.jsonl"), buf.Bytes())
 }
-func trends(n *node.Node, d DiskInfo, now time.Time) (Growth, []int64) {
+func trendsFrom(all []Sample, m settings.Machine, d DiskInfo, kind string, now time.Time) (Growth, []int64) {
 	var s []Sample
 	var points []int64
 	var date string
-	for _, v := range history(n) {
+	for _, v := range all {
 		if v.Mount != d.Mount || v.Marker != "" {
 			continue
 		}
@@ -164,5 +178,8 @@ func trends(n *node.Node, d DiskInfo, now time.Time) (Growth, []int64) {
 			points[len(points)-1] = v.Available
 		}
 	}
-	return ComputeGrowth(s, now, Policy(n.Me(), d.Total, d.Free, "home").Floor), points
+	return ComputeGrowth(s, now, Policy(m, d.Total, d.Free, kind).Floor), points
+}
+func trends(n *node.Node, d DiskInfo, kind string, now time.Time) (Growth, []int64) {
+	return trendsFrom(history(n), n.Me(), d, kind, now)
 }

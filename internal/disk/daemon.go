@@ -15,17 +15,21 @@ import (
 )
 
 const rules = "Use lynk disk show and lynk disk clean --dry-run. Never delete by hand. Never touch ask items without explicit user approval. Check active T3 threads before proposing any worktree. Never restart services."
+const slowInterval = 6 * time.Hour
 
 type State struct {
 	Tried      time.Time         `json:"tried"`
 	Next       time.Time         `json:"next"`
 	WakeAt     time.Time         `json:"wake_at"`
 	Poll       time.Time         `json:"poll"`
+	Looked     time.Time         `json:"looked,omitempty"`
+	Fast       bool              `json:"fast,omitempty"`
 	Last       time.Time         `json:"last"`
 	Backoff    time.Time         `json:"backoff"`
 	TmpBackoff time.Time         `json:"tmp_backoff"`
 	Level      string            `json:"level"`
 	TmpLevel   string            `json:"tmp_level"`
+	DataLevels map[string]string `json:"data_levels,omitempty"`
 	Episodes   map[string]string `json:"episodes,omitempty"`
 	Warning    string            `json:"warning,omitempty"`
 	Freeze     []string          `json:"-"`
@@ -144,12 +148,46 @@ func applyCachedBreakdown(n *node.Node, d *DiskInfo) {
 		d.Breakdown = append(d.Breakdown, Category{Name: "cannot-look-inside", Bytes: d.Unseen})
 	}
 }
+func lookDue(st State, now time.Time) bool {
+	now = now.Round(0)
+	if st.Fast || st.Looked.IsZero() || now.Before(st.Looked) || now.Sub(st.Looked) >= slowInterval-time.Minute {
+		return true
+	}
+	night, _, _ := Due(st, now, true, 100, "fine")
+	return night
+}
+func needsFast(ds []DiskInfo) bool {
+	for i, d := range ds {
+		if d.Level != "fine" {
+			return true
+		}
+		if kind := diskKind(i, d.Mount); kind != "tmpfs" && d.Growth != nil && d.Growth.DaysLeft != nil && *d.Growth.DaysLeft < RegrowthDays(kind) {
+			return true
+		}
+	}
+	return false
+}
 func summarize(n *node.Node, st State, now time.Time, ds []DiskInfo) Told {
 	t := Told{Disks: ds, Last: st.Last, Next: st.Next, Warning: st.Warning}
 	if len(ds) == 0 {
 		return t
 	}
-	t.Growth, t.Daily = trends(n, ds[0], now)
+	all := history(n)
+	m := n.Me()
+	for i := range ds {
+		kind := diskKind(i, ds[i].Mount)
+		if kind == "tmpfs" {
+			continue
+		}
+		g, pts := trendsFrom(all, m, ds[i], kind, now)
+		if i == 0 {
+			t.Growth, t.Daily = g, pts
+		}
+		if g.D1 != nil || g.D7 != nil || g.D28 != nil || g.DaysLeft != nil || g.Resized {
+			gc := g
+			ds[i].Growth = &gc
+		}
+	}
 	if ds[0].Breakdown == nil {
 		applyCachedBreakdown(n, &ds[0])
 	}
@@ -166,19 +204,47 @@ func applyLevels(m settings.Machine, st *State, ds []DiskInfo) {
 	home.Level = st.Level
 	prevTmp := st.TmpLevel
 	st.TmpLevel = ""
+	if st.DataLevels == nil {
+		st.DataLevels = map[string]string{}
+	}
+	seenData := map[string]bool{}
 	for i := range ds {
-		if ds[i].Mount == "/tmp" && i > 0 {
+		if i == 0 {
+			continue
+		}
+		if ds[i].Mount == "/tmp" {
 			st.TmpLevel = held(prevTmp, Policy(m, ds[i].Total, ds[i].Free, "tmpfs"), ds[i].Free)
 			ds[i].Level = st.TmpLevel
+			continue
+		}
+		lvl := held(st.DataLevels[ds[i].Mount], Policy(m, ds[i].Total, ds[i].Free, "data"), ds[i].Free)
+		st.DataLevels[ds[i].Mount] = lvl
+		ds[i].Level = lvl
+		seenData[ds[i].Mount] = true
+	}
+	for mount := range st.DataLevels {
+		if !seenData[mount] {
+			delete(st.DataLevels, mount)
 		}
 	}
 }
-func check(ctx context.Context, d *node.Daemon) error {
+
+type watcher struct {
+	ready bool
+	rev   string
+	st    State
+}
+
+func (w *watcher) check(ctx context.Context, d *node.Daemon) error {
 	n := d.Node
 	now := time.Now().Round(0)
+	s := n.Settings()
 	m := n.Me()
 	cfg := config(m)
-	st := load[State](n, "state.json")
+	st := w.st
+	if !w.ready {
+		st = load[State](n, "state.json")
+	}
 	if st.Next.IsZero() || st.Next.After(now.Add(day)) {
 		st.Next = nextThree(now)
 	}
@@ -187,9 +253,17 @@ func check(ctx context.Context, d *node.Daemon) error {
 	}
 	st.Poll = now
 	st.Freeze = cfg.Freeze
+	st.Busy = false
+	if w.ready && w.rev == s.Rev && !lookDue(st, now) {
+		w.st = st
+		return nil
+	}
 	st.Busy = ioBusy()
 	ds := inventory(n, mounts())
 	if len(ds) == 0 {
+		w.st = st
+		w.rev = s.Rev
+		w.ready = true
 		return nil
 	}
 	_ = record(n, now, ds, "")
@@ -198,6 +272,8 @@ func check(ctx context.Context, d *node.Daemon) error {
 		ensureReserve(n)
 	}
 	t := summarize(n, st, now, ds)
+	st.Looked = now
+	st.Fast = needsFast(ds)
 	homePressure := st.Level
 	if days := t.Growth.DaysLeft; days != nil && *days < 7 && homePressure != "emergency" {
 		homePressure = "tight"
@@ -294,11 +370,15 @@ func check(ctx context.Context, d *node.Daemon) error {
 		if len(warnings) > 0 {
 			st.Warning = warnings[0]
 		}
-		_ = save()
 		t = summarize(n, st, now, ds)
+		st.Fast = needsFast(ds)
+		_ = save()
 		_ = d.Tell("disk", RoundTold(t))
 	}
 	if len(ds) == 0 {
+		w.st = st
+		w.rev = s.Rev
+		w.ready = true
 		return nil
 	}
 	type alert struct {
@@ -355,11 +435,15 @@ func check(ctx context.Context, d *node.Daemon) error {
 	if episodesChanged {
 		_ = save()
 	}
+	w.st = st
+	w.rev = s.Rev
+	w.ready = true
 	return nil
 }
 func Start(d *node.Daemon) {
+	w := &watcher{}
 	d.Mux.HandleFunc("GET /disk/show", func(w http.ResponseWriter, r *http.Request) {
 		node.Reply(w, report(r.Context(), d.Node, r.URL.Query().Get("scan") == "1"))
 	})
-	d.Every("disk", time.Hour, func(ctx context.Context) error { return check(ctx, d) })
+	d.Every("disk", time.Hour, func(ctx context.Context) error { return w.check(ctx, d) })
 }

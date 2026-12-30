@@ -268,7 +268,11 @@ function prepare(data) {
     const shownProblems = parts.disk ? (facts.problems || []).filter(p => !isDiskProblem(p)) : (facts.problems || []);
     const problem = shownProblems[0] || (down && { what: down.name });
     const diskHot = Boolean(
-      parts.disk?.disks?.some(d => d.level === 'emergency' || d.level === 'tight') ||
+      parts.disk?.disks?.some((d, i) =>
+        d.level === 'emergency' ||
+        d.level === 'tight' ||
+        (d.mount !== '/tmp' && d.growth?.days_left != null && d.growth.days_left < (i > 0 ? 14 : 7))
+      ) ||
       (!parts.disk && ((facts.disk > 0 && facts.disk_free <= Math.min(facts.disk / 10, 20e9)) || facts.problems?.some(p => p.what === 'disk')))
     );
     // prepare can run again on the same snapshot. Keep the policy separate from the report.
