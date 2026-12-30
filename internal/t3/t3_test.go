@@ -72,6 +72,9 @@ func TestRead(t *testing.T) {
 }
 
 func TestClient(t *testing.T) {
+	old := settleWait
+	defer func() { settleWait = old }()
+	settleWait = 10 * time.Millisecond
 	n, _ := fixture(t)
 	t.Setenv("PATH", t.TempDir())
 	p := n.Home + "/.t3/runtime/versions/1/t3"
@@ -199,10 +202,15 @@ func TestEnsureKeepsChoices(t *testing.T) {
 	if e := EnsureProject(t.Context(), n, want); e != nil {
 		t.Fatal(e)
 	}
-}
 
-func TestRemoved(t *testing.T) {
-	n, db := fixture(t)
+	scripts := withoutSetup([]script{{"id": "lynk-ready", "command": "lynk project ready"}, {"id": "personal", "command": "lynk project ready"}, {"id": "lynk-ready", "command": "custom"}})
+	if len(scripts) != 2 || scripts[0]["id"] != "personal" || scripts[1]["command"] != "custom" {
+		t.Fatal("changed personal setup")
+	}
+
+	if e := os.Remove(p); e != nil {
+		t.Fatal(e)
+	}
 	if _, e := db.Exec("update projection_projects set deleted_at='now'"); e != nil {
 		t.Fatal(e)
 	}
@@ -213,6 +221,9 @@ func TestRemoved(t *testing.T) {
 }
 
 func TestSlowUsage(t *testing.T) {
+	probe, usage := probeWait, usageWait
+	defer func() { probeWait, usageWait = probe, usage }()
+	probeWait, usageWait = 30*time.Millisecond, 300*time.Millisecond
 	n, _ := fixture(t)
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
@@ -227,7 +238,7 @@ func TestSlowUsage(t *testing.T) {
 	for _, name := range []string{"codex", "claude", "t3"} {
 		body := "exit 1"
 		if name == "t3" {
-			body = `/bin/sleep 3.1
+			body = `/bin/sleep 0.08
  echo '{"Accounts":[{"Driver":"codex"},{"Driver":"claude"}]}'`
 		}
 		path := dir + "/" + name

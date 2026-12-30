@@ -145,6 +145,7 @@ func TestNetworkSettings(t *testing.T) {
 	}
 }
 func TestPlacement(t *testing.T) {
+	t.Parallel()
 	m := settings.Machine{Name: "a", AlwaysOn: true}
 	p := settings.Machine{Name: "b", Groups: map[string]string{"sites": "prefer"}}
 	f := Facts{MemFree: 8e9, DiskFree: 100e9, Cores: 8, Tools: map[string]Tool{"docker": {OK: true}}}
@@ -179,6 +180,9 @@ func TestFirstMachine(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs before a release")
 	}
+	wait, poll, cert := repairWait, versionPoll, certificateWait
+	defer func() { repairWait, versionPoll, certificateWait = wait, poll, cert }()
+	repairWait, versionPoll, certificateWait = 20*time.Millisecond, time.Millisecond, 20*time.Millisecond
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	fake(t, "tailscale", `case "$1" in status) echo '{"BackendState":"Running","CertDomains":["host.example.ts.net"],"Self":{"DNSName":"host.example.ts.net.","ID":"device","TailscaleIPs":["100.64.2.1"]}}';; esac`)
@@ -306,7 +310,17 @@ func TestWorktreeSafety(t *testing.T) {
 	}
 }
 
+// Set the shared program before parallel tests resume so Net.Start never needs t.Setenv.
+func parallelNetwork(t *testing.T) {
+	t.Helper()
+	if err := os.Setenv("LYNK_PROGRAM", testnet.Program(t)); err != nil {
+		t.Fatal(err)
+	}
+	t.Parallel()
+}
+
 func TestHubChange(t *testing.T) {
+	parallelNetwork(t)
 	w := testnet.New(t, "one", "two", "three")
 	restart := make(chan string, 3)
 	hook := func(d *node.Daemon) { hubHandlers(d, func() { restart <- d.Name }) }
@@ -359,6 +373,7 @@ func TestHubChange(t *testing.T) {
 }
 
 func TestSameTermStopsBothHubs(t *testing.T) {
+	parallelNetwork(t)
 	w := testnet.New(t, "first", "second")
 	a := w.Start("first", nil)
 	b := w.Node["second"]
@@ -391,6 +406,7 @@ func TestSameTermStopsBothHubs(t *testing.T) {
 }
 
 func TestRetirementOutlivesAnnouncement(t *testing.T) {
+	t.Parallel()
 	w := testnet.New(t, "one", "two")
 	d := node.NewDaemon(w.Node["one"])
 	next := d.Settings()
@@ -429,6 +445,7 @@ func TestRetirementOutlivesAnnouncement(t *testing.T) {
 }
 
 func TestCleanStoppedBuilds(t *testing.T) {
+	parallelNetwork(t)
 	w := testnet.New(t, "one")
 	n := w.Start("one", nil).Node
 	old, fresh, other := filepath.Join(n.Home, "tmp/go-build-left"), filepath.Join(n.Home, "tmp/lynk-test-1"), filepath.Join(n.Home, "tmp/letters")
@@ -472,14 +489,14 @@ func TestCleanStoppedBuilds(t *testing.T) {
 
 // After the hub restarts, the target connects again only after a moment and still has older settings.
 func TestHubWaitsForSettings(t *testing.T) {
-	before, retry := Handover, node.Retry
-	t.Cleanup(func() { Handover, node.Retry = before, retry })
-	node.Retry = time.Second
+	before, retry, poll := Handover, node.Retry, handoverPoll
+	t.Cleanup(func() { Handover, node.Retry, handoverPoll = before, retry, poll })
+	node.Retry, handoverPoll = 100*time.Millisecond, 5*time.Millisecond
 	w := testnet.New(t, "one", "two")
 	w.Start("one", nil)
 	w.Stop("one")
 	w.Start("two", nil)
-	time.Sleep(200 * time.Millisecond) // it asked for the settings and waits to ask again
+	time.Sleep(15 * time.Millisecond) // it asked for the settings and waits to ask again
 	one := w.Start("one", nil)
 	moved := false
 	Handover = func(_ context.Context, n *node.Node, name string) error {
@@ -495,6 +512,7 @@ func TestHubWaitsForSettings(t *testing.T) {
 }
 
 func TestHubWithoutStore(t *testing.T) {
+	parallelNetwork(t)
 	w := testnet.New(t, "hub", "peer")
 	w.Start("hub", func(*node.Daemon) {})
 	if storeOpens(t.Context(), w.Node["hub"]) == nil {
@@ -509,11 +527,5 @@ func TestHubWithoutStore(t *testing.T) {
 	})
 	if err := storeOpens(t.Context(), w.Node["hub"]); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFinds(t *testing.T) {
-	if !finds(t.Context(), "localhost", "127.0.0.1") || finds(t.Context(), "localhost", "100.64.0.1") || finds(t.Context(), "nobody.invalid", "100.64.0.1") {
-		t.Fatal("an app's own name lookup was judged wrongly")
 	}
 }

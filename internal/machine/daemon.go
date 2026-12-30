@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+var certificateWait = 5 * time.Second
+
 func diagnosis(ctx context.Context, n *node.Node, fix bool) checklist {
 	l := inspect(ctx, n, tailscale(ctx), fix)
 	l.add("disk", roomy(n.Home), "check lynk machine clean --dry-run", false)
@@ -31,7 +33,7 @@ func diagnosis(ctx context.Context, n *node.Node, fix bool) checklist {
 	}
 	if n.IsHub() {
 		me := n.Me() // by address: a server may not use Tailscale's names itself
-		dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{ServerName: strings.TrimSuffix(me.Host, ".")}}
+		dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: certificateWait}, Config: &tls.Config{ServerName: strings.TrimSuffix(me.Host, ".")}}
 		conn, e := dial.DialContext(ctx, "tcp", net.JoinHostPort(me.Address, "8445"))
 		ok := false
 		if e == nil {

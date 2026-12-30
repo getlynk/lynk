@@ -117,6 +117,7 @@ func TestFailureNotice(t *testing.T) {
 }
 
 func TestRunnerLocks(t *testing.T) {
+	t.Parallel()
 	n := &node.Node{Home: t.TempDir()}
 	q := testQueue(t, n)
 	lock, err := lockFile(q.lockPath("one"))
@@ -198,7 +199,7 @@ func TestBusyHooksTakeTurns(t *testing.T) {
 	w := testnet.New(t, "one")
 	n := w.Node["one"]
 	t.Setenv("LYNK_PROGRAM", testnet.Program(t))
-	hooks := hooksOn(t, n, map[string]string{"a": "sleep 0.2", "b": "sleep 0.2", "c": "sleep 0.2", "d": "sleep 0.2", "e": "true"})
+	hooks := hooksOn(t, n, map[string]string{"a": "sleep 0.1", "b": "sleep 0.1", "c": "sleep 0.1", "d": "sleep 0.1", "e": "true"})
 	q := testQueue(t, n)
 	for name, h := range hooks {
 		for i := range 4 {

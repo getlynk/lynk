@@ -189,9 +189,6 @@ func TestLateAnswer(t *testing.T) {
 }
 
 func TestRestart(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds LYNK and restarts a network")
-	}
 	net := testnet.New(t, "one")
 	n := net.Node["one"]
 	db := database(t)
@@ -258,6 +255,7 @@ esac
 	_, err = tdb.Exec(`UPDATE orchestration_v2_projection_runs SET status='completed',payload_json='{"output":{"value":{"text":"checked reply"}}}' WHERE run_id='run'`)
 	must(t, err)
 	d = start()
+	net.Wait("recovered answer", func() bool { a, e := db.TaskRun(t.Context(), "", "once"); return e == nil && a.Status == "done" })
 	a := call("changed", "run", "draft", "--data", "-", "--key", "once", "--wait")
 	if a.Status != "done" || !strings.Contains(string(a.Answer), "checked reply") {
 		t.Fatal("lost the submitted output")
@@ -298,6 +296,11 @@ esac
 	app(404)
 	q.Get, q.Ask.Task = false, "draft"
 	app(202)
+	// Poll the new receipt now instead of waiting for the next scheduler tick.
+	net.Wait("app receipt", func() bool { a, e := db.TaskRun(t.Context(), q.Scope, "once"); return e == nil && a.Run != "" })
+	receipt, err := db.TaskRun(t.Context(), q.Scope, "once")
+	must(t, err)
+	(&hub{Daemon: d, db: db}).advance(t.Context(), receipt.TaskAttempt)
 	q.Get, q.Wait = true, 12
 	q.Ask.Task = ""
 	if !strings.Contains(app(200).Body.String(), "checked reply") {

@@ -18,6 +18,9 @@ import (
 //
 // It says how to give it commands. End it with lynk runner rm, so that GitHub forgets the label.
 func TestGitHub(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs real jobs")
+	}
 	long, err := time.ParseDuration(os.Getenv("LYNK_RUNNER_TRY"))
 	if err != nil {
 		t.Skip("set LYNK_RUNNER_TRY=30m to do real jobs")

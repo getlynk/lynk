@@ -32,6 +32,7 @@ func senderHeader(method, key, body string, at time.Time) http.Header {
 }
 
 func TestHookProof(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	body := "{ \"a\": 1 }\n"
 	raw := node.NewKey()
@@ -72,9 +73,8 @@ func TestHookProof(t *testing.T) {
 			t.Fatal(method, "rotation")
 		}
 	}
-}
 
-func TestHookHeaders(t *testing.T) {
+	// Only approved headers may reach the command.
 	h := http.Header{}
 	for _, k := range []string{"Host", "Cookie", "Set-Cookie", "Proxy-Authorization", "Proxy-Connection", "Forwarded", "X-Forwarded-Host", "X-Real-IP", "X_Lynk_Site", "X-Lynk-Site", "X-Lynk", "Tailscale-User-Login", "CF-Connecting-IP", "CF-Ray", "Keep-Alive", "Te", "Upgrade", "Transfer-Encoding", "Trailer", "X-A", "X-B", "X-C", "X-Hub-Signature-256", "Stripe-Signature", "Authorization", "Webhook-Signature", "X-GitHub-Event"} {
 		h.Add(k, "test")

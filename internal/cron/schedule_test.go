@@ -7,6 +7,7 @@ import (
 )
 
 func TestNext(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ when, start, a, b string }{
 		{"30 2 * * *", "2026-03-07", "03-07 02:30 EST", "03-08 03:00 EDT"},
 		{"30 2 * * *", "2026-03-09", "03-09 02:30 EDT", "03-10 02:30 EDT"},

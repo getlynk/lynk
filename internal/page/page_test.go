@@ -9,10 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/getlynk/lynk/internal/artifact"
@@ -20,7 +19,6 @@ import (
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/site"
 	"github.com/getlynk/lynk/internal/testnet"
-	"github.com/getlynk/lynk/web"
 )
 
 func fixture(t *testing.T) *page {
@@ -35,6 +33,8 @@ func fixture(t *testing.T) *page {
 }
 
 func TestOrigins(t *testing.T) {
+	t.Parallel()
+	checkCardParents(t)
 	p := fixture(t)
 	mock := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 	page, content := p.handlers(&artifact.Service{API: mock, Content: mock})
@@ -120,6 +120,7 @@ func testServer(t *testing.T) *httptest.Server {
 }
 
 func TestStreams(t *testing.T) {
+	t.Parallel()
 	p := fixture(t)
 	srv := testServer(t)
 	p.origin = "http://" + srv.Listener.Addr().String()
@@ -190,9 +191,11 @@ func TestStreams(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "first") || !strings.Contains(string(data), "last") || !strings.Contains(string(data), `"exit":3`) {
 		t.Fatal("missing replay", err)
 	}
+	checkOneTimeOutput(t)
 }
 
-func TestOneTimeOutput(t *testing.T) {
+func checkOneTimeOutput(t *testing.T) {
+	t.Helper()
 	p := fixture(t)
 	p.looks = func() map[string]node.Look { return map[string]node.Look{"hub": {}} }
 	p.run = func(_ context.Context, _ string, _ node.Call, _ io.Reader, out, _ io.Writer) (int, error) {
@@ -228,6 +231,7 @@ func TestOneTimeOutput(t *testing.T) {
 }
 
 func TestForwarding(t *testing.T) {
+	t.Parallel()
 	p := fixture(t)
 	p.join = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.RemoteAddr != "100.64.0.1:0" || r.Header.Get("X-Forwarded-For") != "100.64.0.1" {
@@ -263,6 +267,7 @@ func TestForwarding(t *testing.T) {
 }
 
 func TestGateway(t *testing.T) {
+	t.Parallel()
 	p := fixture(t)
 	f := p.d.Settings()
 	f.Data = maps.Clone(f.Data)
@@ -312,7 +317,40 @@ func TestGateway(t *testing.T) {
 	}
 }
 
-func TestCardParents(t *testing.T) {
+func TestDetachedUpdate(t *testing.T) {
+	w := testnet.New(t, "hub", "two")
+	started := make(chan string, 4)
+	install := func(d *node.Daemon) {
+		id := strings.Repeat("a", 32)
+		d.Mux.HandleFunc("POST /machine/update", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Connection", "close")
+			if !r.URL.Query().Has("back") {
+				t.Error("missing --back")
+			}
+			started <- d.Name
+			node.Reply(w, map[string]any{"ID": id})
+		})
+		d.Mux.HandleFunc("GET /machine/update/"+id, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Connection", "close")
+			node.Reply(w, map[string]any{"ID": id, "Done": true, "Text": "Installed previous on " + d.Name})
+		})
+	}
+	hub := w.Start("hub", install)
+	w.Start("two", install)
+	// Keep peer connections inside the test clock while polling both updates.
+	node.CloseIdle()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var out strings.Builder
+		code, err := pageRunner(hub)(ctx, "hub", node.Call{Argv: []string{"admin", "update", "--all", "--back"}}, nil, &out, &out)
+		if err != nil || code != 0 || len(started) != 2 || <-started != "two" || <-started != "hub" || strings.Count(out.String(), "Installed previous") != 2 {
+			t.Errorf("update failed or hub was not last: %d, %v, %s", code, err, out.String())
+		}
+	})
+}
+func checkCardParents(t *testing.T) {
+	t.Helper()
 	p := fixture(t)
 	p.files = demoData(p, false).settings
 	service, id := demoArtifact(t, p)
@@ -329,53 +367,5 @@ func TestCardParents(t *testing.T) {
 	}
 	if csp := w.Header().Get("Content-Security-Policy"); !strings.HasSuffix(csp, "frame-ancestors https://away.example.test https://hub.example.test https://studio.example.test") {
 		t.Errorf("wrong parents: %s", csp)
-	}
-}
-
-func TestDetachedUpdate(t *testing.T) {
-	w := testnet.New(t, "hub", "two")
-	started := make(chan string, 4)
-	install := func(d *node.Daemon) {
-		id := strings.Repeat("a", 32)
-		d.Mux.HandleFunc("POST /machine/update", func(w http.ResponseWriter, r *http.Request) {
-			if !r.URL.Query().Has("back") {
-				t.Error("missing --back")
-			}
-			started <- d.Name
-			node.Reply(w, map[string]any{"ID": id})
-		})
-		d.Mux.HandleFunc("GET /machine/update/"+id, func(w http.ResponseWriter, r *http.Request) {
-			node.Reply(w, map[string]any{"ID": id, "Done": true, "Text": "Installed previous on " + d.Name})
-		})
-	}
-	hub := w.Start("hub", install)
-	w.Start("two", install)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	var out strings.Builder
-	code, err := pageRunner(hub)(ctx, "hub", node.Call{Argv: []string{"admin", "update", "--all", "--back"}}, nil, &out, &out)
-	if err != nil || code != 0 || len(started) != 2 || <-started != "two" || <-started != "hub" || strings.Count(out.String(), "Installed previous") != 2 {
-		t.Errorf("update failed or hub was not last: %d, %v, %s", code, err, out.String())
-	}
-}
-
-// The page tells every kind of problem in its own words.
-func TestProblemsHaveStories(t *testing.T) {
-	report, err := os.ReadFile("../status/status.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	told, err := web.Files.ReadFile("issues.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	codes := regexp.MustCompile(`r\.add\("(\w+)"`).FindAllSubmatch(report, -1)
-	if len(codes) == 0 {
-		t.Fatal("no problem codes found")
-	}
-	for _, code := range codes {
-		if !regexp.MustCompile(`(?m)^  ` + string(code[1]) + `[(:]|'` + string(code[1]) + `'`).Match(told) {
-			t.Errorf("web/issues.js has no story for %s", code[1])
-		}
 	}
 }

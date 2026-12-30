@@ -74,17 +74,22 @@ func (g *hubtest) tell(t *testing.T, w *testnet.Net, name string, n news) {
 // Once for all tests: a daemon that ends still reads them. Real jobs, see TestGitHub, keep the real ones.
 func init() {
 	if os.Getenv("LYNK_RUNNER_TRY") == "" {
-		beat, settle, recheck = 50*time.Millisecond, 200*time.Millisecond, 100*time.Millisecond
+		beat, settle, recheck = 30*time.Millisecond, 70*time.Millisecond, 80*time.Millisecond
 	}
+}
+
+func fakeDocker(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir() // never the real Docker: LYNK clears away there what the settings don't know. And as slow as it is
+	if err := os.WriteFile(bin+"/docker", []byte("#!/bin/sh\nsleep 0.01\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("LYNK_PROGRAM", testnet.Program(t))
 }
 
 func network(t *testing.T, g *hubtest) (*testnet.Net, *node.Daemon, func(string) *node.Daemon) {
 	g.say = map[string]func(news){}
-	bin := t.TempDir() // never the real Docker: LYNK clears away there what the settings don't know. And as slow as it is
-	if err := os.WriteFile(bin+"/docker", []byte("#!/bin/sh\nsleep 0.02\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	w := testnet.New(t, "one", "two", "three")
 	free := map[string]int64{"one": 1 << 30, "two": 60 << 30, "three": 30 << 30}
 	begin := func(name string) *node.Daemon {
@@ -103,9 +108,9 @@ func network(t *testing.T, g *hubtest) (*testnet.Net, *node.Daemon, func(string)
 			_ = d.Tell("machine", machine.Facts{OS: "linux", Arch: "amd64", Cores: 8, Memory: 64 << 30, MemFree: free[name], DiskFree: 100 << 30, Tools: map[string]machine.Tool{"docker": {OK: true}}})
 		})
 	}
-	hub := begin("one")
 	begin("two")
 	begin("three")
+	hub := begin("one")
 	t.Cleanup(func() {
 		for _, n := range w.Node {
 			for _, p := range (&worker{d: &node.Daemon{Node: n}}).processes() {
@@ -113,7 +118,15 @@ func network(t *testing.T, g *hubtest) (*testnet.Net, *node.Daemon, func(string)
 			}
 		}
 	})
-	w.Wait("reports", func() bool { return len(hub.Looks()) == 3 })
+	w.Wait("reports", func() bool {
+		looks := hub.Looks()
+		for name := range free {
+			if l := looks[name]; l.Away || l.Parts["machine"] == nil {
+				return false
+			}
+		}
+		return len(looks) == 3
+	})
 	return w, hub, begin
 }
 
@@ -135,6 +148,13 @@ func state(t *testing.T, d *node.Daemon, name string) (State, []Run) {
 }
 
 func TestJobs(t *testing.T) {
+	fakeDocker(t)
+	t.Run("restart and cancellation", testRestartJobs)
+	t.Run("broken machine is left alone", testBrokenMachineIsLeftAlone)
+}
+
+func testRestartJobs(t *testing.T) {
+	t.Parallel()
 	g := &hubtest{}
 	w, hub, begin := network(t, g)
 	save(t, hub, settings.Runner{Name: "app", Repo: "me/app", Label: "lynk", Most: 2, Memory: 8}, "")
@@ -181,15 +201,22 @@ func TestJobs(t *testing.T) {
 	}
 }
 
-func TestBrokenMachineIsLeftAlone(t *testing.T) {
+func testBrokenMachineIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	g := &hubtest{}
 	w, hub, _ := network(t, g)
 	save(t, hub, settings.Runner{Name: "app", Repo: "me/app", Label: "lynk", Most: 1}, "broken")
+	w.Wait("runner settings on workers", func() bool {
+		looks := hub.Looks()
+		rev := hub.Settings().Rev
+		return looks["two"].Rev == rev && looks["three"].Rev == rev
+	})
 	g.tell(t, w, "app", news{Jobs: 1})
 	w.Wait("another machine to take it", func() bool { _, runs := state(t, hub, "app"); return len(runs) == 1 && runs[0].Machine == "three" })
 }
 
 func TestPublicRepositoryNeedsConsent(t *testing.T) {
+	fakeDocker(t)
 	g := &hubtest{public: true}
 	w, hub, _ := network(t, g)
 	r := settings.Runner{Name: "app", Repo: "me/app", Label: "lynk", Most: 1}
@@ -219,13 +246,8 @@ func TestPublicRepositoryNeedsConsent(t *testing.T) {
 		s, _ := state(t, hub, "mac")
 		return !s.Listening && strings.Contains(s.Problem, "is public")
 	})
-}
 
-func TestLeaveKeepsWhatIsUsed(t *testing.T) {
-	g := &hubtest{}
-	_, hub, _ := network(t, g)
-	r := settings.Runner{Name: "app", Repo: "me/app", Label: "lynk", Most: 1}
-	save(t, hub, r, "")
+	// Leaving an old label must keep the active one.
 	for _, label := range []string{"lynk", "old"} {
 		r.Label = label
 		if err := hub.JSON(t.Context(), "one", "POST", "/runner/leave", r, nil); err != nil {

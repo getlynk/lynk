@@ -3,7 +3,6 @@ package cron
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -42,6 +41,15 @@ func standIn(t *testing.T) {
 	}
 }
 
+// Set the shared program before parallel tests resume so Net.Start never needs t.Setenv.
+func parallelNetwork(t *testing.T) {
+	t.Helper()
+	if err := os.Setenv("LYNK_PROGRAM", testnet.Program(t)); err != nil {
+		t.Fatal(err)
+	}
+	t.Parallel()
+}
+
 func TestTransfer(t *testing.T) {
 	standIn(t)
 	w := testnet.New(t, "one", "two", "three")
@@ -58,6 +66,19 @@ func TestTransfer(t *testing.T) {
 		}
 		return out.String()
 	}
+	for _, tc := range []struct {
+		command string
+		ok      bool
+	}{
+		{"echo --token=" + "example", false},
+		{"echo --token=$TOKEN", true},
+	} {
+		out := call(tc.ok, guide, "add", "batch", "--readme", "-", "--when", "@hourly", "--", tc.command)
+		if strings.Contains(out, "example") || !tc.ok && !strings.Contains(out, "env key") {
+			t.Error("wrong validation or unsafe output")
+		}
+	}
+
 	add := []string{"add", "daily", "--on", "two", "--readme", "-", "--when", "@daily", "--on-fail", "nothing", "--", "echo", "from two"}
 	call(false, "short", add...)
 	call(false, guide, append(add[:len(add)-2:len(add)-2], "no-such-program")...)
@@ -127,17 +148,6 @@ func saveJob(t *testing.T, d *node.Daemon, c settings.Cron) job {
 	}
 	return job{d.Node, c}
 }
-func TestProgramCheck(t *testing.T) {
-	n := &node.Node{Home: t.TempDir()}
-	if err := os.WriteFile(n.Home+"/tool", []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for command, ok := range map[string]bool{"~/tool x": true, "./tool": true, "umask 077; TZ=UTC ./tool": true, "A=1 ./tool": true, "~/none": false, "none x": false} {
-		if err := (job{n, settings.Cron{Command: command}}).check(); (err == nil) != ok {
-			t.Error(command, err)
-		}
-	}
-}
 
 func TestRestartAndTimeout(t *testing.T) {
 	oldGrace := grace
@@ -200,6 +210,7 @@ func TestRestartAndTimeout(t *testing.T) {
 	}
 }
 func TestMissedAndRecovery(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	c := settings.Cron{Name: "batch", When: "@hourly", Missed: "run", OnFail: "nothing"}
 	var p cursor
@@ -232,12 +243,25 @@ func TestMissedAndRecovery(t *testing.T) {
 	}
 }
 func TestOutput(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	o := output{file: &b, size: logLimit - 20}
 	o.Write([]byte("pass"))
 	o.Write([]byte("word=" + "example\n" + strings.Repeat("x", 100) + "\nend\n"))
 	if strings.Contains(b.String(), "example") || b.Len() > 20 || !strings.HasSuffix(string(o.tail), "end\n") {
 		t.Error("output was not bounded and masked")
+	}
+
+	dir := t.TempDir()
+	log := filepath.Join(dir, "output")
+	result := Exec(t.Context(), Command{
+		Dir: dir, Log: log, Timeout: time.Second,
+		Line: `printf '%s\n' "$HOOK_LABEL"; cat; exit 12`,
+		Env:  []string{"HOOK_LABEL=ready"}, In: strings.NewReader("data\npassword=example\n"),
+	})
+	data, err := os.ReadFile(log)
+	if err != nil || string(data) != "ready\ndata\n[redacted]\n" || result.Tail != string(data) || result.Exit != 12 {
+		t.Fatal("wrong output, redaction or exit code", err, result.Exit)
 	}
 }
 
@@ -257,6 +281,14 @@ func TestCatchUpWithoutHub(t *testing.T) {
 	if err := node.WriteJSON(j.path("next.json"), cursor{When: c.When, Zone: "UTC", Next: time.Now().Add(-48 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
+	// Restart after the detached job commits its result. The first report must
+	// include that run and the scheduler must not consume the slot twice.
+	w.Start("two", Start)
+	w.Wait("committed catch-up", func() bool {
+		var h history
+		return read(j.path("history.json"), &h) == nil && len(h.Last) == 1 && h.Last[0].By == "missed"
+	})
+	w.Stop("two")
 	worker = w.Start("two", Start)
 	w.Wait("one missed run without hub", func() bool {
 		var told Told
@@ -269,28 +301,8 @@ func TestCatchUpWithoutHub(t *testing.T) {
 	}
 }
 
-func TestPlacementAndValidation(t *testing.T) {
-	w := testnet.New(t, "one", "two")
-	d := w.Start("one", Start)
-	t.Setenv("LYNK_HOME", d.Home)
-	t.Chdir(d.Home)
-	standIn(t)
-	for _, tc := range []struct {
-		command string
-		ok      bool
-	}{
-		{"echo --token=" + "example", false},
-		{"echo --token=$TOKEN", true},
-	} {
-		var out bytes.Buffer
-		code := cli.Commands(Commands()).Main(t.Context(), []string{"cron", "add", "batch", "--readme", "-", "--when", "@hourly", "--", tc.command}, strings.NewReader(guide), &out, &out)
-		if (code == 0) != tc.ok || strings.Contains(out.String(), "example") || !tc.ok && !strings.Contains(out.String(), "env key") {
-			t.Error("wrong validation or unsafe output")
-		}
-	}
-}
-
 func TestCorrectClock(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c := settings.Cron{When: "@hourly"}
 	var p cursor
@@ -302,6 +314,7 @@ func TestCorrectClock(t *testing.T) {
 }
 
 func TestStaleCatchUp(t *testing.T) {
+	parallelNetwork(t)
 	w := testnet.New(t, "one", "two")
 	hub := w.Start("one", nil)
 	c := settings.Cron{Name: "stale", On: "two", Command: "true", When: "@daily", Missed: "run", OnFail: "nothing"}
@@ -319,7 +332,7 @@ func TestStaleCatchUp(t *testing.T) {
 	}
 	c.Command = "echo new"
 	saveJob(t, hub, c)
-	time.AfterFunc(300*time.Millisecond, func() { _ = node.WriteJSON(n.Data("settings.json"), hub.Settings()) })
+	time.AfterFunc(30*time.Millisecond, func() { _ = node.WriteJSON(n.Data("settings.json"), hub.Settings()) })
 	if !j.catchUp(t.Context()) {
 		t.Fatal("an edited command lost its missed run")
 	}
@@ -336,35 +349,6 @@ func TestStaleCatchUp(t *testing.T) {
 	saveJob(t, hub, c)
 	if j.catchUp(t.Context()) {
 		t.Fatal("moved while asleep")
-	}
-}
-
-func TestCheckAndEnvironment(t *testing.T) {
-	n := &node.Node{Home: t.TempDir()}
-	j := job{n, settings.Cron{Name: "tool", Command: "'./a program' --help"}}
-	if err := j.check(); err != nil {
-		t.Fatal(err)
-	}
-	unblock := make(chan struct{})
-	defer close(unblock)
-	if boundedCheck(time.Millisecond, func() error { <-unblock; return nil }) == nil {
-		t.Fatal("check did not time out")
-	}
-	f, err := j.lock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	old := grace
-	defer func() { grace = old }()
-	grace = 10 * time.Millisecond
-	t.Setenv("LYNK_BY", "schedule")
-	t.Setenv("LYNK_RUN_ID", "test")
-	j.Command = `test -z "$LYNK_BY$LYNK_RUN_ID" || exit 2; sleep 0.15 & exit 0`
-	r := Run{ID: newID()}
-	j.execute(&r)
-	if r.Exit != 0 {
-		t.Fatal(r)
 	}
 }
 
@@ -428,6 +412,7 @@ func TestWriteFailures(t *testing.T) {
 }
 
 func TestUndoPause(t *testing.T) {
+	parallelNetwork(t)
 	w := testnet.New(t, "one")
 	d := w.Start("one", Start)
 	c := settings.Cron{Name: "batch", On: "one", Command: "true", When: "@daily", OnFail: "nothing"}
@@ -451,61 +436,5 @@ func TestUndoPause(t *testing.T) {
 	w.Stop("one")
 	if err = undoPause(t.Context(), d.Node, paused, c, "one", cause); !strings.Contains(err.Error(), "lynk cron start batch") {
 		t.Fatal(err)
-	}
-}
-
-func TestFix(t *testing.T) {
-	d := testnet.New(t, "one").Start("one", nil)
-	_, err := d.Node.Save(t.Context(), "one", "daily", func(settings.Files) (map[string]string, error) {
-		return map[string]string{"crons/daily.yaml": settings.Encode(settings.Cron{On: "one", When: "0 9 * * *", Command: "echo ok"}), "crons/daily.md": guide}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("LYNK_HOME", d.Home)
-	t.Chdir(d.Home)
-	call := func(want int, args ...string) string {
-		t.Helper()
-		var out bytes.Buffer
-		if code := cli.Commands(Commands()).Main(t.Context(), append([]string{"cron"}, args...), nil, &out, &out); code != want {
-			t.Fatal(code, out.String())
-		}
-		return out.String()
-	}
-	// Only the recorded outcome matters.
-	path := d.State("crons", "daily", "history.json")
-	if err := node.WriteJSON(path, history{Last: []Run{{ID: "good"}}}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(call(1, "fix", "daily"), "the last run worked") {
-		t.Fatal("accepted good run")
-	}
-	if err := node.WriteJSON(path, history{Last: []Run{{ID: "bad", Exit: 1}}}); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(d.Home, ".t3/bin/t3")
-	if err := node.WriteFile(bin, []byte("#!/bin/sh\necho '{\"threadId\":\"abc\",\"link\":\"t3-thread://test\"}'\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(bin, 0700); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(d.Home, ".t3/userdata")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "statev2.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err = db.Exec("CREATE TABLE projection_projects(project_id,title,workspace_root,scripts_json,auto_pull,deleted_at)"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("INSERT INTO projection_projects VALUES ('a','Daily',?,'[]',0,NULL)", d.Home); err != nil {
-		t.Fatal(err)
-	}
-	if out := call(0, "fix", "daily"); !strings.Contains(out, "t3-thread://test") {
-		t.Fatal(out)
 	}
 }

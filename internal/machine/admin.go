@@ -193,7 +193,7 @@ func moveHub(c *cli.Ctx) error {
 		select {
 		case <-c.Done():
 			return c.Err()
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(handoverPoll):
 		}
 	}
 	if e := Handover(c, n, name); e != nil {
@@ -203,6 +203,9 @@ func moveHub(c *cli.Ctx) error {
 	c.Set("hub", name)
 	return nil
 }
+
+var handoverPoll = 200 * time.Millisecond
+
 func hubHandlers(d *node.Daemon, restart func()) {
 	d.Restart = restart
 }

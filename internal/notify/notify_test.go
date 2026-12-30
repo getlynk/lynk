@@ -31,53 +31,6 @@ func fakeThreads(t *testing.T) *[]t3.Thread {
 	}
 	return &calls
 }
-func TestStreakAndBurst(t *testing.T) {
-	calls := fakeThreads(t)
-	n := testnet.New(t, "one").Node["one"]
-	ctx := t.Context()
-	report := func(key, title string) {
-		t.Helper()
-		if err := Report(ctx, n, Trouble{Key: key, Title: title, Do: "fix", Readme: "instructions", Project: "/shop", Log: "last line"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	report("a", "first")
-	report("a", "still down")
-	if err := Solved(ctx, n, "a"); err != nil {
-		t.Fatal(err)
-	}
-	report("a", "first")
-	for _, s := range []string{"b", "c", "d"} {
-		report(s, s)
-	}
-	if len(*calls) != 3 {
-		t.Fatal(len(*calls))
-	}
-	first := (*calls)[0]
-	if !first.Worktree || first.Dir != "/shop" || !strings.Contains(first.Prompt, "last line") || !strings.Contains(first.Prompt, "instructions") {
-		t.Error("missing context")
-	}
-	if err := Solved(ctx, n, "c"); err != nil {
-		t.Fatal(err)
-	}
-	if err := transact(n, func(h *history, save func() error) error {
-		if h.Agents.Current("d").Why != waiting || h.Entries[1].Sent.IsZero() || h.Entries[1].Trouble != nil {
-			t.Fatal("wrong pending deliveries")
-		}
-		h.Starts[0] = time.Now().Add(-11 * time.Minute)
-		for i := range h.Entries {
-			if h.Entries[i].Sent.IsZero() {
-				h.deliver(ctx, n, &h.Entries[i])
-			}
-		}
-		if len(*calls) != 4 || (*calls)[3].Title != "d" {
-			t.Fatal("wrong retry")
-		}
-		return save()
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
 func TestChannelsAndRetry(t *testing.T) {
 	calls := fakeThreads(t)
 	var hits atomic.Int32
@@ -116,24 +69,19 @@ func TestChannelsAndRetry(t *testing.T) {
 	if hits.Load() != 4 || len(*calls) != 2 {
 		t.Error("duplicate or missed delivery")
 	}
-}
-
-func TestAdminChannels(t *testing.T) {
-	calls := fakeThreads(t)
-	var hits atomic.Int32
+	// Switching channels from the CLI must hide the endpoint.
+	var tests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Title") == "" {
 			t.Error("no ntfy title")
 		}
-		hits.Add(1)
+		tests.Add(1)
 	}))
 	defer srv.Close()
-	w := testnet.New(t, "one")
-	d := w.Start("one", nil)
 	t.Setenv("LYNK_HOME", d.Home)
 	var out bytes.Buffer
 	code := cli.Commands(Commands()).Main(t.Context(), []string{"admin", "notify", "--t3", "off", "--ntfy", srv.URL, "--agent", "none", "--test", "--json"}, nil, &out, &out)
-	if code != 0 || hits.Load() != 1 || len(*calls) != 0 || !d.Settings().Network().Agents.Off || strings.Contains(out.String(), srv.URL) {
+	if code != 0 || tests.Load() != 1 || len(*calls) != 2 || !d.Settings().Network().Agents.Off || strings.Contains(out.String(), srv.URL) {
 		t.Fatal("wrong channels or unsafe output")
 	}
 	code = cli.Commands(Commands()).Main(t.Context(), []string{"admin", "notify", "--agent", "default"}, nil, &out, &out)
@@ -185,6 +133,7 @@ func TestPartialRetry(t *testing.T) {
 }
 
 func TestMask(t *testing.T) {
+	t.Parallel()
 	for _, word := range []string{"SECRET_KEY", "STRIPE_SECRET_KEY", "PRIVATE_KEY", "OTHER_TOKEN", "OTHER_SECRET", "DB_PASSWORD"} {
 		s := "first line\n" + word + "=example"
 		err := CheckSecret("command", s)
@@ -219,6 +168,54 @@ func TestDeliveryWhenHistoryCannotBeSaved(t *testing.T) {
 }
 
 func TestFix(t *testing.T) {
+	t.Run("burst limit and retry", func(t *testing.T) {
+		calls := fakeThreads(t)
+		n := testnet.New(t, "one").Node["one"]
+		ctx := t.Context()
+		report := func(key, title string) {
+			t.Helper()
+			if err := Report(ctx, n, Trouble{Key: key, Title: title, Do: "fix", Readme: "instructions", Project: "/shop", Log: "last line"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		report("a", "first")
+		report("a", "still down")
+		if err := Solved(ctx, n, "a"); err != nil {
+			t.Fatal(err)
+		}
+		report("a", "first")
+		for _, s := range []string{"b", "c", "d"} {
+			report(s, s)
+		}
+		if len(*calls) != 3 {
+			t.Fatal(len(*calls))
+		}
+		first := (*calls)[0]
+		if !first.Worktree || first.Dir != "/shop" || !strings.Contains(first.Prompt, "last line") || !strings.Contains(first.Prompt, "instructions") {
+			t.Error("missing context")
+		}
+		if err := Solved(ctx, n, "c"); err != nil {
+			t.Fatal(err)
+		}
+		if err := transact(n, func(h *history, save func() error) error {
+			if h.Agents.Current("d").Why != waiting || h.Entries[1].Sent.IsZero() || h.Entries[1].Trouble != nil {
+				t.Fatal("wrong pending deliveries")
+			}
+			h.Starts[0] = time.Now().Add(-11 * time.Minute)
+			for i := range h.Entries {
+				if h.Entries[i].Sent.IsZero() {
+					h.deliver(ctx, n, &h.Entries[i])
+				}
+			}
+			if len(*calls) != 4 || (*calls)[3].Title != "d" {
+				t.Fatal("wrong retry")
+			}
+			return save()
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("outside output", checkOutside)
 	calls := fakeThreads(t)
 	ctx := t.Context()
 	n := testnet.New(t, "one").Node["one"]
@@ -352,7 +349,8 @@ func TestFix(t *testing.T) {
 	}
 }
 
-func TestOutside(t *testing.T) {
+func checkOutside(t *testing.T) {
+	t.Helper()
 	calls := fakeThreads(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
