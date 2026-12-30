@@ -290,7 +290,7 @@ function prepare(data) {
       for (const server of parts.servers?.[kind] || []) {
         const type = server.kind === 'simulator' ? 'simulator' : 'server';
         const id = `${type}:${m.name}:${server.name}`;
-        resources[id] = { ...resources[id], ...server, type, machine: m.name, stopped: kind === 'stopped' };
+        resources[id] = { ...resources[id], ...server, can: server.can || [], type, machine: m.name, stopped: kind === 'stopped' };
       }
   }
   for (const type of ['site', 'cron', 'hook', 'task', 'project'])

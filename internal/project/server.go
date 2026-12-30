@@ -57,7 +57,9 @@ func display(args []string) string {
 }
 
 func protected(n *node.Node, s instance) bool {
-	if protectedName.MatchString(s.Name) || protectedName.MatchString(s.ID) || strings.HasPrefix(s.Name, "com.apple.") || within(n.Data(), s.Dir) || within(n.Config(), s.Dir) || within(n.State(), s.Dir) {
+	// The name of a simulator is free to choose: "lab-lynk" is not LYNK itself.
+	named := s.Kind != "simulator" && (protectedName.MatchString(s.Name) || protectedName.MatchString(s.ID))
+	if named || strings.HasPrefix(s.Name, "com.apple.") || within(n.Data(), s.Dir) || within(n.Config(), s.Dir) || within(n.State(), s.Dir) {
 		return true
 	}
 	if len(s.Args) > 0 && protectedName.MatchString(filepath.Base(s.Args[0])) {

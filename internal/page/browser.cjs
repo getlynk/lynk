@@ -494,8 +494,17 @@ async function walk(browser, width) {
     const screen = sim('checkout').locator('img');
     const shown = await screen.getAttribute('src');
     await page.waitForFunction(was => document.querySelector('[data-live$=checkout]').getAttribute('src') !== was, shown);
-    assert(await screen.evaluate(img => img.naturalWidth > 0));
+    await page.waitForFunction(() => document.querySelector('[data-live$=checkout]').naturalWidth > 0);
+    await sim('iPad mini').getByText('Protected').waitFor();
+    assert.equal(await sim('iPad mini').locator('[data-more]').count(), 0);
     await shot('simulators');
+    await page.evaluate(() => (document.querySelector('#updated').hidden = false));
+    await sim('checkout').locator('[data-more]').click();
+    await page.locator('#updated').waitFor({ state: 'hidden' }); // it would cover the menu
+    await shot('simulator-menu');
+    await page.keyboard.press('Escape');
+    await page.locator('#updated').waitFor();
+    await page.evaluate(() => (document.querySelector('#updated').hidden = true));
     assert.equal(await sim('checkout').locator('.cap a').first().getAttribute('href'), '/simulator/?on=studio&name=checkout');
     await click('Add a simulator');
     await field('device').selectOption('iPhone Duo');

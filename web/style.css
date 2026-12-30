@@ -3059,6 +3059,7 @@ select[data-group] {
 
 input:focus-visible, textarea:focus-visible, select:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
 #updated:not([hidden]) {bottom:12px}
+body:has(.menu) :is(#connection, #updated, .toast) {visibility:hidden} /* a menu can reach down to them */
 #box .head h1, .mt, .nav, .entry > *, .tools, .resource {min-width:0; overflow-wrap:anywhere}
 @media(max-width:720px){
   button, summary {min-height:40px}

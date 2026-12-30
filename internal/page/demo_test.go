@@ -188,6 +188,7 @@ func demoData(p *page, setup bool) *demo {
 			add("servers", project.Servers{Running: []project.Server{
 				{Name: "checkout", Kind: "simulator", Command: ios, Can: []string{"stop", "open"}},
 				{Name: "iPhone 17", Kind: "simulator", Command: ios, Can: []string{"stop", "open"}},
+				{Name: "iPad mini", Kind: "simulator", Command: ios, Note: "protected"}, // nothing can be done with it
 				{Name: "Pixel_9", Kind: "simulator", Command: "Android emulator", Can: []string{"stop"}},
 				{Name: "greenhouse-5173", Kind: "dev", Project: "greenhouse", Command: "npm run dev", Ports: []int{5173}, Memory: 210 << 20, Can: []string{"stop", "move", "logs"}},
 				{Name: "application.com.example.notes.38841.38849", Kind: "service", Command: "notes", Ports: []int{7265}, Can: []string{"stop"}},

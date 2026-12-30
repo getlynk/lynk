@@ -41,7 +41,7 @@ const card = (key, screen, name, facts, actions, at) => {
   const to = at && `href="/simulator/?${e(at)}"`;
   return `<div class="it sim" data-k="${e(key)}">
     ${to ? `<a class="tray" ${to} tabindex="-1" aria-hidden="true">${screen}</a>` : `<div class="tray">${screen}</div>`}
-    <div class="cap">${to ? `<a ${to}>${text}</a>` : `<div>${text}</div>`}${overflow(...actions)}</div>
+    <div class="cap">${to ? `<a ${to}>${text}</a>` : `<div>${text}</div>`}${actions.length ? overflow(...actions) : ''}</div>
   </div>`;
 };
 const blank = (...says) => `<span class="none">${says.join('')}</span>`;
@@ -66,7 +66,7 @@ function simulator(id) {
     id,
     usable
       ? blank(icon('smartphone'), 'No picture yet') + `<img src="${e(source(id))}" data-live="${e(id)}" class="${seen.has(id) ? 'seen' : ''}" alt="" loading="lazy">`
-      : blank(icon('smartphone'), away ? 'Away' : x.stopped ? 'Off' : 'Android emulator', !away && x.stopped ? run('Turn on', start, held ? undefined : x.machine) : ''),
+      : blank(icon('smartphone'), away ? 'Away' : x.stopped ? 'Off' : x.note === 'protected' ? 'Protected' : 'Android emulator', !away && x.stopped ? run('Turn on', start, held ? undefined : x.machine) : ''),
     x.name,
     [held ? held.thread?.title || 'Added by hand' : 'Not from LYNK', [held?.device, x.machine, held && left(held.until)].filter(Boolean).join(' · ')],
     [
