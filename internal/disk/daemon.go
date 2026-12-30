@@ -49,6 +49,13 @@ func frozen(specs []string, now time.Time) bool {
 func three(now time.Time) time.Time {
 	return time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
 }
+func nextThree(now time.Time) time.Time {
+	t := three(now)
+	if !now.Before(t) {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t
+}
 func Due(st State, now time.Time, onMains bool, batteryPct int, pressureLevel string) (bool, bool, string) {
 	now = now.Round(0)
 	if frozen(st.Freeze, now) {
@@ -76,7 +83,7 @@ func Due(st State, now time.Time, onMains bool, batteryPct int, pressureLevel st
 	default:
 		due := st.Next
 		if due.IsZero() || due.After(now.Add(day)) {
-			due = three(now)
+			due = nextThree(now)
 		}
 		if now.Before(due) || !st.Tried.Before(due) || !st.Tried.Before(three(now)) {
 			nightReason = "already scheduled"
@@ -173,7 +180,7 @@ func check(ctx context.Context, d *node.Daemon) error {
 	cfg := config(m)
 	st := load[State](n, "state.json")
 	if st.Next.IsZero() || st.Next.After(now.Add(day)) {
-		st.Next = three(now)
+		st.Next = nextThree(now)
 	}
 	if !st.Poll.IsZero() && (now.Sub(st.Poll) > 2*time.Hour || now.Before(st.Poll)) {
 		st.WakeAt = now
@@ -201,10 +208,7 @@ func check(ctx context.Context, d *node.Daemon) error {
 	prevTried := st.Tried
 	if night {
 		st.Tried = now
-		st.Next = three(now)
-		if !now.Before(st.Next) {
-			st.Next = st.Next.AddDate(0, 0, 1)
-		}
+		st.Next = nextThree(now)
 	}
 	if homeUrgent {
 		st.Backoff = now.Add(30 * time.Minute)
