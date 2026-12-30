@@ -570,7 +570,8 @@ main {
     0 0 0 4px var(--ink),
     0 8px 24px rgb(0 0 0/0.16);
 }
-.sim .failed {
+.sim img:not(.seen),
+.sim .none:has(+ .seen) {
   visibility: hidden;
 }
 .sim .cap a {
