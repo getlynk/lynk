@@ -12,7 +12,7 @@ const place = x => new URLSearchParams({ on: x.machine, name: x.name });
 
 // Each picture asks for the next one a while after it came, as long as somebody looks.
 const asked = {}; // how many of each simulator
-const failed = new Set();
+const seen = new Set(); // whose picture came
 const timers = {};
 const source = id => `/api/simulator/${encodeURIComponent(thing(id).machine)}/${encodeURIComponent(thing(id).name)}?${asked[id] || 0}`;
 function again(img) {
@@ -25,8 +25,8 @@ for (const [event, pause] of [['load', 2000], ['error', 10000]])
   document.addEventListener(event, ({ target: img }) => {
     const id = img.dataset?.live;
     if (!id) return;
-    failed[event === 'error' ? 'add' : 'delete'](id);
-    img.classList.toggle('failed', event === 'error');
+    seen[event === 'load' ? 'add' : 'delete'](id);
+    img.classList.toggle('seen', event === 'load');
     clearTimeout(timers[id]);
     timers[id] = setTimeout(again, pause, img);
   }, true);
@@ -34,7 +34,7 @@ document.addEventListener('visibilitychange', () => $$('img[data-live]').forEach
 
 const left = until => {
   const minutes = Math.max(1, Math.round((Date.parse(until) - Date.now()) / 6e4));
-  return (minutes < 90 ? minutes + ' min' : Math.round(minutes / 60) + ' h') + ' left';
+  return (minutes < 90 ? minutes + '\u00a0min' : Math.round(minutes / 60) + '\u00a0h') + '\u00a0left';
 };
 const card = (key, screen, name, facts, actions, at) => {
   const text = `<b class="cut" title="${e(name)}">${e(name)}</b>${facts.filter(Boolean).map(x => `<span class="sub">${e(x)}</span>`).join('')}`;
@@ -65,7 +65,7 @@ function simulator(id) {
   return card(
     id,
     usable
-      ? blank(icon('smartphone')) + `<img src="${e(source(id))}" data-live="${e(id)}" class="${failed.has(id) ? 'failed' : ''}" alt="" loading="lazy">`
+      ? blank(icon('smartphone'), 'No picture yet') + `<img src="${e(source(id))}" data-live="${e(id)}" class="${seen.has(id) ? 'seen' : ''}" alt="" loading="lazy">`
       : blank(icon('smartphone'), away ? 'Away' : x.stopped ? 'Off' : 'Android emulator', !away && x.stopped ? run('Turn on', start, held ? undefined : x.machine) : ''),
     x.name,
     [held ? held.thread?.title || 'Added by hand' : 'Not from LYNK', [held?.device, x.machine, held && left(held.until)].filter(Boolean).join(' · ')],
