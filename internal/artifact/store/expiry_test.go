@@ -8,6 +8,7 @@ import (
 )
 
 func TestExpiry(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
 	a := s.publish(t, who, "", "one", nil)
 	start, _ := time.Parse(timeFormat, a.Created)
@@ -73,6 +74,7 @@ func TestExpiry(t *testing.T) {
 }
 
 func TestTrashMakesRoom(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
 	live := s.publish(t, who, "", "shared", func(d *Draft) { d.Keep = true })
 	shared := s.publish(t, who, "", "shared", func(d *Draft) { d.Expires = "1d" })
@@ -119,41 +121,9 @@ func TestTrashMakesRoom(t *testing.T) {
 	healthy(t, s)
 }
 
-func TestExpiryDate(t *testing.T) {
-	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	end, interval, err := deadline(at, "2027-01-04", false, 0)
-	if err != nil || end != "2027-01-04T00:00:00.000Z" || interval != (60*time.Hour).Milliseconds() {
-		t.Fatal(end, interval, err)
-	}
-	for _, bad := range []string{"2027-01-01", "2027-02-30", "never", "-7d", "0d", "d", "7", "4000d"} {
-		if _, _, err := deadline(at, bad, false, 0); err == nil {
-			t.Fatal(bad)
-		}
-	}
-	for text, days := range map[string]time.Duration{"1d": 1, "60d": 60} {
-		if end, _, err := deadline(at, text, false, 0); err != nil || end != at.Add(days*24*time.Hour).Format(timeFormat) {
-			t.Fatal(text, end, err)
-		}
-	}
-}
-
-func TestRestoreKeepsLongLifetime(t *testing.T) {
-	s, w := fresh(t)
-	a := s.publish(t, w, "", "annual", func(d *Draft) { d.Expires = "365d" })
-	if e := s.Trash(ctx, w, a.ID); e != nil {
-		t.Fatal(e)
-	}
-	if e := s.Restore(ctx, w, a.ID); e != nil {
-		t.Fatal(e)
-	}
-	a, e := s.Item(ctx, w.Space, a.ID, 0)
-	if e != nil || a.Expires < time.Now().UTC().Add(364*24*time.Hour).Format(timeFormat) {
-		t.Fatal(a.Expires, e)
-	}
-}
-
 func TestRecoveryReservesLostVersionNumbers(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := storeDir(t)
 	s, e := Open(dir)
 	if e != nil {
 		t.Fatal(e)

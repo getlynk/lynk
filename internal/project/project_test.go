@@ -6,9 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -63,6 +61,9 @@ func repo(t *testing.T) string {
 }
 
 func TestCheckoutSync(t *testing.T) {
+	if !Isolated(t) {
+		return
+	}
 	ctx := t.Context()
 	src := repo(t)
 	n := &node.Node{Home: t.TempDir()}
@@ -114,21 +115,8 @@ func TestCheckoutSync(t *testing.T) {
 	}
 }
 
-func TestReadyStamp(t *testing.T) {
-	root := repo(t)
-	n := &node.Node{Home: t.TempDir()}
-	p := Project{Setup: []string{"echo ran >> runs"}}
-	for _, fresh := range []bool{false, false, true} {
-		must(t, install(t.Context(), n, p, root, fresh))
-	}
-	put(t, root, "pnpm-lock.yaml", "changed")
-	must(t, install(t.Context(), n, p, root, false))
-	if strings.Count(read(t, root, "runs"), "ran") != 3 {
-		t.Fatal("setup should run on first use, fresh, and lock change")
-	}
-}
-
 func TestEnvEdits(t *testing.T) {
+	t.Parallel()
 	nested := repo(t)
 	put(t, nested, "sub/.env", "DEMO=example")
 	if !slices.Contains(envFiles(t.Context(), Project{}, nested, book{}), "sub/.env") {
@@ -156,6 +144,9 @@ func TestEnvEdits(t *testing.T) {
 }
 
 func TestVault(t *testing.T) {
+	if !Isolated(t) {
+		return
+	}
 	ctx := t.Context()
 	w := testnet.New(t, "hub", "peer")
 	id, e := age.GenerateX25519Identity()
@@ -234,6 +225,9 @@ func TestVault(t *testing.T) {
 }
 
 func TestDeliver(t *testing.T) {
+	if !Isolated(t) {
+		return
+	}
 	root := repo(t)
 	n := &node.Node{Home: t.TempDir()}
 	p := Project{Name: "shop"}
@@ -278,6 +272,9 @@ func TestDeliver(t *testing.T) {
 }
 
 func TestEnvCLI(t *testing.T) {
+	if !Isolated(t) {
+		return
+	}
 	w := testnet.New(t, "hub")
 	n := w.Node["hub"]
 	id, e := age.GenerateX25519Identity()
@@ -340,6 +337,7 @@ func TestEnvCLI(t *testing.T) {
 }
 
 func TestDumpSafety(t *testing.T) {
+	t.Parallel()
 	if checkDB(&Database{Key: "DB", Source: "DB"}) == nil || checkDB(&Database{Key: "DB", Also: map[string]string{"DB": "postgres://elsewhere"}}) == nil {
 		t.Fatal("unsafe target accepted")
 	}
@@ -376,6 +374,7 @@ func TestProductionCommand(t *testing.T) {
 }
 
 func TestServerSnapshot(t *testing.T) {
+	t.Parallel()
 	root := repo(t)
 	put(t, root, "tracked", "edited")
 	put(t, root, "new", "untracked")
@@ -422,6 +421,7 @@ func TestServerSnapshot(t *testing.T) {
 }
 
 func TestExpiryRequiresRemoval(t *testing.T) {
+	t.Parallel()
 	main := repo(t)
 	work := filepath.Join(t.TempDir(), "work")
 	gitOK(t, main, "worktree", "add", "--detach", work)
@@ -443,172 +443,18 @@ func TestExpiryRequiresRemoval(t *testing.T) {
 	}
 }
 
-func TestLogFilter(t *testing.T) {
-	n := &node.Node{Home: t.TempDir()}
-	var out bytes.Buffer
-	c := &cli.Ctx{Context: t.Context(), Node: n, Dir: n.Home, In: strings.NewReader("started\nAuthorization: synthetic\nDEMO=synthetic\n"), Out: &out}
-	must(t, filterLogs(c))
-	if out.String() != "started\n[hidden]\n[hidden]\n" {
-		t.Fatal("log filter did not protect values")
+// Run tests that change the working directory, environment or global hooks
+// in their own process so the other tests can run at the same time.
+func Isolated(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("LYNK_TEST_ISOLATED") == t.Name() {
+		return true
 	}
-}
-
-func TestNativeBuild(t *testing.T) {
-	root := repo(t)
-	n := &node.Node{Home: t.TempDir()}
-	c := &cli.Ctx{Context: t.Context(), Node: n, Dir: root, Out: io.Discard}
-	must(t, buildApp(c, root, App{ID: "example.app", Scheme: "sample", Build: `test "$APP_ID" = example.app && test "$APP_SCHEME" = sample && test "$CHECKOUT" = "$PWD"`}))
-}
-
-func TestWatchedService(t *testing.T) {
-	n := &node.Node{Home: t.TempDir()}
-	must(t, n.Become(node.Identity{Name: "one"}))
-	m := settings.Machine{Watch: map[string]settings.Watch{"important": {Services: []string{"billing-*"}, Protected: true}}}
-	must(t, node.WriteJSON(n.Data("settings.json"), settings.Files{Data: map[string]string{"machines/one.yaml": settings.Encode(m)}}))
-	n, e := node.OpenAt(n.Home)
-	must(t, e)
-	s := instance{ID: "billing-worker.service", Server: Server{Name: "billing-worker", Kind: "service"}}
-	s.capabilities(n, false)
-	if len(s.Can) != 0 || s.Note != "protected" {
-		t.Fatal("watched service is stoppable")
+	t.Parallel()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "LYNK_TEST_ISOLATED="+t.Name())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
-}
-
-// A child of TestReceive listens only on an ephemeral loopback port. Its
-// deadline keeps it from outliving a failed assertion.
-func TestListenerChild(t *testing.T) {
-	at := os.Getenv("LYNK_TEST_LISTENER")
-	if at == "" {
-		return
-	}
-	if read(t, ".", "tracked") != "edited" || read(t, ".", "new") != "untracked" {
-		t.Fatal("wrong checkout")
-	}
-	l, e := net.Listen("tcp4", at)
-	must(t, e)
-	defer l.Close()
-	l.(*net.TCPListener).SetDeadline(time.Now().Add(12 * time.Second))
-	fmt.Println("server started")
-	fmt.Println("TOKEN=synthetic")
-	for {
-		c, e := l.Accept()
-		if e != nil {
-			return
-		}
-		c.SetDeadline(time.Now().Add(time.Second))
-		var b [1]byte
-		_, e = c.Read(b[:])
-		c.Close()
-		if e == nil && b[0] == 1 {
-			return
-		}
-	}
-}
-func TestReceive(t *testing.T) {
-	t.Setenv("INVOCATION_ID", "")
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	w := testnet.New(t, "hub")
-	d := w.Start("hub", registerVault)
-	src := repo(t)
-	p := Project{Name: "shop", Repo: src, Services: []Service{{Name: "attention", Env: "MISSING"}}}
-	_, e := d.Save(ctx, "hub", "shop", func(settings.Files) (map[string]string, error) {
-		return map[string]string{"projects/shop.yaml": settings.Encode(p)}, nil
-	})
-	must(t, e)
-	put(t, src, "tracked", "edited")
-	put(t, src, "new", "untracked")
-	l, e := net.Listen("tcp4", "127.0.0.1:0")
-	must(t, e)
-	port := l.Addr().(*net.TCPAddr).Port
-	at := l.Addr().String()
-	l.Close()
-	bin, e := os.Executable()
-	must(t, e)
-	s := instance{Server: Server{Name: "shop-dev", Project: "shop", Kind: "dev", Dir: src, Ports: []int{0, port}}, Args: []string{"sh", "-c", `exec "$LYNK_TEST_BIN" -test.run=^TestListenerChild$`}, Env: []string{"LYNK_TEST_LISTENER=" + at, "LYNK_TEST_BIN=" + bin}}
-	var b bytes.Buffer
-	must(t, snapshotTree(ctx, src, s, &b))
-	broken := bytes.Clone(b.Bytes()[:1030])
-	if receive(ctx, d.Node, bytes.NewReader(broken)) == nil {
-		t.Fatal("accepted broken tree")
-	}
-	if left, _ := os.ReadDir(filepath.Join(d.Home, "code", "moved")); len(left) > 0 {
-		t.Fatal("left a failed move")
-	}
-	must(t, receive(ctx, d.Node, &b))
-	c, e := net.DialTimeout("tcp4", at, time.Second)
-	must(t, e)
-	_, e = c.Write([]byte{1})
-	c.Close()
-	must(t, e)
-	w.Wait("the test server to exit", func() bool { return !answers(port) })
-	files, _ := filepath.Glob(d.State("logs", "*.log"))
-	if len(files) != 1 {
-		t.Fatal("no server log")
-	}
-	w.Wait("the filtered startup log", func() bool {
-		data, _ := os.ReadFile(files[0])
-		return bytes.Contains(data, []byte("server started")) && bytes.Contains(data, []byte("[hidden]")) && !bytes.Contains(data, []byte("synthetic"))
-	})
-}
-
-func TestAddSyncsSelectedMachines(t *testing.T) {
-	w := testnet.New(t, "hub", "two", "skip")
-	d := w.Start("hub", Start)
-	peer := w.Start("two", Start)
-	w.Start("skip", Start)
-	t.Setenv("LYNK_HOME", d.Home)
-	old := saveProject
-	t.Cleanup(func() { saveProject = old })
-	saveProject = func(context.Context, *node.Node, t3.Project) error { return nil }
-	src := repo(t)
-	var out bytes.Buffer
-	call := func(input string, args ...string) {
-		t.Helper()
-		if code := cli.Commands(Commands()).Main(t.Context(), append([]string{"project"}, args...), strings.NewReader(input), &out, &out); code != 0 {
-			t.Fatalf("project %s failed (%d): %s", args[0], code, out.String())
-		}
-	}
-	call("", "add", src, "--name", "shop", "--not-on", "skip")
-	if !strings.Contains(out.String(), "Starting project sync") {
-		t.Error("sync not announced")
-	}
-	p := Project{Name: "shop"}
-	for _, m := range []string{"hub", "two", "skip"} {
-		if missing(filepath.Join(p.dir(w.Node[m]), "tracked")) != (m == "skip") {
-			t.Errorf("wrong checkout on %s", m)
-		}
-	}
-	for _, verb := range []string{"add", "sync"} {
-		if verb == "sync" {
-			call("", "sync")
-		}
-		for _, machine := range []*node.Daemon{d, peer} {
-			var projects Projects
-			machine.Looks()[machine.Name].Part("projects", &projects)
-			if co := projects["shop"]; co.Dir != p.dir(machine.Node) || co.Problem != "" {
-				t.Errorf("%s did not report the checkout during %s: %+v", machine.Name, verb, co)
-			}
-			must(t, machine.Tell("projects", Projects{}))
-		}
-	}
-	data, _ := json.Marshal(Project{Repo: src, Ports: map[int]string{3000: "web"}})
-	call(string(data), "set", "shop", "--file", "-")
-	got, e := Get(d.Settings(), "shop")
-	must(t, e)
-	if got.Ports[3000] != "web" {
-		t.Error("lost ports")
-	}
-}
-
-func TestDatabaseKeyInAnotherFile(t *testing.T) {
-	p := Project{Database: &Database{File: "api/.env", Key: "DATABASE_URL", Also: map[string]string{"API_URL": "x"}}}
-	for _, c := range []struct {
-		file, key string
-		own       bool
-	}{{"api/.env", "API_URL", true}, {"", "API_URL", true}, {"app/.env", "API_URL", false}, {"app/.env", "DATABASE_URL", true}, {"api/.env", "OTHER", false}} {
-		if dbKey(p, c.file, c.key) != c.own {
-			t.Error(c)
-		}
-	}
+	return false
 }

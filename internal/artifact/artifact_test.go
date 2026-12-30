@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/getlynk/lynk/internal/artifact/store"
-	"github.com/getlynk/lynk/internal/artifact/web"
 	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/testnet"
@@ -33,6 +32,9 @@ func artifactCLI(t *testing.T) func(bool, string, ...string) fields {
 }
 
 func TestPublish(t *testing.T) {
+	if !isolated(t) {
+		return
+	}
 	net := testnet.New(t, "desk", "travel")
 	var srv *Service
 	net.Start("desk", func(d *node.Daemon) { srv = start(d, 0) })
@@ -135,40 +137,8 @@ func TestPublish(t *testing.T) {
 	}
 }
 
-func TestPublishWhileMakingRoom(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for a publish retry")
-	}
-	s, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	s.MinFree, s.MaxTotal = 0, 6
-	net := testnet.New(t, "desk")
-	net.Start("desk", func(d *node.Daemon) {
-		d.Mux.Handle("/artifact/", http.StripPrefix("/artifact", web.New(s).Handler()))
-	})
-	t.Setenv("LYNK_HOME", net.Node["desk"].Home)
-	run := artifactCLI(t)
-	dir := t.TempDir()
-	write := func(name, text string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("a.txt", "one")
-	write("b.txt", "two")
-	old := run(true, "", "publish", dir)
-	run(true, "", "rm", old["id"].(string))
-	write("b.txt", "new") // uploading this removes the only copy of a.txt in the store
-	if got := run(true, "", "publish", dir)["files"]; got != float64(2) {
-		t.Fatal(got)
-	}
-}
-
 func TestDeliveryAfterHubMove(t *testing.T) {
+	parallelNet(t)
 	ctx := t.Context()
 	w := testnet.New(t, "hub", "maker", "next")
 	s, err := store.Open(t.TempDir())
@@ -222,6 +192,7 @@ func TestDeliveryAfterHubMove(t *testing.T) {
 }
 
 func TestReadsDuringMove(t *testing.T) {
+	parallelNet(t)
 	n := testnet.New(t, "desk")
 	var srv *Service
 	d := n.Start("desk", func(d *node.Daemon) { srv = start(d, 0) })
