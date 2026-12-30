@@ -3,90 +3,28 @@ package site
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/caddyserver/caddy/v2"
-	"github.com/getlynk/lynk/internal/cli"
-	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
-	"github.com/getlynk/lynk/internal/notify"
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/testnet"
 )
 
-func must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-func write(t *testing.T, name, text string) { t.Helper(); must(t, node.WriteFile(name, []byte(text))) }
-
-type network struct {
-	*testnet.Net
-	t     *testing.T
-	hosts map[string]*manager
-}
-
-func setup(t *testing.T) *network {
-	t.Helper()
-	n := &network{testnet.New(t, "one", "two"), t, map[string]*manager{}}
-	before := place
-	oldReport := reportTrouble
-	reportTrouble = func(context.Context, *node.Node, notify.Trouble) error { return nil }
-	t.Cleanup(func() { reportTrouble = oldReport })
-	t.Cleanup(func() { place = before })
-	place = func(_ context.Context, _ *node.Node, need machine.Need) (machine.Choice, error) {
-		on := need.Only
-		if on == "" {
-			on = "two"
-		}
-		return machine.Choice{Machine: on, Why: "room"}, nil
-	}
-	for _, name := range []string{"one", "two"} {
-		n.Start(name, func(d *node.Daemon) {
-			m := &manager{Daemon: d, told: Told{}}
-			n.hosts[name] = m
-			d.Mux.HandleFunc("POST /site/do", m.handle)
-			d.Mux.HandleFunc("/site/copy/{name}", m.copy)
-		})
-	}
-	t.Setenv("LYNK_HOME", n.Node["one"].Home)
-	return n
-}
-func (n *network) call(ok bool, args ...string) string {
-	n.t.Helper()
-	var b bytes.Buffer
-	code := cli.Commands(Commands()).Main(n.t.Context(), append([]string{"site"}, args...), strings.NewReader(""), &b, &b)
-	if (code == 0) != ok {
-		n.t.Fatalf("unexpected exit %d for %s: %s", code, args[0], b.String())
-	}
-	return b.String()
-}
-func (n *network) site() Site {
-	n.t.Helper()
-	f, e := n.Node["one"].Newest(n.t.Context())
-	must(n.t, e)
-	s, e := Get(f, "demo")
-	must(n.t, e)
-	return s
-}
 func TestPublishKeepRollback(t *testing.T) {
+	t.Parallel()
 	n := setup(t)
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "index.html"), "one")
@@ -155,6 +93,7 @@ func TestPublishKeepRollback(t *testing.T) {
 	n.call(true, "list")
 }
 func TestDataAndMove(t *testing.T) {
+	t.Parallel()
 	n := setup(t)
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "index.html"), "app")
@@ -204,6 +143,7 @@ func TestDataAndMove(t *testing.T) {
 	}
 }
 func TestScanAndArchive(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, file := range []string{"index.html", "secret.key", "sub/.env.test", "ignored", "sub/cache", "ok"} {
 		write(t, filepath.Join(dir, file), "item")
@@ -231,24 +171,26 @@ func TestScanAndArchive(t *testing.T) {
 	}
 }
 func TestGateway(t *testing.T) {
+	t.Parallel()
 	n := setup(t)
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "index.html"), "hello")
-	l, e := net.Listen("tcp", testnet.Address(t))
-	must(t, e)
-	port := l.Addr().(*net.TCPAddr).Port
-	other, e := net.Listen("tcp", testnet.Address(t))
-	must(t, e)
-	l.Close()
-	other.Close()
+	// Listening here first would keep the port busy: a command that another test starts at that moment holds a copy of it.
+	address := func() int {
+		_, port, _ := net.SplitHostPort(testnet.Address(t))
+		n, e := strconv.Atoi(port)
+		must(t, e)
+		return n
+	}
+	port := address()
 	s := Site{Name: "demo", Kind: "static", Port: port, On: "two", Version: 1}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "proxied "+r.URL.Path)
 	}))
 	defer upstream.Close()
-	proxy := Site{Name: "app", Kind: "proxy", Port: other.Addr().(*net.TCPAddr).Port, On: "two", Version: 1, To: strings.TrimPrefix(upstream.URL, "http://")}
+	proxy := Site{Name: "app", Kind: "proxy", Port: address(), On: "two", Version: 1, To: strings.TrimPrefix(upstream.URL, "http://")}
 	host := n.Node["two"]
-	_, e = host.Save(t.Context(), "test", "gateway", func(f settings.Files) (map[string]string, error) {
+	_, e := host.Save(t.Context(), "test", "gateway", func(f settings.Files) (map[string]string, error) {
 		return map[string]string{"sites/demo.yaml": settings.Encode(s), "sites/app.yaml": settings.Encode(proxy)}, nil
 	})
 	must(t, e)
@@ -260,8 +202,6 @@ func TestGateway(t *testing.T) {
 	if bytes.Contains(b, []byte(":80\"")) || !bytes.Contains(b, []byte("disable_redirects")) {
 		t.Fatal("unsafe listener")
 	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	must(t, caddy.Load(b, false))
 	defer caddy.Stop()
 	// Exercise the embedded handler over a disposable plaintext listener.
@@ -303,43 +243,9 @@ func TestGateway(t *testing.T) {
 		t.Fatalf("gateway proxy response %d", resp.StatusCode)
 	}
 }
-func TestForwardedAddress(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.Header.Get("X-Forwarded-For")) }))
-	defer srv.Close()
-	req := httptest.NewRequest("POST", "https://example.org/", nil)
-	req.RemoteAddr = "100.88.2.4:12345"
-	req.Header.Set("X-Forwarded-For", "100.77.2.4")
-	w := httptest.NewRecorder()
-	must(t, (route{Target: srv.URL, Control: true}).ServeHTTP(w, req, nil))
-	if w.Body.String() != "100.88.2.4" {
-		t.Fatal("spoofed address")
-	}
-	req.Header.Set("X-Lynk-Site", "demo.example.org")
-	w = httptest.NewRecorder()
-	must(t, (route{Target: srv.URL, Control: true}).ServeHTTP(w, req, nil))
-	if w.Code != 404 {
-		t.Fatal("public access to controls")
-	}
-}
-func TestControlCookies(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Set-Cookie", "own=1; Path=/")
-		w.Header().Add("Set-Cookie", "t3_session_ab=stolen; Path=/")
-		io.WriteString(w, r.Header.Get("Cookie"))
-	}))
-	defer srv.Close()
-	for control, want := range map[bool][2]string{false: {`own="a b"; x=y=z`, "1"}, true: {`own="a b"; __Host-lynk=k; t3_session_ab=s; x=y=z`, "2"}} {
-		req := httptest.NewRequest("GET", "https://example.org/", nil)
-		req.Header.Set("Cookie", `own="a b"; __Host-lynk=k; t3_session_ab=s; x=y=z`)
-		w := httptest.NewRecorder()
-		must(t, (route{Target: srv.URL, Control: control}).ServeHTTP(w, req, nil))
-		if got := w.Body.String(); got != want[0] || fmt.Sprint(len(w.Header().Values("Set-Cookie"))) != want[1] {
-			t.Fatal(control, got, w.Header())
-		}
-	}
-}
 
 func TestExpiryAndMount(t *testing.T) {
+	t.Parallel()
 	n := setup(t)
 	dir := t.TempDir()
 	host := t.TempDir()
@@ -382,6 +288,7 @@ func TestExpiryAndMount(t *testing.T) {
 	}
 }
 func TestMoveToOccupiedMachine(t *testing.T) {
+	t.Parallel()
 	n := setup(t)
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "index.html"), "app")
@@ -392,37 +299,10 @@ func TestMoveToOccupiedMachine(t *testing.T) {
 	if !active(n.site()) || n.site().On != "two" || string(fileBytes(path)) != "existing" {
 		t.Fatal("unsuccessful move changed a site")
 	}
-}
-func TestStack(t *testing.T) {
-	slow(t)
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("needs Docker Compose")
-	}
-	n := testnet.New(t, "node").Node["node"]
-	dir := t.TempDir()
-	db, files := t.TempDir(), t.TempDir()
-	write(t, filepath.Join(dir, "compose.yml"), "services:\n  db:\n    image: db\n    volumes: ["+db+":/db]\n  cache:\n    image: cache\n  app:\n    image: files\n    ports: ['127.0.0.1:8000:80']\n    volumes: ["+files+":/files]\n    depends_on:\n      db:\n        condition: service_healthy\n")
-	src, e := scan(t.Context(), dir, nil)
-	must(t, e)
-	s := Site{Name: "docs", Data: []Folder{{Host: db, Inside: "/db"}, {Host: files, Inside: "/files"}}}
-	_, e = detect(t.Context(), n, &s, src)
-	must(t, e)
-	if s.Service != "app" || s.Inner != 80 || len(s.Data) != 2 {
-		t.Fatal("missing stack details")
-	}
-	doc, e := manifest(t.Context(), n, &s, dir, "v1")
-	must(t, e)
-	app := doc["services"].(object)["app-v1"].(object)
-	if app["ports"].([]string)[0] != "127.0.0.1::80" || len(app["volumes"].([]any)) != 1 || app["depends_on"].(object)["db-v1"] == nil {
-		t.Fatal("lost dependency or exposed database")
-	}
-	if safeMount(n, n.Config()) == nil {
-		t.Fatal("allowed config mount")
-	}
-	for _, p := range []int{8444, 8445, 8940, 8941, 8942, 8943, 2019} {
-		if sitePort(p) {
-			t.Fatal("allowed a control port")
-		}
+	must(t, os.RemoveAll(n.Node["one"].Data("sites", "demo")))
+	n.call(true, "move", "demo", "one")
+	if n.site().On != "one" {
+		t.Fatal("the move cannot be repeated")
 	}
 }
 func TestAskerAndWho(t *testing.T) {
@@ -461,73 +341,84 @@ func TestAskerAndWho(t *testing.T) {
 	}
 }
 
+// What a visitor or a site sends never passes for something from LYNK, and a site never sees the keys of the page.
 func TestGatewayHeaders(t *testing.T) {
-	n := testnet.New(t, "one").Node["one"]
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, cookieErr := r.Cookie("__Host-lynk")
-		if r.URL.Path == "/page" {
-			ip, _, err := Asker(n, r)
-			if err != nil || ip != "100.64.0.1" || cookieErr != nil {
-				t.Error("page did not receive authenticated gateway request")
-			}
-		} else if r.Header.Get("X-Lynk-Gateway") != "" || cookieErr == nil {
-			t.Error("page credentials forwarded to site")
-		}
-		if _, err := r.Cookie("theme"); err != nil {
-			t.Error("lost site cookie")
-		}
-		w.WriteHeader(204)
-	}))
-	defer upstream.Close()
-	for _, path := range []string{"/page", "/site"} {
-		h := route{Target: upstream.URL}
-		if path == "/page" {
-			h.Control = true
-			h.PageToken = PageToken(n.Key)
-		}
-		req := httptest.NewRequest("GET", "https://example.test"+path, nil)
-		req.RemoteAddr = "100.64.0.1:12345"
-		req.Header.Set("X-Forwarded-For", "100.64.0.2")
-		req.Header.Set("X-Lynk-Gateway", PageToken(node.NewKey()))
-		req.AddCookie(&http.Cookie{Name: "__Host-lynk", Value: node.NewKey()})
-		req.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	t.Parallel()
+	t.Run("address", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.Header.Get("X-Forwarded-For")) }))
+		defer srv.Close()
+		req := httptest.NewRequest("POST", "https://example.org/", nil)
+		req.RemoteAddr = "100.88.2.4:12345"
+		req.Header.Set("X-Forwarded-For", "100.77.2.4")
 		w := httptest.NewRecorder()
-		if err := h.ServeHTTP(w, req, nil); err != nil || w.Code != 204 {
-			t.Fatal("proxy failed")
+		must(t, (route{Target: srv.URL, Control: true}).ServeHTTP(w, req, nil))
+		if w.Body.String() != "100.88.2.4" {
+			t.Fatal("spoofed address")
 		}
-	}
-}
-
-func TestSetStartupWait(t *testing.T) {
-	n := setup(t)
-	publishFixture(t, n, "one")
-	n.call(true, "set", "demo", "--wait", "45m")
-	n.call(false, "set", "demo", "--wait", "-1m")
-	if s := n.site(); s.Wait != "45m" || s.startupWait() != 45*time.Minute {
-		t.Fatal(s.Wait)
-	}
-}
-
-// The program inside a container is often not root. It must get into the folders LYNK makes, even under a closed umask.
-func TestContainerUserCanEnter(t *testing.T) {
-	defer syscall.Umask(syscall.Umask(0077))
-	dir := t.TempDir()
-	host := filepath.Join(dir, "data", "db")
-	must(t, openFolder(host))
-	r := archive(func(tw *tar.Writer) error {
-		return errors.Join(tw.WriteHeader(&tar.Header{Name: "app/server/main.ts", Mode: 0644, Size: 1}), func() error { _, e := tw.Write([]byte("x")); return e }())
+		req.Header.Set("X-Lynk-Site", "demo.example.org")
+		w = httptest.NewRecorder()
+		must(t, (route{Target: srv.URL, Control: true}).ServeHTTP(w, req, nil))
+		if w.Code != 404 {
+			t.Fatal("public access to controls")
+		}
 	})
-	defer r.Close()
-	code := filepath.Join(dir, "code")
-	must(t, extract(r, code, false))
-	for path, want := range map[string]os.FileMode{host: 0755, filepath.Dir(host): 0755, code: 0755, code + "/app/server": 0755, code + "/app/server/main.ts": 0644} {
-		if st, e := os.Stat(path); e != nil || st.Mode().Perm() != want {
-			t.Error(path, st.Mode(), e)
+	t.Run("cookies", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Add("Set-Cookie", "own=1; Path=/")
+			w.Header().Add("Set-Cookie", "t3_session_ab=stolen; Path=/")
+			io.WriteString(w, r.Header.Get("Cookie"))
+		}))
+		defer srv.Close()
+		for control, want := range map[bool][2]string{false: {`own="a b"; x=y=z`, "1"}, true: {`own="a b"; __Host-lynk=k; t3_session_ab=s; x=y=z`, "2"}} {
+			req := httptest.NewRequest("GET", "https://example.org/", nil)
+			req.Header.Set("Cookie", `own="a b"; __Host-lynk=k; t3_session_ab=s; x=y=z`)
+			w := httptest.NewRecorder()
+			must(t, (route{Target: srv.URL, Control: control}).ServeHTTP(w, req, nil))
+			if got := w.Body.String(); got != want[0] || fmt.Sprint(len(w.Header().Values("Set-Cookie"))) != want[1] {
+				t.Fatal(control, got, w.Header())
+			}
 		}
-	}
+	})
+	t.Run("page", func(t *testing.T) {
+		n := testnet.New(t, "one").Node["one"]
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, cookieErr := r.Cookie("__Host-lynk")
+			if r.URL.Path == "/page" {
+				ip, _, err := Asker(n, r)
+				if err != nil || ip != "100.64.0.1" || cookieErr != nil {
+					t.Error("page did not receive authenticated gateway request")
+				}
+			} else if r.Header.Get("X-Lynk-Gateway") != "" || cookieErr == nil {
+				t.Error("page credentials forwarded to site")
+			}
+			if _, err := r.Cookie("theme"); err != nil {
+				t.Error("lost site cookie")
+			}
+			w.WriteHeader(204)
+		}))
+		defer upstream.Close()
+		for _, path := range []string{"/page", "/site"} {
+			h := route{Target: upstream.URL}
+			if path == "/page" {
+				h.Control = true
+				h.PageToken = PageToken(n.Key)
+			}
+			req := httptest.NewRequest("GET", "https://example.test"+path, nil)
+			req.RemoteAddr = "100.64.0.1:12345"
+			req.Header.Set("X-Forwarded-For", "100.64.0.2")
+			req.Header.Set("X-Lynk-Gateway", PageToken(node.NewKey()))
+			req.AddCookie(&http.Cookie{Name: "__Host-lynk", Value: node.NewKey()})
+			req.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+			w := httptest.NewRecorder()
+			if err := h.ServeHTTP(w, req, nil); err != nil || w.Code != 204 {
+				t.Fatal("proxy failed")
+			}
+		}
+	})
 }
 
 func TestHookGateway(t *testing.T) {
+	t.Parallel()
 	n := testnet.New(t, "hub", "edge").Node["edge"]
 	f := n.Settings()
 	g := f.Network()

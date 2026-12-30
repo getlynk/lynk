@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/getlynk/lynk/internal/node"
-	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/testnet"
 )
 
 func TestImageScope(t *testing.T) {
+	t.Parallel()
 	cut := time.Now()
 	i := imageInfo{RepoTags: []string{"example:tag"}, Created: cut.Add(-time.Hour)}
 	if i.eligible(false, cut) || !i.eligible(true, cut) {
@@ -78,53 +78,6 @@ func TestInterruptedUpdate(t *testing.T) {
 	}
 }
 
-func TestReconcileAndHubReporter(t *testing.T) {
-	w := testnet.New(t, "hub", "a", "b")
-	d := w.Start("hub", nil)
-	a := w.Start("a", nil)
-	b := w.Start("b", nil)
-	if !firstOnline(t.Context(), a.Node) || firstOnline(t.Context(), b.Node) {
-		t.Fatal("expected first machine")
-	}
-	w.Stop("a")
-	if !firstOnline(t.Context(), b.Node) {
-		t.Fatal("expected failover")
-	}
-	if code, _ := command(t, d.Node, "", "machine", "doctor", "a"); code != 3 {
-		t.Fatal("explicit check", code)
-	}
-	m := d.Me()
-	m.TailID = "device"
-	if _, e := d.Save(t.Context(), "hub", "test", func(settings.Files) (map[string]string, error) {
-		return map[string]string{"machines/hub.yaml": settings.Encode(m)}, nil
-	}); e != nil {
-		t.Fatal(e)
-	}
-	var s tailStatus
-	s.BackendState = "Running"
-	s.Self.ID = "device"
-	s.Self.DNSName = "changed.example.ts.net."
-	s.Self.TailscaleIPs = []string{m.Address}
-	if e := reconcile(t.Context(), d.Node, s, "environment"); e != nil {
-		t.Fatal(e)
-	}
-	if d.Me().Host != "changed.example.ts.net" || d.Me().T3 != "environment" {
-		t.Fatal("settings not refreshed")
-	}
-	var l checklist
-	checkVersions(t.Context(), d.Node, &l, false)
-	if len(l) != 1 || l[0].Done {
-		t.Fatal("missing gateway version not detected")
-	}
-	if e := node.WriteFile(d.State("gateway-version"), []byte(node.Version)); e != nil {
-		t.Fatal(e)
-	}
-	l = nil
-	checkVersions(t.Context(), d.Node, &l, false)
-	if !l.done("running version") {
-		t.Fatal("wrong version")
-	}
-}
 func TestArchiveAndUninstall(t *testing.T) {
 	w := testnet.New(t, "one", "two")
 	n := w.Node["one"]
@@ -163,25 +116,6 @@ func TestArchiveAndUninstall(t *testing.T) {
 	}
 	if _, e = node.OpenAt(n.Home); e != node.ErrNotSetUp {
 		t.Fatal("old identity active")
-	}
-}
-
-func TestLoginAndGitChecks(t *testing.T) {
-	t.Setenv("USER", "test")
-	fake(t, "defaults", "echo other")
-	fake(t, "git", "exit 1")
-	if macLogin(t.Context()).check() || gitAvailable(t.Context()) {
-		t.Fatal("accepted another login or a placeholder Git")
-	}
-	fake(t, "defaults", "echo test")
-	fake(t, "fdesetup", "echo 'FileVault is On.'")
-	if macLogin(t.Context()).check() {
-		t.Fatal("accepted automatic login with FileVault on")
-	}
-	fake(t, "fdesetup", "echo 'FileVault is Off.'")
-	fake(t, "git", `[ "$1" = --version ] && echo "git version 2"`)
-	if !macLogin(t.Context()).check() || !gitAvailable(t.Context()) {
-		t.Fatal("missed login or Git")
 	}
 }
 

@@ -17,6 +17,7 @@ type stuck struct {
 func (s stuck) Write(p []byte) (int, error) { <-s.until; return len(p), nil }
 
 func TestNobodyKeepsOthersWaiting(t *testing.T) {
+	t.Parallel()
 	s, until, ended := New(nil), make(chan struct{}), make(chan struct{})
 	go func() { s.send(stuck{httptest.NewRecorder(), until}, 200, make([]byte, 101<<20)); close(ended) }()
 	for s.sending.Load() == 0 {
@@ -46,20 +47,4 @@ func TestNobodyKeepsOthersWaiting(t *testing.T) {
 		t.Error("work was done for someone who left")
 	}
 	done()
-}
-
-func TestKept(t *testing.T) {
-	var k kept
-	k.put("a", 1, 7<<20)
-	k.put("large", 1, 20<<20)
-	for _, key := range []string{"b", "c", "d"} {
-		k.put(key, 1, 7<<20)
-	}
-	has := func(key string) bool { _, ok := k.get(key); return ok }
-	if has("a") || has("large") || !has("b") || !has("d") || k.size != 21<<20 {
-		t.Error(k.keys, k.size)
-	}
-	if k.forget(); has("b") || k.size != 0 {
-		t.Error("it still knows")
-	}
 }

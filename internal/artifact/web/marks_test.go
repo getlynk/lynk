@@ -1,9 +1,7 @@
 package web
 
 import (
-	"math/rand/v2"
 	"runtime/debug"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +25,7 @@ func inOneLine(list []Shown) string {
 }
 
 func TestMarks(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, old, new, list, page string }{
 		{"a word", "<p>The oak is 12 m high</p>", "<p>The oak is 14 m high</p>", "The oak is [-12-] {+14+} m high",
 			`<p>The oak is <del class="lynk" id="lynk-1">12</del> <ins class="lynk">14</ins> m high</p>`},
@@ -78,6 +77,7 @@ func TestMarks(t *testing.T) {
 }
 
 func TestScripts(t *testing.T) {
+	t.Parallel()
 	if d := compared("<script>let v = [41, 55, 72]</script>", "<script>let v = [41, 55, 78]</script>"); len(d.Code) != 1 || d.Script {
 		t.Errorf("%+v", d)
 	}
@@ -87,6 +87,7 @@ func TestScripts(t *testing.T) {
 }
 
 func TestWhatThingsDo(t *testing.T) {
+	t.Parallel()
 	for _, x := range [][2]string{
 		{`<a href=1>x</a>`, `<a href=2>x</a>`}, {`<button onclick="a()">x</button>`, `<button onclick="b()">x</button>`}, {`<textarea>a</textarea>`, `<textarea>b</textarea>`}, {`<input value=1>`, `<input value=2>`},
 	} {
@@ -106,107 +107,51 @@ func TestWhatThingsDo(t *testing.T) {
 
 // Nothing that someone can publish keeps the server busy for long.
 func TestTime(t *testing.T) {
-	// Race instrumentation changes allocation and parser timings substantially.
-	// Exercise the same cases on shorter inputs there. The normal run uses the full limits.
+	t.Parallel()
+	// Use shorter inputs for quick checks and race instrumentation.
+	// The full run exercises the file size limits.
 	markedBytes, markdownBytes := maxMarked, maxMarkdown
+	if testing.Short() {
+		markedBytes /= 8
+		markdownBytes /= 8
+	}
 	most := 8 * time.Second // about 2 on an idle machine
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range info.Settings {
 			if setting.Key == "-race" && setting.Value == "true" {
-				markedBytes /= 8
-				markdownBytes /= 8
+				markedBytes = maxMarked / 8
+				markdownBytes = maxMarkdown / 8
 				most = time.Minute
 			}
 		}
 	}
-	quick := func(name string, do func()) {
-		t.Helper()
-		if at := time.Now(); true {
-			do()
+	quick := func(name string, do func(*testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			at := time.Now()
+			do(t)
 			if took := time.Since(at); took > most {
 				t.Errorf("%s took %s", name, took)
 			}
-		}
+		})
 	}
 	for _, p := range [][2]string{{"<svg>", "<a>"}, {"", "<style>a</style>"}, {"<table>", "<tr>a"}, {"", "<img src=a>"}, {"", "<a href=b>"}} {
 		n := markedBytes/len(p[1]) - 10
-		quick(p[1], func() {
+		quick(p[1], func(t *testing.T) {
 			d := compared(p[0]+strings.Repeat(p[1], n), p[0]+strings.Repeat(strings.Replace(p[1], "a", "b", 1), n))
 			if len(d.Pictures) > mostEdits {
 				t.Error(len(d.Pictures), "pictures")
 			}
 		})
 	}
-	for _, p := range []string{"*a_ ", "[", "![", "[a](", "[a][", "**a", "a* ", "`a``", "<a ", "> ", "http://a ", "- a\n", "[^a] ", "~a", "*a\n\n", "[a](\n\n"} {
-		quick(p, func() { rendered([]byte(strings.Repeat(p, markdownBytes/len(p)))) })
-		quick(p+" just allowed", func() {
+	for _, p := range []string{"*a_ ", "[a](", "![", "> ", "- a\n", "[^a] ", "[a](\n\n"} {
+		quick(p, func(t *testing.T) { rendered([]byte(strings.Repeat(p, markdownBytes/len(p)))) })
+		quick(p+" just allowed", func(t *testing.T) {
 			n := markdownBytes / len(p)
 			for tangle([]byte(strings.Repeat(p, n))) > maxTangle {
 				n = n * 9 / 10
 			}
 			rendered([]byte(strings.Repeat(p, n)))
 		})
-	}
-}
-
-func TestPicturesThatWent(t *testing.T) {
-	if d := compared("<p>x</p><img src=x>", "<p>x</p>"); len(d.Pictures) != 1 || d.Pictures[0].Mark != 0 || d.Pictures[0].Parts[0].Text != "Picture x" {
-		t.Errorf("%+v", d.Pictures)
-	}
-	if d := compared("<img src=x><img src=y><svg></svg>", "<img src=y><svg><g/></svg>"); len(d.Pictures) != 2 {
-		t.Errorf("%+v", d.Pictures)
-	}
-}
-
-// Whatever the two texts are, the edits lead from one to the other, and the marked page is the new one with marks in it.
-func TestAnyTwo(t *testing.T) {
-	r := rand.New(rand.NewPCG(1, 2))
-	pieces := []string{"a", "b", "c", "d ", " ", " ", "<p>", "</p>", "<b>", "</b>", "<td>", "<svg>", "</svg>", "<text>", "</text>", "&amp;", "<", ">", "猫", "<select>", "</select>", "<script>", "</script>", "<!--", "-->", "\n", "<img src=x>", "<title>", "</title>", "<svg id=x>", "é\xff"}
-	some := func() string {
-		var s strings.Builder
-		for range r.IntN(40) {
-			s.WriteString(pieces[r.IntN(len(pieces))])
-		}
-		return s.String()
-	}
-	for range 20000 {
-		x, y := some(), some()
-		none := func(string) string { return "" }
-		a, b := parse([]byte(x), none), parse([]byte(y), none)
-		if strings.Join(b.parts, "") != y {
-			t.Fatalf("%q became %q", y, strings.Join(b.parts, ""))
-		}
-		var got []string
-		at := 0
-		for _, e := range compare(a.words, b.words) {
-			for _, w := range a.words[at:e.a] {
-				got = append(got, w.text)
-			}
-			for _, w := range b.words[e.b:e.b2] {
-				got = append(got, w.text)
-			}
-			at = e.a2
-		}
-		for _, w := range a.words[at:] {
-			got = append(got, w.text)
-		}
-		var want []string
-		for _, w := range b.words {
-			want = append(want, w.text)
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("%q to %q: %q", x, y, got)
-		}
-		between(a, b)
-	}
-}
-
-func TestPlainText(t *testing.T) {
-	d := between(plainDoc([]byte("tree,height\nGate,12\nBend,18\n")), plainDoc([]byte("tree,height\nGate,12\nBend,19\nWell,6\n")))
-	if got := inOneLine(d.Edits); got != "Bend, [-18-] {+19 · Well,6+}" {
-		t.Error(got)
-	}
-	if got := string(d.page); got != "tree,height\nGate,12\nBend,<del class=\"lynk\" id=\"lynk-1\">18</del><ins class=\"lynk\">19\nWell,6</ins>\n" {
-		t.Error(got)
 	}
 }

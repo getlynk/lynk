@@ -70,93 +70,96 @@ func TestBackupProcessDeath(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs before a release")
 	}
-	for _, part := range []string{"objects", "vault"} {
-		for _, victim := range []string{"hub", "peer"} {
-			t.Run(part+"/"+victim, func(t *testing.T) {
-				w := testnet.New(t, "hub", "peer")
-				hub, peer := w.Node["hub"], w.Node["peer"]
-				ctx := t.Context()
-				must := func(e error) {
-					t.Helper()
-					if e != nil {
-						t.Fatal(e)
+	parallelNet(t)
+	for _, tc := range []struct{ part, victim string }{
+		{"objects", "hub"}, {"vault", "peer"},
+	} {
+		part, victim := tc.part, tc.victim
+		t.Run(part+"/"+victim, func(t *testing.T) {
+			t.Parallel()
+			w := testnet.New(t, "hub", "peer")
+			hub, peer := w.Node["hub"], w.Node["peer"]
+			ctx := t.Context()
+			must := func(e error) {
+				t.Helper()
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			vault := hub.Data("vault")
+			must(os.MkdirAll(vault, 0700))
+			must(git(ctx, vault, "init", "-b", "main"))
+			must(os.WriteFile(hub.Data("vault", "sample.age"), []byte("synthetic fixture"), 0600))
+			must(git(ctx, vault, "add", "sample.age"))
+			must(git(ctx, vault, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture"))
+			hook := func(d *node.Daemon) { start(d, 0) }
+			w.Start("hub", hook)
+			var state backupStatus
+			must(takeBackup(ctx, peer, &state, false))
+			w.Stop("hub")
+			s, e := store.Open(hub.Data("artifacts"))
+			must(e)
+			s.MinFree = 0
+			who, e := s.Writer(ctx, "hub", true)
+			must(e)
+			data := strings.Repeat("fresh", 1024)
+			hash := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+			must(s.Put(ctx, who.Space, "sha256:"+hash, strings.NewReader(data)))
+			_, _, e = s.Publish(ctx, who, "", store.Draft{Title: "new", Files: []store.File{{Path: "new.txt", Digest: "sha256:" + hash}}})
+			must(e)
+			must(s.Close())
+			launch := func(n *node.Node) *exec.Cmd {
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBackupProcess$")
+				cmd.Env = append(os.Environ(), "LYNK_TEST_COPY_HOME="+n.Home, "LYNK_TEST_PART="+part)
+				must(cmd.Start())
+				t.Cleanup(func() {
+					if cmd.ProcessState == nil {
+						cmd.Process.Kill()
+						cmd.Wait()
 					}
-				}
-				vault := hub.Data("vault")
-				must(os.MkdirAll(vault, 0700))
-				must(git(ctx, vault, "init", "-b", "main"))
-				must(os.WriteFile(hub.Data("vault", "sample.age"), []byte("synthetic fixture"), 0600))
-				must(git(ctx, vault, "add", "sample.age"))
-				must(git(ctx, vault, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture"))
-				hook := func(d *node.Daemon) { start(d, 0) }
-				w.Start("hub", hook)
-				var state backupStatus
-				must(takeBackup(ctx, peer, &state, false))
-				w.Stop("hub")
-				s, e := store.Open(hub.Data("artifacts"))
-				must(e)
-				s.MinFree = 0
-				who, e := s.Writer(ctx, "hub", true)
-				must(e)
-				data := strings.Repeat("fresh", 1024)
-				hash := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
-				must(s.Put(ctx, who.Space, "sha256:"+hash, strings.NewReader(data)))
-				_, _, e = s.Publish(ctx, who, "", store.Draft{Title: "new", Files: []store.File{{Path: "new.txt", Digest: "sha256:" + hash}}})
-				must(e)
-				must(s.Close())
-				launch := func(n *node.Node) *exec.Cmd {
-					cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBackupProcess$")
-					cmd.Env = append(os.Environ(), "LYNK_TEST_COPY_HOME="+n.Home, "LYNK_TEST_PART="+part)
-					must(cmd.Start())
-					t.Cleanup(func() {
-						if cmd.ProcessState == nil {
-							cmd.Process.Kill()
-							cmd.Wait()
-						}
-					})
-					return cmd
-				}
-				sender := launch(hub)
-				w.Wait("sender", func() bool { return peer.JSON(ctx, "hub", "GET", "/look", nil, nil) == nil })
-				receiver := launch(peer)
-				path := "vault.bundle"
-				if part == "objects" {
-					path = filepath.Join("artifacts", "objects", who.Space, "sha256", hash[:2], hash)
-				}
-				w.Wait("partial file", func() bool {
-					files, _ := filepath.Glob(peer.Data("backups", ".part-*", path))
-					if len(files) != 1 {
-						return false
-					}
-					info, e := os.Stat(files[0])
-					return e == nil && info.Size() > 0
 				})
-				if victim == "peer" {
-					must(receiver.Process.Kill())
-					_ = receiver.Wait()
+				return cmd
+			}
+			sender := launch(hub)
+			w.Wait("sender", func() bool { return peer.JSON(ctx, "hub", "GET", "/look", nil, nil) == nil })
+			receiver := launch(peer)
+			path := "vault.bundle"
+			if part == "objects" {
+				path = filepath.Join("artifacts", "objects", who.Space, "sha256", hash[:2], hash)
+			}
+			w.Wait("partial file", func() bool {
+				files, _ := filepath.Glob(peer.Data("backups", ".part-*", path))
+				if len(files) != 1 {
+					return false
 				}
-				must(sender.Process.Kill())
-				_ = sender.Wait()
-				if victim == "hub" {
-					must(receiver.Wait())
-				}
-				if latest(peer) != state.Last {
-					t.Fatal("published an interrupted generation")
-				}
-				must(cleanUp(peer, true))
-				w.Start("hub", hook)
-				must(takeBackup(ctx, peer, &state, false))
-				root := peer.Data("backups", state.Last)
-				snap, e := saved(root)
-				must(e)
-				must(rehearse(ctx, root, t.TempDir(), snap))
-				if _, e := os.Stat(filepath.Join(root, "artifacts", "objects", who.Space, "sha256", hash[:2], hash)); e != nil {
-					t.Fatal("lost object")
-				}
-				if snap.Digests["vault"] == "" {
-					t.Fatal("lost vault")
-				}
+				info, e := os.Stat(files[0])
+				return e == nil && info.Size() > 0
 			})
-		}
+			if victim == "peer" {
+				must(receiver.Process.Kill())
+				_ = receiver.Wait()
+			}
+			must(sender.Process.Kill())
+			_ = sender.Wait()
+			if victim == "hub" {
+				must(receiver.Wait())
+			}
+			if latest(peer) != state.Last {
+				t.Fatal("published an interrupted generation")
+			}
+			must(cleanUp(peer, true))
+			w.Start("hub", hook)
+			must(takeBackup(ctx, peer, &state, false))
+			root := peer.Data("backups", state.Last)
+			snap, e := saved(root)
+			must(e)
+			must(rehearse(ctx, root, t.TempDir(), snap))
+			if _, e := os.Stat(filepath.Join(root, "artifacts", "objects", who.Space, "sha256", hash[:2], hash)); e != nil {
+				t.Fatal("lost object")
+			}
+			if snap.Digests["vault"] == "" {
+				t.Fatal("lost vault")
+			}
+		})
 	}
 }

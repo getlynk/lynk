@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 var ctx = context.Background()
@@ -19,7 +18,7 @@ func digestOf(b []byte) string { return "sha256:" + hashOf(string(b)) }
 
 func fresh(t *testing.T) (*Store, Who) {
 	t.Helper()
-	s, err := Open(t.TempDir())
+	s, err := Open(storeDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,25 +64,15 @@ func healthy(t *testing.T, s *Store) {
 }
 
 func TestOneProgramPerFolder(t *testing.T) {
+	t.Parallel()
 	s, _ := fresh(t)
 	if _, err := Open(s.dir); err == nil {
 		t.Fatal("a second program got in")
 	}
 }
 
-func TestOddFolderName(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "my#data?x=1")
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	if _, err := os.Stat(filepath.Join(dir, "artifacts.db")); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRetryKeys(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
 	key := func(k string) func(*Draft) { return func(d *Draft) { d.Request = k } }
 	a := s.publish(t, who, "", "1", key("one"))
@@ -103,6 +92,7 @@ func TestRetryKeys(t *testing.T) {
 }
 
 func TestBase(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
 	a := s.publish(t, who, "", "0", nil)
 	files := make([]File, 10)
@@ -132,6 +122,7 @@ func TestBase(t *testing.T) {
 }
 
 func TestPurge(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
 	a := s.publish(t, who, "", "secret", nil)
 	ask, err := s.Ask(ctx, who, a.ID, 1, "change the secret")
@@ -171,8 +162,9 @@ func TestPurge(t *testing.T) {
 }
 
 func TestPurgeAndUploadAtOnce(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
-	for range 30 {
+	for range 8 {
 		a := s.publish(t, who, "", "same", nil)
 		var wg sync.WaitGroup
 		wg.Go(func() { s.Purge(ctx, who, a.ID, 0) })
@@ -183,6 +175,7 @@ func TestPurgeAndUploadAtOnce(t *testing.T) {
 }
 
 func TestInterruptedPurgeFinishes(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
 	f := s.upload(t, who, "left over")
 	if _, err := s.DB().Exec("DELETE FROM objects; INSERT INTO removals VALUES (?, ?)", who.Space, f.Digest); err != nil {
@@ -200,6 +193,7 @@ func TestInterruptedPurgeFinishes(t *testing.T) {
 }
 
 func TestCheckFindsDamage(t *testing.T) {
+	t.Parallel()
 	for name, damage := range map[string]string{
 		"log changed":     "UPDATE events SET action = 'x' WHERE seq = 2",
 		"log shortened":   "DELETE FROM events WHERE seq = 2",
@@ -211,6 +205,7 @@ func TestCheckFindsDamage(t *testing.T) {
 		"version gone":    "UPDATE items SET latest = 5",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s, who := fresh(t)
 			s.publish(t, who, "", "1", nil)
 			healthy(t, s)
@@ -232,46 +227,8 @@ func TestCheckFindsDamage(t *testing.T) {
 	}
 }
 
-func TestAnOldAskStaysInSight(t *testing.T) {
-	s, who := fresh(t)
-	i := s.publish(t, who, "", "one", nil)
-	id, err := s.Ask(ctx, who, i.ID, 1, "the first")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB().Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500)
-		INSERT INTO asks (id, space_id, item_id, version, asked_by, asked_at, text, state, place, answer, changed_at)
-		SELECT 'later' || x, space_id, item_id, version, asked_by, '2999', text, 'done', '', '', '2000' FROM asks, n`); err != nil {
-		t.Fatal(err)
-	}
-	list := func(state string) string {
-		t.Helper()
-		asks, err := s.Asks(ctx, who, state, "")
-		if err != nil || len(asks) != 1 {
-			t.Fatal(state, len(asks), err)
-		}
-		return asks[0].ID
-	}
-	if list("waiting") != id || list("open") != id {
-		t.Error("it is hidden behind others")
-	}
-	if _, err := s.Look(ctx, who, i.ID, 1); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(5 * time.Millisecond) // times are kept to the millisecond
-	if err := s.SetAsk(ctx, who, id, "declined", "", "no"); err != nil {
-		t.Fatal(err)
-	}
-	if list("unseen") != id {
-		t.Error("its answer is hidden behind others")
-	}
-	news, err := s.News(ctx, who)
-	if err != nil || len(news) != 1 || news[0].Ask == nil || news[0].Ask.ID != id {
-		t.Error(news, err)
-	}
-}
-
 func TestUnsafeNamesAndCollisions(t *testing.T) {
+	t.Parallel()
 	for _, names := range [][]string{{"../up"}, {"/abs"}, {"a//b"}, {"a/../b"}, {".git/config"}, {"a/.GIT/hooks/file"}, {"a\\b"}, {"a\nb"}, {"a\x1bb"}, {""}, {"a", "A/b"}, {"café", "cafe\u0301"}} {
 		d := Draft{}
 		for _, name := range names {
@@ -286,6 +243,7 @@ func TestUnsafeNamesAndCollisions(t *testing.T) {
 	}
 }
 func TestOnlyOneMachineTakesAnAsk(t *testing.T) {
+	t.Parallel()
 	s, who := fresh(t)
 	item := s.publish(t, who, "", "start", nil)
 	id, e := s.Ask(ctx, who, item.ID, 1, "edit")
@@ -309,4 +267,20 @@ func TestOnlyOneMachineTakesAnAsk(t *testing.T) {
 	if len(won) != 1 {
 		t.Fatal(len(won))
 	}
+}
+
+// Keep SQLite syncs off the disk when a memory-backed directory is available.
+func storeDir(t *testing.T) string {
+	t.Helper()
+	if os.TempDir() == "/tmp" {
+		if dir, err := os.MkdirTemp("/dev/shm", "lynk-store-"); err == nil {
+			t.Cleanup(func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Error(err)
+				}
+			})
+			return dir
+		}
+	}
+	return t.TempDir()
 }

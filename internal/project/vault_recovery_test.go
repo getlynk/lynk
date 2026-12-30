@@ -16,6 +16,7 @@ import (
 )
 
 func TestRecoverVault(t *testing.T) {
+	parallelNet(t)
 	ctx := t.Context()
 	w := testnet.New(t, "hub", "peer")
 	identity, e := age.GenerateX25519Identity()
@@ -71,6 +72,9 @@ func TestRecoverVault(t *testing.T) {
 }
 
 func TestReturningVault(t *testing.T) {
+	if !Isolated(t) {
+		return
+	}
 	ctx := t.Context()
 	w := testnet.New(t, "hub", "peer")
 	key, e := age.GenerateX25519Identity()
@@ -137,6 +141,7 @@ func TestReturningVault(t *testing.T) {
 }
 
 func TestDamagedVault(t *testing.T) {
+	t.Parallel()
 	p := Project{Name: "demo", Repo: repo(t)}
 	n, _ := checkoutFixture(t, p)
 	key, e := age.GenerateX25519Identity()
@@ -163,6 +168,7 @@ func TestDamagedVault(t *testing.T) {
 }
 
 func TestVaultSecrets(t *testing.T) {
+	parallelNet(t)
 	ctx := t.Context()
 	w := testnet.New(t, "hub", "peer")
 	key, e := age.GenerateX25519Identity()
@@ -246,4 +252,13 @@ func TestVaultSecrets(t *testing.T) {
 	if v, e := openBook(peer.Node, "secrets", b.Data); e != nil || len(v.Items) != 0 || v.Version != 1 {
 		t.Fatal("secret interfered with a project")
 	}
+}
+
+// Start sets LYNK_PROGRAM if it differs. Set it before parallel tests resume.
+func parallelNet(t *testing.T) {
+	t.Helper()
+	if err := os.Setenv("LYNK_PROGRAM", testnet.Program(t)); err != nil {
+		t.Fatal(err)
+	}
+	t.Parallel()
 }

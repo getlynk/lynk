@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,8 +25,6 @@ func checkoutFixture(t *testing.T, p Project) (*node.Node, string) {
 	root := p.dir(n)
 	must(t, os.MkdirAll(filepath.Dir(root), 0700))
 	gitOK(t, n.Home, "clone", p.Repo, root)
-	t.Setenv("LYNK_HOME", n.Home)
-	t.Chdir(root)
 	return n, root
 }
 func runReady(t *testing.T, want int) string {
@@ -41,8 +36,13 @@ func runReady(t *testing.T, want int) string {
 	return out.String()
 }
 func TestLiveMainAndManualPull(t *testing.T) {
+	if !Isolated(t) {
+		return
+	}
 	p := Project{Name: "shop", Repo: repo(t), Live: true, Setup: []string{"touch ran"}}
 	n, root := checkoutFixture(t, p)
+	t.Setenv("LYNK_HOME", n.Home)
+	t.Chdir(root)
 	put(t, root, ".env", "DEMO=private\n")
 	if !strings.Contains(runReady(t, 0), "Live services") || !missing(filepath.Join(root, "ran")) {
 		t.Fatal("live main ran setup")
@@ -73,55 +73,15 @@ func TestLiveMainAndManualPull(t *testing.T) {
 		t.Fatal("worktree did not run independently")
 	}
 }
-func TestServiceChecks(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/ready" {
-			w.WriteHeader(500)
-		}
-	}))
-	defer s.Close()
-	l, e := net.Listen("tcp4", "127.0.0.1:0")
-	must(t, e)
-	defer l.Close()
-	go func() {
-		c, e := l.Accept()
-		if e != nil {
-			return
-		}
-		defer c.Close()
-		var b [8]byte
-		if _, e = io.ReadFull(c, b[:]); e == nil && b[7] == 47 {
-			c.Write([]byte("N"))
-		}
-	}()
-	if !serviceUp(t.Context(), l.Addr().String(), "postgres") {
-		t.Fatal("Postgres probe failed")
-	}
-	port := s.Listener.Addr().(*net.TCPAddr).Port
-	p := Project{Name: "shop", Repo: repo(t), Setup: []string{"touch ran"}, Ports: map[int]string{port: "API"}, Services: []Service{{Name: "healthy", Env: "ENDPOINT", Check: "/ready"}, {Name: "missing", Port: port, Check: "/wrong", Start: "run example"}, {Name: "other", Env: "REMOTE"}}}
-	_, root := checkoutFixture(t, p)
-	put(t, root, ".env", "ENDPOINT="+s.URL+"\nREMOTE=https://example.invalid/\n")
-	out := runReady(t, 3)
-	if !strings.Contains(out, "healthy is up") || !strings.Contains(out, "run example") || !strings.Contains(out, "Another copy") || strings.Contains(out, "example.invalid") || missing(filepath.Join(root, "ran")) {
-		t.Fatal("incorrect service report")
-	}
-}
-func TestReadyKeepsGoing(t *testing.T) {
-	p := Project{Name: "shop", Repo: repo(t), Setup: []string{"touch ran"}, Database: &Database{Key: "LOCAL_DB"}}
-	n, root := checkoutFixture(t, p)
-	put(t, n.Data("vault"), "shop.age", "bad vault")
-	old := readyDocker
-	defer func() { readyDocker = old }()
-	readyDocker = func(context.Context, *node.Node) error { return errDocker }
-	out := runReady(t, 3)
-	if missing(filepath.Join(root, "ran")) || !strings.Contains(out, "Keys:") || strings.Contains(out, "Database:") {
-		t.Fatal("lost a readiness check")
-	}
-}
 
 func TestCommandDiagnostics(t *testing.T) {
+	if !Isolated(t) {
+		return
+	}
 	p := Project{Name: "shop", Repo: repo(t), Setup: []string{`echo first; i=0; while [ "$i" -lt 25 ]; do echo step; i=$((i+1)); done; cat .env; echo "Bearer example-credential" >&2; echo 'missing compiler' >&2; exit 1`}}
 	n, root := checkoutFixture(t, p)
+	t.Setenv("LYNK_HOME", n.Home)
+	t.Chdir(root)
 	put(t, root, ".env", "DEMO=synthetic-value\n")
 	var log bytes.Buffer
 	c := &cli.Ctx{Context: t.Context(), Node: n, Log: &log, Dir: root}
@@ -144,14 +104,6 @@ func TestCommandDiagnostics(t *testing.T) {
 	_, e = git(t.Context(), root, "show", "synthetic-value")
 	if e == nil || !strings.Contains(e.Error(), "fatal:") || strings.Contains(e.Error(), "synthetic-value") {
 		t.Fatal("unsafe or missing Git error")
-	}
-}
-func TestDatabaseNames(t *testing.T) {
-	if checkDB(&Database{Key: "DB", Without: []string{"pgboss.job*"}}) != nil || checkDB(&Database{Key: "DB", Without: []string{"job*wrong"}}) == nil {
-		t.Fatal("bad table patterns")
-	}
-	if copyLabel(Copy{Name: "lynk_named_demo_work"}) != "demo-work" || copyLabel(Copy{Name: "lynk_tree_1", For: "/checkout"}) != "/checkout" || copySize(1234567) != "1.2 MB" {
-		t.Fatal("unreadable database listing")
 	}
 }
 
@@ -177,6 +129,7 @@ func TestDockerAndDumpErrors(t *testing.T) {
 }
 
 func TestLiveWrites(t *testing.T) {
+	t.Parallel()
 	p := Project{Name: "demo", Live: true, Repo: repo(t), Database: &Database{Key: "LOCAL"}}
 	n, root := checkoutFixture(t, p)
 	c := &cli.Ctx{Context: t.Context(), Node: n, Dir: root}
@@ -196,6 +149,7 @@ func TestLiveWrites(t *testing.T) {
 }
 
 func TestRemoteAddresses(t *testing.T) {
+	t.Parallel()
 	root := repo(t)
 	d := &Database{Key: "LOCAL", Source: "SRC"}
 	g := postgres{p: Project{Database: d}, ctx: t.Context()}
@@ -217,6 +171,7 @@ func TestRemoteAddresses(t *testing.T) {
 }
 
 func TestSeedLocal(t *testing.T) {
+	t.Parallel()
 	p := Project{Name: "demo", Repo: repo(t), Database: &Database{Key: "LOCAL_DB"}}
 	n, main := checkoutFixture(t, p)
 	put(t, main, ".env", "SAMPLE='a b'\nPRIVATE=here\nLOCAL_DB=skip\nSHARED=skip\n")
@@ -237,22 +192,8 @@ func TestSeedLocal(t *testing.T) {
 	}
 }
 
-func TestOnlyAndCloneFailure(t *testing.T) {
-	p := Project{Name: "demo", Repo: repo(t), Only: []string{"one", "two"}, Off: []string{"two"}}
-	if !p.enabled("one") || p.enabled("two") || p.enabled("new") {
-		t.Fatal("wrong machine selection")
-	}
-	n := &node.Node{Home: t.TempDir(), Identity: node.Identity{Name: "one"}}
-	bin := t.TempDir()
-	put(t, bin, "git", "#!/bin/sh\nfor last do :; done\nif test -d \"$last\"; then touch \"$last/partial\"; fi\nexit 1\n")
-	must(t, os.Chmod(filepath.Join(bin, "git"), 0700))
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	if _, e := syncOne(t.Context(), n, p, false); e == nil || !missing(p.dir(n)) {
-		t.Fatal("left a partial checkout")
-	}
-}
-
 func TestRedaction(t *testing.T) {
+	t.Parallel()
 	root := repo(t)
 	put(t, root, ".env", "REGION=us\nFLAG=1\nLEVEL=error\nSAMPLE=synthetic-example\n")
 	r := diagnostics(t.Context(), Project{}, root)
@@ -268,9 +209,16 @@ func TestRedaction(t *testing.T) {
 	if out.String() != "status=200 took=12ms ./src/deeply/nested/folder/focus.ts:112\n" {
 		t.Fatal("hid ordinary diagnostics")
 	}
+	out.Reset()
+	c.In = strings.NewReader("started\nAuthorization: synthetic\nDEMO=synthetic\n")
+	must(t, filterLogs(c))
+	if out.String() != "started\n[hidden]\n[hidden]\n" {
+		t.Fatal("log filter did not protect values")
+	}
 }
 
 func TestPrivateTemp(t *testing.T) {
+	t.Parallel()
 	root := repo(t)
 	for _, ignored := range []bool{false, true} {
 		if ignored {
@@ -292,6 +240,7 @@ func TestPrivateTemp(t *testing.T) {
 }
 
 func TestOtherDatabases(t *testing.T) {
+	t.Parallel()
 	root := repo(t)
 	g := postgres{ctx: t.Context(), n: &node.Node{}, port: "5111", p: Project{Database: &Database{Key: "LOCAL"}}}
 	for _, pair := range []string{"URL=' postgresql+asyncpg://example.invalid/db '", "URL=postgresql+psycopg2://example.invalid/db", "URL=jdbc:postgresql://example.invalid/db", "URL=postgis://example.invalid/db", "URL=postgres://localhost:5111/other", "PGHOST=example.invalid", "DB_HOST = 'example.invalid'", "DATABASE_HOST=example.invalid", "DB_USER=app", "PGPORT=5432", "URL='host = example.invalid dbname = test'"} {

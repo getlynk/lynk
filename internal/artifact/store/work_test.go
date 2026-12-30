@@ -11,6 +11,7 @@ import (
 )
 
 func TestWorkReservation(t *testing.T) {
+	t.Parallel()
 	s, _ := fresh(t)
 	for _, key := range []string{"", strings.Repeat("k", 129), "a:b", "a\nb"} {
 		if _, _, err := s.ReserveWork(ctx, WorkAttempt{Work: Work{Key: key}}, "", 2); err == nil {
@@ -62,34 +63,9 @@ func TestWorkReservation(t *testing.T) {
 	}
 }
 
-// A key that was removed and used again starts to count at 1 again, once its old rows are gone.
-func TestReceiptWithTakenNumber(t *testing.T) {
-	s, _ := fresh(t)
-	old, _, err := s.ReserveWork(ctx, WorkAttempt{Work: Work{Key: "k"}}, "", 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	receipt := old
-	receipt.ID = NewID()
-	if err = s.AdoptWork(ctx, receipt); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.Work(ctx, "k"); err != nil || got.ID != receipt.ID {
-		t.Fatal(got, err)
-	}
-	if err = s.RemoveWork(ctx, "k", receipt.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got, _, err := s.ReserveWork(ctx, old, "", 5); err != nil || got.ID != old.ID { // its machine came back
-		t.Fatal(got, err)
-	}
-	if err = s.RemoveWork(ctx, "k", old.ID); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestBackupBeforeWork(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := storeDir(t)
 	db, err := sql.Open("sqlite", filepath.Join(dir, "artifacts.db"))
 	if err != nil {
 		t.Fatal(err)

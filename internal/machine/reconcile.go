@@ -77,10 +77,14 @@ func reconcile(ctx context.Context, n *node.Node, s tailStatus, environment stri
 	})
 	return e
 }
+
+var repairWait = 15 * time.Second
+var versionPoll = 200 * time.Millisecond
+
 func checkVersions(ctx context.Context, n *node.Node, l *checklist, fix bool) {
 	limit := 3 * time.Second
 	if fix { // the repair before this may have restarted it just now
-		limit = 15 * time.Second
+		limit = repairWait
 	}
 	short, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -89,7 +93,7 @@ func checkVersions(ctx context.Context, n *node.Node, l *checklist, fix bool) {
 		select {
 		case <-short.Done():
 			return
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(versionPoll):
 			if !fix {
 				return
 			}

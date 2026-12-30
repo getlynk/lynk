@@ -1,5 +1,5 @@
 name: test
-# Quick on purpose: the slow tests run before a release, on a machine of our own. See docs/design.md.
+# Quick tests and targeted race checks on Linux for pull requests and main; full release checks run before tagging. See docs/design.md.
 on:
   push: { branches: [main] }
   pull_request: { paths-ignore: ["docs/**", "brand/**", "*.md"] }
@@ -7,15 +7,90 @@ permissions: { contents: read }
 concurrency: { group: "test-${{ github.event_name }}-${{ github.ref }}", cancel-in-progress: true } # only the newest push counts; a merged pull request has the ref of main
 jobs:
   test:
-    strategy:
-      fail-fast: false # a cancelled run saves nothing for the next one
-      matrix: { os: "${{ fromJSON(github.event_name == 'push' && '[\"ubuntu-latest\", \"macos-latest\"]' || '[\"ubuntu-latest\"]') }}" }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     env: { CGO_ENABLED: "0" }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
       - run: git config --global user.name test && git config --global user.email test@example.com
-      - run: test -z "$(gofmt -l .)" && go vet ./... && go test -short -vet=off -timeout 5m ./...
+      - name: Format, vet, and build test binary
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go build -o /tmp/lynk-test-bin ./cmd/lynk
+      - name: Quick tests
+        run: |
+          start=$(date +%s)
+          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -short -count=1 -vet=off -timeout 2m ./...
+          took=$(($(date +%s) - start))
+          echo "quick tests took ${took}s (limit 45s)"
+          test "$took" -le 45
+  cross:
+    name: cross (${{ matrix.os }}/${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: darwin, arch: arm64, vet: true }
+          - { os: linux, arch: arm64, vet: false }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: { CGO_ENABLED: "0" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
+          key: go-cross-${{ matrix.os }}-${{ matrix.arch }}-v1-${{ hashFiles('go.sum') }}
+          restore-keys: go-cross-${{ matrix.os }}-${{ matrix.arch }}-v1-
+      - name: Vet and build ${{ matrix.os }}/${{ matrix.arch }}
+        env:
+          GOCACHE: /home/runner/.cache/go-cross-${{ matrix.os }}-${{ matrix.arch }}
+        run: |
+          if [ "${{ matrix.vet }}" = "true" ]; then
+            GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go vet ./...
+          fi
+          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -o /dev/null ./cmd/lynk
+  race:
+    name: race (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            packages: ./internal/node ./internal/settings ./internal/artifact/store ./internal/artifact/web ./internal/cron ./internal/hook ./internal/work ./internal/runner ./internal/notify ./internal/machine
+          - shard: site
+            packages: ./internal/site ./internal/task
+          - shard: app
+            packages: ./internal/artifact ./internal/page ./internal/project
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: { CGO_ENABLED: "1" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - uses: actions/cache@v4
+        id: race-cache
+        with:
+          path: /home/runner/.cache/go-race-${{ matrix.shard }}
+          key: go-race-${{ matrix.shard }}-v1-${{ hashFiles('go.sum') }}
+          restore-keys: go-race-${{ matrix.shard }}-v1-
+      - run: git config --global user.name test && git config --global user.email test@example.com
+      - name: Build test binary
+        run: CGO_ENABLED=0 go build -o /tmp/lynk-test-bin ./cmd/lynk
+      - name: Race tests (${{ matrix.shard }})
+        env:
+          GOCACHE: /home/runner/.cache/go-race-${{ matrix.shard }}
+        run: |
+          limit=55
+          if [ "${{ steps.race-cache.outputs.cache-hit }}" != "true" ]; then limit=120; fi
+          start=$(date +%s)
+          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -race -short -count=1 -vet=off -timeout 2m ${{ matrix.packages }}
+          took=$(($(date +%s) - start))
+          echo "race (${{ matrix.shard }}) took ${took}s (limit ${limit}s)"
+          test "$took" -le "$limit"

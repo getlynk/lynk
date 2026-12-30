@@ -32,6 +32,7 @@ func put(q *queue, h settings.Hook, id string) error {
 }
 
 func TestLatestAndReceipts(t *testing.T) {
+	t.Parallel()
 	q := testQueue(t, &node.Node{Home: t.TempDir()})
 	h := settings.Hook{Name: "ship", ID: randomID(), Queue: "latest"}
 	for _, id := range []string{"first", "second", "first"} {
@@ -80,9 +81,11 @@ func TestLatestAndReceipts(t *testing.T) {
 	if s, err = q.state(h.ID); err != nil || s.Waiting != 1 {
 		t.Fatal("expired receipt", s, err)
 	}
+	checkReceiptHistory(t, q)
 }
 
 func TestCapacityAndRollback(t *testing.T) {
+	t.Parallel()
 	q := testQueue(t, &node.Node{Home: t.TempDir()})
 	h := settings.Hook{ID: randomID()}
 	if err := put(q, h, "one"); err != nil {
@@ -122,12 +125,8 @@ func TestCapacityAndRollback(t *testing.T) {
 	if s, err := q.state(h.ID); err != nil || s.Waiting != 2 {
 		t.Fatal("refused delivery left a receipt", s, err)
 	}
-}
-
-// A hook at its limit makes room by itself, or nothing would ever run again.
-func TestRoomFromFinishedRuns(t *testing.T) {
-	q := testQueue(t, &node.Node{Home: t.TempDir()})
-	h := settings.Hook{ID: randomID(), OnFail: "nothing"}
+	// Finished runs make room without losing the newest log.
+	h = settings.Hook{ID: randomID(), OnFail: "nothing"}
 	var ids []string
 	for _, id := range []string{"one", "two"} {
 		if err := put(q, h, id); err != nil {
@@ -164,8 +163,8 @@ func TestRoomFromFinishedRuns(t *testing.T) {
 	}
 }
 
-func TestReceiptOutlivesHistory(t *testing.T) {
-	q := testQueue(t, &node.Node{Home: t.TempDir()})
+func checkReceiptHistory(t *testing.T, q *queue) {
+	t.Helper()
 	h := settings.Hook{ID: randomID()}
 	var oldest string
 	for i := range keepRuns + 1 {
@@ -198,7 +197,8 @@ func TestReceiptOutlivesHistory(t *testing.T) {
 	}
 }
 
-func TestOnly(t *testing.T) {
+func checkFilters(t *testing.T) {
+	t.Helper()
 	headers := map[string]string{"X-GitHub-Event": "push"}
 	body := []byte(`{"event":{"tag":"refs/tags/a/b","ok":true,"n":1.20}}`)
 	if ok, why := Match([]string{"header.x-GITHUB-event=p*", "event.tag=refs/*/a/*", "event.n=1.20", "event.ok=true"}, headers, body); !ok {

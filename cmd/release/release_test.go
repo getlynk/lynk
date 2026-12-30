@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"encoding/base64"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -16,14 +18,37 @@ import (
 // The whole way of a release: build, sign, install, with a damaged download and another program of the same name.
 func TestReleaseAndInstall(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds every program")
+		t.Skip("builds and installs the host program")
 	}
 	public, private, _ := ed25519.GenerateKey(nil)
 	t.Setenv("LYNK_SIGNING_KEY", base64.StdEncoding.EncodeToString(private.Seed()))
 	t.Chdir("../..")
 	root := t.TempDir()
 	dir := filepath.Join(root, "latest", "download")
-	if err := release("v1.2.3", dir); err != nil {
+	const version = "v1.2.3"
+	host := runtime.GOOS + "/" + runtime.GOARCH
+	key := base64.StdEncoding.EncodeToString(public)
+	t.Setenv("LYNK_PUBLIC_KEY", key)
+	if err := program(version, host, dir, key); err != nil {
+		t.Fatal(err)
+	}
+	// sign checks the embedded key and version on every platform. Only the host runs.
+	var stub bytes.Buffer
+	z := gzip.NewWriter(&stub)
+	if _, err := z.Write([]byte(key + " " + version)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, platform := range platforms {
+		if platform != host {
+			if err := os.WriteFile(filepath.Join(dir, packed(platform)), stub.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := sign(version, dir); err != nil {
 		t.Fatal(err)
 	}
 	read := func(name string) []byte {

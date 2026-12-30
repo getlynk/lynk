@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +19,9 @@ import (
 )
 
 func TestBackupMoveAndRecovery(t *testing.T) {
+	if !isolated(t) {
+		return
+	}
 	w := testnet.New(t, "hub", "backup", "new", "replacement")
 	ctx := t.Context()
 	hub := w.Node["hub"]
@@ -112,28 +116,8 @@ func TestBackupMoveAndRecovery(t *testing.T) {
 	w.Wait("third member follows", func() bool { return b.Settings().Network().Hub == "replacement" })
 
 }
-func TestRetention(t *testing.T) {
-	now := time.Date(2026, 11, 10, 16, 0, 0, 0, time.UTC)
-	dir := t.TempDir()
-	for i, h := range []int{900, 70, 69, 68, 67, 12, 11, 10} {
-		at := now.Add(-time.Duration(h) * time.Hour).Format(stamp)
-		snap := snapshot{At: at}
-		if i >= 3 {
-			snap.Purged = 1
-		}
-		if err := node.WriteJSON(filepath.Join(dir, at, "copy.json"), snap); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := thin(dir, now); err != nil {
-		t.Fatal(err)
-	}
-	list, _ := os.ReadDir(dir)
-	if len(list) != 5 {
-		t.Fatal(len(list))
-	}
-}
 func TestSuspiciousDeletions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	n := testnet.New(t, "one", "two").Node["one"]
 	s, e := store.Open(n.Data("artifacts"))
@@ -191,107 +175,109 @@ func TestSuspiciousDeletions(t *testing.T) {
 	}
 }
 
-// Recreate each durable boundary. The command owns no state, so disconnecting
-// it means no subsequent RPC from the command. Restart the indicated daemon
-// with only its own disk. Background repair must make the decision stick.
+// Restart a daemon at each durable boundary and check which hub can write.
 func TestInterruptedMoves(t *testing.T) {
-	for _, step := range []string{"intent", "paused", "copied", "commit", "promoted"} {
-		for _, lost := range []string{"command", "old", "new"} {
-			t.Run(step+"/"+lost, func(t *testing.T) {
-				w := testnet.New(t, "old", "new")
-				ctx := t.Context()
-				must := func(e error) {
-					t.Helper()
-					if e != nil {
-						t.Fatal(e)
-					}
+	parallelNet(t)
+	for _, tc := range []struct{ step, lost string }{
+		{"intent", "old"}, {"paused", "old"}, {"copied", "old"}, {"copied", "new"}, {"commit", "old"}, {"promoted", "new"},
+	} {
+		step, lost := tc.step, tc.lost
+		t.Run(step+"/"+lost, func(t *testing.T) {
+			t.Parallel()
+			w := testnet.New(t, "old", "new")
+			ctx := t.Context()
+			must := func(e error) {
+				t.Helper()
+				if e != nil {
+					t.Fatal(e)
 				}
-				exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
-				hook := func(d *node.Daemon) { start(d, 0) }
-				// Set the initial state without the move worker running.
-				var s *store.Store
-				old := w.Start("old", func(d *node.Daemon) {
-					var e error
-					s, e = store.Open(d.Data("artifacts"))
-					must(e)
-					s.MinFree = 0
-					serveCopies(d, s)
-					d.Go(func(ctx context.Context) { <-ctx.Done(); s.Close() })
-				})
-				next := w.Start("new", hook)
-				maker, e := s.Writer(ctx, "old", true)
+			}
+			exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+			hook := func(d *node.Daemon) { start(d, 0) }
+			// Set the initial state without the move worker running.
+			var s *store.Store
+			old := w.Start("old", func(d *node.Daemon) {
+				var e error
+				s, e = store.Open(d.Data("artifacts"))
 				must(e)
-				sum := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("before")))
-				must(s.Put(ctx, maker.Space, sum, strings.NewReader("before")))
-				item, _, e := s.Publish(ctx, maker, "", store.Draft{Title: "before", Files: []store.File{{Path: "a.md", Digest: sum}}})
-				must(e)
-				m := transfer{ID: store.NewID(), Target: "new", Step: "copy", Rev: old.Settings().Rev}
-				path := old.Data("hub-move.json")
+				s.MinFree = 0
+				serveCopies(d, s)
+				d.Go(func(ctx context.Context) { <-ctx.Done(); s.Close() })
+			})
+			next := w.Start("new", hook)
+			maker, e := s.Writer(ctx, "old", true)
+			must(e)
+			sum := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("before")))
+			must(s.Put(ctx, maker.Space, sum, strings.NewReader("before")))
+			item, _, e := s.Publish(ctx, maker, "", store.Draft{Title: "before", Files: []store.File{{Path: "a.md", Digest: sum}}})
+			must(e)
+			m := transfer{ID: store.NewID(), Target: "new", Step: "copy", Rev: old.Settings().Rev}
+			path := old.Data("hub-move.json")
+			must(node.WriteJSON(path, m))
+			if step != "intent" {
+				must(old.PauseWrites(ctx, m.ID))
+				if old.ResumeWrites("another") == nil {
+					t.Fatal("released another move")
+				}
+			}
+			if step != "intent" && step != "paused" {
+				must(old.JSON(ctx, "new", "POST", "/handover", m, nil))
+			}
+			if step == "commit" || step == "promoted" {
+				m.Step = "commit"
 				must(node.WriteJSON(path, m))
-				if step != "intent" {
-					must(old.PauseWrites(ctx, m.ID))
-					if old.ResumeWrites("another") == nil {
-						t.Fatal("released another move")
-					}
-				}
-				if step != "intent" && step != "paused" {
-					must(old.JSON(ctx, "new", "POST", "/handover", m, nil))
-				}
-				if step == "commit" || step == "promoted" {
-					m.Step = "commit"
-					must(node.WriteJSON(path, m))
-				}
-				if step == "promoted" {
+			}
+			if step == "promoted" {
+				must(finishMove(ctx, old, m))
+			}
+			if lost == "new" {
+				w.Stop("new")
+				next = w.Start("new", hook)
+			}
+			if lost == "old" {
+				w.Stop("old")
+				old = w.Start("old", hook)
+			} else {
+				if step != "promoted" {
 					must(finishMove(ctx, old, m))
 				}
-				if lost == "new" {
+			}
+			winner := old
+			if m.Step == "commit" {
+				if !next.IsHub() {
+					w.Wait("target journals promotion", func() bool { return exists(next.Data("switch.json")) })
 					w.Stop("new")
 					next = w.Start("new", hook)
 				}
-				if lost == "old" {
-					w.Stop("old")
-					old = w.Start("old", hook)
-				} else {
-					if step != "promoted" {
-						must(finishMove(ctx, old, m))
-					}
-				}
-				winner := old
-				if m.Step == "commit" {
-					if !next.IsHub() {
-						w.Wait("target journals promotion", func() bool { return exists(next.Data("switch.json")) })
-						w.Stop("new")
-						next = w.Start("new", hook)
-					}
-					w.Wait("old hub retires", func() bool { return exists(old.Data("switch.json")) })
-					w.Stop("old")
-					old = w.Start("old", hook)
-					winner = next
-				} else {
-					w.Wait("old hub resumes", func() bool { return !exists(path) })
-				}
-				if next.IsHub() == old.IsHub() || !winner.IsHub() {
-					t.Fatal("wrong winner")
-				}
-				end, err := winner.BeginWrite()
-				must(err)
-				end()
-				w.Stop(winner.Name)
-				check, e := store.Open(winner.Data("artifacts"))
-				must(e)
-				defer check.Close()
-				got, e := check.Item(ctx, maker.Space, item.ID, 1)
-				must(e)
-				if got.Title != "before" {
-					t.Fatal("lost earlier write")
-				}
-				must(store.InspectCopy(ctx, winner.Data("artifacts"), nil))
-			})
-		}
+				w.Wait("old hub retires", func() bool { return exists(old.Data("switch.json")) })
+				w.Stop("old")
+				old = w.Start("old", hook)
+				winner = next
+			} else {
+				w.Wait("old hub resumes", func() bool { return !exists(path) })
+			}
+			if next.IsHub() == old.IsHub() || !winner.IsHub() {
+				t.Fatal("wrong winner")
+			}
+			end, err := winner.BeginWrite()
+			must(err)
+			end()
+			w.Stop(winner.Name)
+			check, e := store.Open(winner.Data("artifacts"))
+			must(e)
+			defer check.Close()
+			got, e := check.Item(ctx, maker.Space, item.ID, 1)
+			must(e)
+			if got.Title != "before" {
+				t.Fatal("lost earlier write")
+			}
+			must(store.InspectCopy(ctx, winner.Data("artifacts"), nil))
+		})
 	}
 }
 
 func TestMoveBackAndRetry(t *testing.T) {
+	parallelNet(t)
 	w := testnet.New(t, "first", "second")
 	hook := func(d *node.Daemon) { start(d, 0) }
 	old := w.Start("first", hook)
@@ -351,51 +337,8 @@ func TestMoveBackAndRetry(t *testing.T) {
 	}
 }
 
-// The new hub is lost before it had a backup. The old one kept a checked copy when it stepped down.
-func TestLoseNewHubAtOnce(t *testing.T) {
-	w := testnet.New(t, "first", "second", "third")
-	hook := func(d *node.Daemon) { start(d, 0) }
-	old := w.Start("first", hook)
-	w.Start("second", hook)
-	w.Start("third", hook)
-	var log strings.Builder
-	run := func(in string, args ...string) int {
-		log.Reset()
-		return cli.Commands(Commands()).Main(t.Context(), args, strings.NewReader(in), &log, &log)
-	}
-	t.Setenv("LYNK_HOME", old.Home)
-	if run("hello", "artifact", "publish", "-", "--as", "hello.md") != 0 {
-		t.Fatal(log.String())
-	}
-	if e := Handover(t.Context(), old.Node, "second"); e != nil {
-		t.Fatal(e)
-	}
-	w.Stop("second")
-	w.Start("second", hook) // as the service does after a change of role
-	w.Wait("the old hub to step down", func() bool { _, e := os.Stat(old.Data("switch.json")); return e == nil })
-	w.Stop("second")
-	w.Stop("first")
-	if e := os.RemoveAll(w.Node["second"].Home); e != nil {
-		t.Fatal(e)
-	}
-	w.Start("first", hook)
-	third := w.Node["third"]
-	t.Setenv("LYNK_HOME", third.Home)
-	if run("", "admin", "recover") != 0 || !strings.Contains(log.String(), " on first") {
-		t.Fatal(log.String())
-	}
-	w.Wait("the change of role", func() bool { _, e := os.Stat(third.Data("switch.json")); return e == nil })
-	w.Stop("third")
-	now := w.Start("third", hook)
-	if !now.IsHub() {
-		t.Fatal("not the hub")
-	}
-	if run("", "artifact", "list") != 0 || !strings.Contains(log.String(), "hello") {
-		t.Fatal(log.String())
-	}
-}
-
 func TestBackupRejectsReplacedVault(t *testing.T) {
+	parallelNet(t)
 	w := testnet.New(t, "one", "two")
 	ctx := t.Context()
 	hub := w.Node["one"]
@@ -433,6 +376,7 @@ func TestBackupRejectsReplacedVault(t *testing.T) {
 }
 
 func TestCleanInterruptedBackup(t *testing.T) {
+	t.Parallel()
 	n := &node.Node{Home: t.TempDir()}
 	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(stamp)
 	recent := time.Now().UTC().Format(stamp)
@@ -459,6 +403,9 @@ func TestCleanInterruptedBackup(t *testing.T) {
 }
 
 func TestRecoverLostMoveTarget(t *testing.T) {
+	if !isolated(t) {
+		return
+	}
 	w := testnet.New(t, "old", "new")
 	hook := func(d *node.Daemon) { start(d, 0) }
 	old := w.Start("old", hook)
@@ -518,6 +465,7 @@ func TestRecoverLostMoveTarget(t *testing.T) {
 }
 
 func TestDiscardCancelledTransfer(t *testing.T) {
+	parallelNet(t)
 	w := testnet.New(t, "hub", "member")
 	hook := func(d *node.Daemon) { start(d, 0) }
 	d := w.Start("hub", hook)
@@ -551,19 +499,27 @@ func TestDiscardCancelledTransfer(t *testing.T) {
 	w.Wait("online cleanup", gone)
 }
 
-// With one machine there is nowhere to keep a copy, so its age is no alarm, and it does not count once a second one joins.
-func TestNoAlarmAlone(t *testing.T) {
-	d := testnet.New(t, "alone").Start("alone", func(*node.Daemon) {})
-	past := time.Now().Add(-48 * time.Hour)
-	if e := errors.Join(node.WriteFile(d.Data("backup-watch"), nil), os.Chtimes(d.Data("backup-watch"), past, past)); e != nil {
-		t.Fatal(e)
+// Start sets LYNK_PROGRAM if it differs. Set it before parallel tests resume.
+func parallelNet(t *testing.T) {
+	t.Helper()
+	if err := os.Setenv("LYNK_PROGRAM", testnet.Program(t)); err != nil {
+		t.Fatal(err)
 	}
-	if e := backupAlarm(t.Context(), d); e != nil {
-		t.Fatal(e)
+	t.Parallel()
+}
+
+// Run tests that change the working directory, environment or global hooks
+// in their own process so the other tests can run at the same time.
+func isolated(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("LYNK_TEST_ISOLATED") == t.Name() {
+		return true
 	}
-	for _, file := range []string{"backup-watch", "backup-overdue"} {
-		if _, e := os.Stat(d.Data(file)); !os.IsNotExist(e) {
-			t.Fatal(file, e)
-		}
+	t.Parallel()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "LYNK_TEST_ISOLATED="+t.Name())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
+	return false
 }

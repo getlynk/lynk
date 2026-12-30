@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,7 +13,8 @@ import (
 )
 
 func TestOriginsAndSignedFiles(t *testing.T) {
-	s, err := store.Open(t.TempDir())
+	t.Parallel()
+	s, err := store.Open(storeDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,4 +95,20 @@ func TestOriginsAndSignedFiles(t *testing.T) {
 	if rec.Code != 413 {
 		t.Fatal(rec.Code)
 	}
+}
+
+// Keep SQLite syncs off the disk when a memory-backed directory is available.
+func storeDir(t *testing.T) string {
+	t.Helper()
+	if os.TempDir() == "/tmp" {
+		if dir, err := os.MkdirTemp("/dev/shm", "lynk-store-"); err == nil {
+			t.Cleanup(func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Error(err)
+				}
+			})
+			return dir
+		}
+	}
+	return t.TempDir()
 }

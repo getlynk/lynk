@@ -10,6 +10,7 @@ import (
 )
 
 func TestSaveConflictAndUndo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r, err := Create(ctx, t.TempDir()+"/s", Network{Name: "home", Hub: "north"}, Machine{Name: "north", Address: "100.64.0.1", AlwaysOn: true})
 	if err != nil {
@@ -104,6 +105,7 @@ func TestRepoIsNeverHalf(t *testing.T) {
 }
 
 func TestNewerSettings(t *testing.T) {
+	t.Parallel()
 	f := Files{Data: map[string]string{
 		"network.yaml":        "name: home\nhub: north\nmood: good\n",
 		"machines/north.yaml": "address: 100.64.0.1\nhost: north\nalways_on: true\n",

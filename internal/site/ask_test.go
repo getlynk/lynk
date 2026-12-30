@@ -16,9 +16,8 @@ import (
 )
 
 func TestAppDoor(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds LYNK and starts a private daemon")
-	}
+	t.Parallel()
+	startProgram(t)
 	var slow time.Duration
 	net := testnet.New(t, "one")
 	d := net.Start("one", func(d *node.Daemon) {
@@ -75,7 +74,7 @@ func TestAppDoor(t *testing.T) {
 	call("POST", "/ask", `{"site":"other","task":"draft","key":"order"}`, key, 404)
 	// An answer may take longer than the time for sending the request, and the same connection goes on after it.
 	defer func(was time.Duration) { askRead = was }(askRead)
-	askRead, slow = 200*time.Millisecond, 500*time.Millisecond
+	askRead, slow = 200*time.Millisecond, 300*time.Millisecond // no other test uses the door
 	door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ask(d.Home, w, r) }))
 	defer door.Close()
 	for _, c := range []struct {
