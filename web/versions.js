@@ -16,7 +16,7 @@ import {
   viewer,
   writeAddress,
 } from './data.js';
-import { draw, renderStage } from './render.js';
+import { draw, renderStage, setLoading } from './render.js';
 import { $, app, esc, reducedMotion, toast, trouble } from './dom.js';
 import { afterAnimations } from './movement.js';
 
@@ -36,6 +36,7 @@ export function loadArtifact(version = 0, file = '') {
   viewer.version = version;
   viewer.file = file;
   const id = ui.open;
+  setLoading('coming');
   viewer.coming = fetchView(version, 1).then(artifact => {
     if (ui.open !== id) return;
     viewer.artifact = artifact;
@@ -64,6 +65,7 @@ export async function chooseVersion(version, since = 0, mark = 0, fromHistory) {
   const mine = ++viewer.turn;
   const id = ui.open;
   viewer.aim = version;
+  setLoading('coming');
   if (viewer.panel === 'history') viewer.saw = true;
   draw();
   const other = version !== viewer.version || since !== viewer.since;
@@ -84,6 +86,7 @@ export async function chooseVersion(version, since = 0, mark = 0, fromHistory) {
   } catch (e) {
     if (ui.open === id && mine === viewer.turn) {
       viewer.aim = 0;
+      setLoading();
       draw();
       toast(cap(e.message));
     }
@@ -99,6 +102,7 @@ export async function chooseVersion(version, since = 0, mark = 0, fromHistory) {
   viewer.version = version;
   viewer.since = since;
   viewer.aim = 0;
+  setLoading(); // the stage says it again if it has something to load
   viewer.mark = mark || (other && comparison.marked?.how === 'marked' ? marksOf(comparison)[0] || 0 : 0);
   draw();
   afterPanelMoves(true);
@@ -198,10 +202,12 @@ export function openFile(name, fromHistory) {
   viewer.file = name;
   viewer.since = 0;
   viewer.at = 0;
+  setLoading('coming');
   fetchView(viewer.version).then(
     a => {
       if (ui.open !== id || mine !== viewer.turn) return;
       viewer.artifact = a;
+      setLoading();
       draw();
       viewer.panel === 'history' ? chooseVersion(viewer.version, 0, 0, fromHistory) : renderStage();
       writeAddress(0, fromHistory);
@@ -209,6 +215,7 @@ export function openFile(name, fromHistory) {
     e => {
       if (ui.open === id && mine === viewer.turn) {
         viewer.file = was;
+        setLoading();
         draw();
       }
       toast(cap(e.message));

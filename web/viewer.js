@@ -195,7 +195,8 @@ addEventListener('message', event => {
 });
 
 export function viewerClick(data, button) {
-  if ('panel' in data) togglePanel(data.panel);
+  if ('reload' in data) location.reload();
+  else if ('panel' in data) togglePanel(data.panel);
   else if (data.tabto) {
     if (viewer.panel !== data.tabto) togglePanel(data.tabto);
   } else if ('change' in data) askForChange();

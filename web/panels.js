@@ -329,6 +329,25 @@ const openUrl = item =>
       )
     : item.address;
 
+/** Says that something is still coming, so that nobody takes an empty stage for a broken one. */
+export function loading() {
+  const { state = '', size: total } = viewer.wait || {};
+  const text = {
+    coming: total >= 1e6 ? `Loading ${bytes(total)}…` : 'Loading…',
+    late: 'Still loading…',
+    long: 'This takes longer than usual',
+    failed: 'This could not be loaded',
+  }[state];
+  const again = state === 'long' || state === 'failed';
+  return `<div class="loading ${state}" data-k="loading" role="status">${
+    text
+      ? `<p>${state === 'failed' ? '' : '<i></i>'}<span>${text}</span>${
+          again ? '<button class="sb" data-reload>Try again</button>' : ''
+        }</p>`
+      : ''
+  }</div>`;
+}
+
 export function viewerMarkup() {
   const id = ui.open;
   const item = thing(id);
@@ -385,6 +404,7 @@ export function viewerMarkup() {
               : ''
           }
         </div>
+        ${loading()}
         ${artifact ? changeControls() : ''}
         <aside class="panel" data-k="panel" ${viewer.panel ? '' : 'inert'}>
           <button class="grip" aria-label="Make this larger or smaller" aria-expanded="${!!viewer.tall}"></button>
