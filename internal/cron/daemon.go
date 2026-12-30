@@ -161,7 +161,7 @@ func Start(d *node.Daemon) {
 			node.Reject(w, err, 409)
 			return
 		}
-		defer lock.Close()
+		defer node.Unlock(lock)
 		if r.URL.Query().Has("paused") {
 			fresh, err := node.OpenAt(d.Home)
 			if err != nil {

@@ -56,7 +56,7 @@ const dropped = "not run, the hook was removed"
 func (q *queue) drop(hook string) error {
 	which := " AND tries=0"
 	if lock, err := lockFile(q.lockPath(hook)); err == nil {
-		defer lock.Close()
+		defer node.Unlock(lock)
 		which = ""
 	} else if !errors.Is(err, syscall.EWOULDBLOCK) {
 		return err

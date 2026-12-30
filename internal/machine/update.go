@@ -559,5 +559,5 @@ func SiteOperation(n *node.Node, update bool) (func(), error) {
 		}
 		return nil, err
 	}
-	return func() { f.Close() }, nil
+	return func() { node.Unlock(f) }, nil
 }

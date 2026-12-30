@@ -124,22 +124,22 @@ func TestRunnerLocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	defer node.Unlock(lock)
 	for range 4 {
 		slot, err := q.slot()
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer slot.Close()
+		defer node.Unlock(slot)
 	}
 	// The daemon restarted. Its predecessor's children still own the locks.
 	fresh := testQueue(t, n)
 	if extra, err := fresh.slot(); err == nil {
-		extra.Close()
+		node.Unlock(extra)
 		t.Fatal("accepted a fifth runner")
 	}
 	if other, err := lockFile(fresh.lockPath("one")); err == nil {
-		other.Close()
+		node.Unlock(other)
 		t.Fatal("accepted another runner for the same hook")
 	}
 }

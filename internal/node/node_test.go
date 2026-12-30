@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -308,5 +309,32 @@ func TestNoAccidents(t *testing.T) {
 		return map[string]string{"bin/x": "x"}, nil
 	}); err == nil || !strings.Contains(err.Error(), "not running on this machine") {
 		t.Fatal(err)
+	}
+}
+
+func TestUnlockWithInheritedDescriptor(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	child, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	defer syscall.Close(child)
+	node.Unlock(f)
+
+	next, err := os.OpenFile(f.Name(), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := syscall.Flock(int(next.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal("child still holds the lock:", err)
 	}
 }

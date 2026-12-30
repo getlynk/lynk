@@ -148,7 +148,7 @@ func Start(d *node.Daemon) {
 				http.Error(w, "the hook is busy", 409)
 				return
 			}
-			defer lock.Close()
+			defer node.Unlock(lock)
 			if err = errors.Join(lock.Truncate(0), lock.Sync()); err != nil {
 				http.Error(w, "cannot resume. Check the disk", 500)
 				return
