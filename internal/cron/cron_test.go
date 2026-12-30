@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,7 +140,9 @@ func TestProgramCheck(t *testing.T) {
 }
 
 func TestRestartAndTimeout(t *testing.T) {
-	grace = 100 * time.Millisecond
+	oldGrace := grace
+	t.Cleanup(func() { grace = oldGrace })
+	grace = 50 * time.Millisecond
 	w := testnet.New(t, "one")
 	d := w.Start("one", Start)
 	c := settings.Cron{Name: "batch", When: "@yearly", On: "one", Command: "echo started; while [ ! -f finish ]; do sleep 0.05; done; echo done", Timeout: "10s", OnFail: "nothing"}
@@ -173,14 +176,25 @@ func TestRestartAndTimeout(t *testing.T) {
 	if err := read(j.path("history.json"), &h); err != nil || len(h.Last) != 1 || h.Last[0].Exit != 0 || h.Last[0].By != "tester" {
 		t.Fatalf("%v %v", h, err)
 	}
-	j.Timeout = "80ms"
-	j.Command = "trap 'echo cleaned up; exit' TERM; (trap '' TERM; sleep 0.3; touch escaped) & wait"
+	j.Timeout = "400ms"
+	pidFile := filepath.Join(d.Home, "child.pid")
+	j.Command = "trap 'echo cleaned up; exit' TERM; sh -c 'trap \"\" TERM; echo $$ > child.pid; sleep 5; touch escaped' & wait"
 	r := Run{ID: newID()}
 	j.execute(&r)
 	if r.Exit != 124 || r.Tail != "cleaned up\n" {
 		t.Fatal(r)
 	}
-	time.Sleep(350 * time.Millisecond)
+	w.Wait("child process killed", func() bool {
+		b, err := os.ReadFile(pidFile)
+		if err != nil {
+			return false
+		}
+		pid := strings.TrimSpace(string(b))
+		if pid == "" {
+			return false
+		}
+		return exec.Command("kill", "-0", pid).Run() != nil
+	})
 	if _, err := os.Stat(filepath.Join(d.Home, "escaped")); !os.IsNotExist(err) {
 		t.Fatal("child survived")
 	}

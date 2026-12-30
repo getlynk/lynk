@@ -47,6 +47,9 @@ var ErrAway = errors.New("it does not answer. It may be asleep or off")
 
 var errOff = errors.New("LYNK is not running on this machine. Look what is wrong with: lynk machine doctor")
 
+// CloseIdle closes pooled peer connections so shutting down daemons do not wait on keep-alive sockets.
+func CloseIdle() { client.CloseIdleConnections() }
+
 var client = &http.Client{Transport: &http.Transport{
 	DialContext:         (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
 	MaxIdleConnsPerHost: 4,

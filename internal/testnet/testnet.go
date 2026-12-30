@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -22,20 +24,29 @@ import (
 
 func init() {
 	node.Retry = 50 * time.Millisecond
+	node.Shutdown = 100 * time.Millisecond
 	os.Setenv("TMPDIR", node.Real(os.TempDir())) // behind a link on a Mac. Homes have one spelling, see node.Real
 }
 
 // Net has machines "one" (the hub), "two" and so on.
 type Net struct {
-	T    *testing.T
-	Node map[string]*node.Node
-	stop map[string]func()
+	T           *testing.T
+	Node        map[string]*node.Node
+	mu          sync.Mutex
+	cancels     map[string]context.CancelFunc
+	dones       map[string]chan error
+	cleanupOnce sync.Once
 }
 
 // New makes the machines and their settings. Nothing runs yet; see Start.
 func New(t *testing.T, names ...string) *Net {
 	t.Helper()
-	w := &Net{T: t, Node: map[string]*node.Node{}, stop: map[string]func(){}}
+	w := &Net{
+		T:       t,
+		Node:    map[string]*node.Node{},
+		cancels: map[string]context.CancelFunc{},
+		dones:   map[string]chan error{},
+	}
 	id := node.Identity{Key: node.NewKey()}
 	var files settings.Files
 	for i, name := range names {
@@ -117,7 +128,9 @@ func (w *Net) reopen(name string, files *settings.Files) {
 // Start runs the daemon of a machine until the test ends or Stop. Hook gets it before it serves: call the Start of a module.
 func (w *Net) Start(name string, hook func(*node.Daemon)) *node.Daemon {
 	w.T.Helper()
-	w.T.Setenv("LYNK_PROGRAM", Program(w.T))
+	if p := Program(w.T); os.Getenv("LYNK_PROGRAM") != p {
+		w.T.Setenv("LYNK_PROGRAM", p)
+	}
 	w.reopen(name, nil)
 	d := node.NewDaemon(w.Node[name])
 	if hook != nil {
@@ -126,45 +139,125 @@ func (w *Net) Start(name string, hook func(*node.Daemon)) *node.Daemon {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- d.Serve(ctx) }()
-	w.stop[name] = sync.OnceFunc(func() {
-		cancel()
-		if err := <-done; err != nil {
-			w.T.Errorf("%s: %v", name, err)
-		}
+	w.mu.Lock()
+	w.cancels[name] = cancel
+	w.dones[name] = done
+	w.mu.Unlock()
+	w.cleanupOnce.Do(func() {
+		w.T.Cleanup(func() {
+			w.mu.Lock()
+			cancels := w.cancels
+			dones := w.dones
+			w.cancels = map[string]context.CancelFunc{}
+			w.dones = map[string]chan error{}
+			w.mu.Unlock()
+			for _, c := range cancels {
+				c()
+			}
+			if len(cancels) > 0 {
+				node.CloseIdle()
+			}
+			for n, ch := range dones {
+				if err := <-ch; err != nil {
+					w.T.Errorf("%s: %v", n, err)
+				}
+			}
+		})
 	})
-	w.T.Cleanup(w.stop[name])
 	w.Wait("the daemon of "+name, func() bool {
 		return d.JSON(context.Background(), name, "GET", "/look", nil, nil) == nil
 	})
 	return d
 }
 
-func (w *Net) Stop(name string) { w.stop[name]() }
+func (w *Net) Stop(name string) {
+	w.mu.Lock()
+	cancel := w.cancels[name]
+	done := w.dones[name]
+	delete(w.cancels, name)
+	delete(w.dones, name)
+	w.mu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	node.CloseIdle()
+	if err := <-done; err != nil {
+		w.T.Errorf("%s: %v", name, err)
+	}
+}
 
 // Wait fails the test when something does not come true within ten seconds.
 func (w *Net) Wait(what string, ok func() bool) {
 	w.T.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	pause := time.Millisecond
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
 		if ok() {
 			return
 		}
+		time.Sleep(pause)
+		pause = min(pause*2, 20*time.Millisecond)
 	}
 	w.T.Fatalf("waited too long for %s", what)
 }
 
+func treeStamp(root string) string {
+	h := sha256.New()
+	for _, name := range []string{"go.mod", "go.sum", "cmd", "internal", "web", "skills"} {
+		full := filepath.Join(root, name)
+		_ = filepath.WalkDir(full, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			if info, err := d.Info(); err == nil {
+				fmt.Fprintf(h, "%s:%d:%d\n", path, info.Size(), info.ModTime().UnixNano())
+			}
+			return nil
+		})
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))[:12]
+}
+
 var build = sync.OnceValues(func() (string, error) {
+	if p := os.Getenv("LYNK_TEST_PROGRAM"); p != "" {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
 	_, here, _, _ := runtime.Caller(0)
 	root := filepath.Join(filepath.Dir(here), "..", "..")
-	// One place for each checkout. Several test programs may build it at the same time, so it is put there in one step.
+	// One place for each checkout. Several test programs may build it at the same time, so a lock shares one build.
 	dir := filepath.Join(os.TempDir(), fmt.Sprintf("lynk-test-%d-%x", os.Getuid(), sha256.Sum256([]byte(root)))[:30])
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	p := filepath.Join(dir, "lynk")
+	lock, err := os.OpenFile(filepath.Join(dir, "build.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return "", err
+	}
+	if entries, err := os.ReadDir(dir); err == nil {
+		cutoff := time.Now().Add(-time.Hour)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "lynk-") {
+				if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+					_ = os.Remove(filepath.Join(dir, e.Name()))
+				}
+			}
+		}
+	}
+	p := filepath.Join(dir, "lynk-"+treeStamp(root))
+	if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		return p, nil
+	}
 	fresh := fmt.Sprintf("%s-%d", p, os.Getpid())
 	defer os.Remove(fresh)
 	cmd := exec.Command("go", "build", "-o", fresh, "./cmd/lynk")
 	cmd.Dir, cmd.Stderr = root, os.Stderr
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
