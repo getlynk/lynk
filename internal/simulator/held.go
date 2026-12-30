@@ -53,8 +53,9 @@ type Held struct {
 	System  string    `json:"system"`
 	By      string    `json:"by"`
 	Thread  Thread    `json:"thread,omitzero"`
-	Asked   time.Time `json:"asked"` // the last time somebody wanted it
-	Until   time.Time `json:"until"` // none when it is about to be deleted
+	Asked   time.Time `json:"asked"`          // the last time somebody wanted it
+	Until   time.Time `json:"until"`          // none when it is about to be deleted
+	Kept    bool      `json:"kept,omitempty"` // somebody chose how long, so it does not go with its thread
 }
 
 // Told is what a Mac can make and has made, and on the hub who waits.
@@ -152,12 +153,13 @@ func (s *shelf) find(name string) (Held, bool) {
 	return Held{}, false
 }
 
-// keep changes until when somebody has it.
-func (s *shelf) keep(name string, until func(now time.Time) time.Time) (h Held, err error) {
+// keep changes for how long somebody has it.
+func (s *shelf) keep(name string, change func(*Held)) (h Held, err error) {
 	err = s.change(func(all []Held) []Held {
 		for i, x := range all {
 			if x.Name == name && !x.Until.IsZero() {
-				all[i].Until, all[i].Asked = until(x.Until), time.Now()
+				change(&all[i])
+				all[i].Asked = time.Now()
 				h = all[i]
 			}
 		}
@@ -195,11 +197,10 @@ func (s *shelf) get(ctx context.Context, a Ask) (h Held, made bool, err error) {
 		if _, _, err := pick(map[string][]string{h.System: {h.Device}}, a.Device, a.System); err != nil || a.On != "" && a.On != s.name {
 			return h, false, node.Fix("already_exists", fmt.Sprintf("%s is there already, as %s with iOS %s on %s", h.Name, h.Device, h.System, h.Machine), "lynk simulator list", false)
 		}
-		h, err = s.keep(a.Name, func(now time.Time) time.Time {
-			if until.After(now) {
-				return until
+		h, err = s.keep(a.Name, func(h *Held) {
+			if until.After(h.Until) {
+				h.Until = until
 			}
-			return now
 		})
 		return h, false, err
 	}
@@ -275,7 +276,7 @@ func (s *shelf) tidy(ctx context.Context) error {
 		}
 		failed = append(failed, s.drop(ctx, h.ID, func(h Held) bool {
 			// It goes with its thread, unless somebody wanted it after that. A thread can also go on.
-			done := !over.IsZero() && time.Since(over) > grace && h.Asked.Before(over)
+			done := !over.IsZero() && time.Since(over) > grace && h.Asked.Before(over) && !h.Kept
 			return time.Now().Before(h.Until) && !done || s.used(h.ID)
 		}))
 	}

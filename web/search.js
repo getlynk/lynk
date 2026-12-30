@@ -56,11 +56,11 @@ function results() {
   const query = $('input', searchDialog).value.trim().toLowerCase();
   const labels = {
     site: 'Site', art: 'Artifact', cron: 'Cron', hook: 'Hook', task: 'Task', work: 'Work', posthog: 'PostHog',
-    runner: 'Runner', server: 'Server', project: 'Project',
+    runner: 'Runner', server: 'Server', simulator: 'Simulator', project: 'Project',
   };
   const icons = {
     site: 'globe', art: 'file-text', project: 'app-window', server: 'server', cron: 'calendar-clock',
-    hook: 'webhook', task: 'list', work: 'message-square', posthog: 'link', runner: 'workflow',
+    hook: 'webhook', task: 'list', work: 'message-square', posthog: 'link', runner: 'workflow', simulator: 'smartphone',
   };
   const all = [
     ...snapshot.machines.map(host => [host.id, host.always ? 'server' : 'laptop', 'Machine']),
@@ -119,7 +119,8 @@ export function selectResult(n) {
   if (typeOf(id) === 'posthog') {
     showPage('settings');
     document.getElementById(id)?.scrollIntoView({ block: 'center' });
-  } else if (machine(id)) showPage(id);
+  } else if (typeOf(id) === 'simulator') showPage('simulators');
+  else if (machine(id)) showPage(id);
   else openItem(id);
 }
 searchDialog.onkeydown = event => {

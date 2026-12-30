@@ -7,7 +7,7 @@ lynk simulator add checkout                      # the newest iPhone, for 4 hour
 lynk simulator add checkout --device "iPhone Duo" --system 27 --hours 8
 ```
 
-Or **Add a simulator** under Servers on the page. The answer has the Mac, the simulator's ID and an address where you use it in a browser. If no Mac has room, you wait in line: whoever asked first gets the next one, and the command says who has to go first and what is missing. After half an hour it gives up, or after `--wait MINUTES`.
+Or **Add a simulator** under Simulators on the page. The answer has the Mac, the simulator's ID and an address where you use it in a browser. If no Mac has room, you wait in line: whoever asked first gets the next one, and the command says who has to go first and what is missing. After half an hour it gives up, or after `--wait MINUTES`.
 
 You can have several at once. There is no fixed number: a Mac takes another one as long as it has 3 GB of memory, 10 GB of disk and one core free. They start one after the other on a Mac, because a new one sets itself up for about a minute with all the power the Mac has left. What you watch stays smooth meanwhile.
 
@@ -23,13 +23,13 @@ One that an agent asked for belongs to its T3 thread, together with the subagent
 
 - The list and the page show the thread.
 - Another thread that takes the same name is refused, unless it adds `--share`. It can't remove the simulator either.
-- Ten minutes after the thread is settled, archived or deleted, the simulator goes too. It stays if somebody asked for it or kept it longer after that, or watches it. If the machine of the thread is away, it stays until its time is over.
+- Ten minutes after the thread is settled, archived or deleted, the simulator goes too. It stays if somebody asked for it after that or watches it. One that somebody kept with `simulator keep` stays until that time is over. If the machine of the thread is away, it stays until its time is over.
 
 A Mac takes part when it has Xcode with an iOS runtime and may do iOS work: `lynk machine set NAME --group ios=allow`, or `ios=deny` to keep it out.
 
 ## Use one in the browser
 
-**Open** on any running iOS simulator, also one that LYNK did not make, shows it as large as the page allows, with touch. Pinch with two fingers, or hold Option or Alt and drag with a mouse. `lynk simulator open NAME --on MACHINE` prints the address. Put the page on the home screen of a phone to give the simulator the whole screen.
+**Simulators** on the page shows every one with its screen, for whom it is and how long it stays, and who waits for one. Press a running one, also one that LYNK did not make, to use it as large as the page allows, with touch. Pinch with two fingers, or hold Option or Alt and drag with a mouse. `lynk simulator open NAME --on MACHINE` prints the address. Put the page on the home screen of a phone to give the simulator the whole screen.
 
 - Beside the picture: home, turn, take a picture, and fold for an iPhone Duo.
 - One person at a time. Whoever opens it last takes over.

@@ -25,9 +25,9 @@ type device struct {
 
 // mac is what only a Mac can do. Tests bring their own.
 type mac struct {
-	find    func(ctx context.Context, name string) (device, error)  // one that runs, by name or ID
-	engine  func(ctx context.Context, id string) (*exec.Cmd, error) // the first time it takes a few seconds
-	pose    func(ctx context.Context, x device) (*exec.Cmd, error)  // reads poses, one a line
+	find    func(ctx context.Context, name string) (device, error)                  // one that runs, by name or ID
+	engine  func(ctx context.Context, id string, args ...string) (*exec.Cmd, error) // the first time it takes a few seconds
+	pose    func(ctx context.Context, x device) (*exec.Cmd, error)                  // reads poses, one a line
 	create  func(ctx context.Context, name, device, system string) (id string, err error)
 	boot    func(ctx context.Context, id string) error // and wait until it can be used
 	remove  func(ctx context.Context, id string) error
@@ -108,8 +108,14 @@ func start(d *node.Daemon, m mac, choose func([]settings.Machine, map[string]nod
 		if err := body.Decode(&a); err != nil {
 			return nil, err
 		}
-		until := time.Now().Add(time.Duration(a.Hours) * time.Hour)
-		return own.keep(a.Name, func(time.Time) time.Time { return until })
+		return own.keep(a.Name, func(h *Held) { h.Until, h.Kept = time.Now().Add(time.Duration(a.Hours)*time.Hour), true })
+	})
+	handle("picture", func(ctx context.Context, body *json.Decoder) (any, error) {
+		var name string
+		if err := body.Decode(&name); err != nil {
+			return nil, err
+		}
+		return s.picture(ctx, name)
 	})
 	var q *queue
 	if d.IsHub() {
@@ -169,6 +175,27 @@ func signal(c chan struct{}) {
 
 func missing(name string) error {
 	return node.Fix("simulator_missing", "LYNK holds no simulator called "+name, "lynk simulator list", false)
+}
+
+// picture is what a simulator shows now, as JPEG.
+func (s *service) picture(ctx context.Context, name string) ([]byte, error) {
+	x, err := s.find(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	engine, err := s.engine(ctx, x.ID, "still")
+	if err != nil {
+		return nil, err
+	}
+	stop := time.AfterFunc(5*time.Second, func() { engine.Process.Kill() })
+	defer stop.Stop()
+	return engine.Output()
+}
+
+// Picture asks the Mac for what a simulator shows now, as JPEG.
+func Picture(ctx context.Context, n *node.Node, on, name string) (b []byte, err error) {
+	err = n.JSON(ctx, on, "POST", "/simulator/picture", name, &b)
+	return b, err
 }
 
 func (s *service) inUse(id string) bool {

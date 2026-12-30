@@ -25,6 +25,7 @@ import (
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/settings"
+	"github.com/getlynk/lynk/internal/simulator"
 	"github.com/getlynk/lynk/internal/site"
 	"github.com/getlynk/lynk/web"
 )
@@ -64,6 +65,7 @@ type page struct {
 	who             func(context.Context, string) (string, string, error)
 	asker           func(*node.Node, *http.Request) (string, bool, error)
 	run             func(context.Context, string, node.Call, io.Reader, io.Writer, io.Writer) (int, error)
+	picture         func(ctx context.Context, n *node.Node, on, simulator string) ([]byte, error)
 	looks           func() map[string]node.Look
 	files           func() settings.Files
 	ctx             context.Context
@@ -79,7 +81,7 @@ type session struct {
 
 func newPage(d *node.Daemon) *page {
 	f := d.Settings()
-	return &page{d: d, join: JoinHandler(d), origin: site.PageAddress(f), content: site.ContentAddress(f), place: machine.Place, who: site.Who, asker: site.Asker, run: pageRunner(d), looks: d.Looks, files: d.Settings, tickets: map[string]time.Time{}, sessions: map[string]session{}}
+	return &page{d: d, join: JoinHandler(d), origin: site.PageAddress(f), content: site.ContentAddress(f), place: machine.Place, who: site.Who, asker: site.Asker, run: pageRunner(d), picture: simulator.Picture, looks: d.Looks, files: d.Settings, tickets: map[string]time.Time{}, sessions: map[string]session{}}
 }
 
 func Start(d *node.Daemon, s *artifact.Service) {
@@ -163,6 +165,19 @@ func (p *page) handlers(s *artifact.Service) (http.Handler, http.Handler) {
 	m.HandleFunc("GET /api/events", p.events)
 	m.HandleFunc("POST /api/run", p.start)
 	m.HandleFunc("GET /api/run/{id}", p.replay)
+	m.HandleFunc("GET /api/simulator/{on}/{name}", func(w http.ResponseWriter, r *http.Request) {
+		on, err := r.PathValue("on"), node.ErrAway
+		var b []byte
+		if l, ok := p.looks()[on]; ok && !l.Away { // never an address: the request has the network key
+			b, err = p.picture(r.Context(), p.d.Node, on, r.PathValue("name"))
+		}
+		if err != nil {
+			node.Reject(w, err, http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(b)
+	})
 	if p.join != nil {
 		m.Handle("POST /api/join", p.join)
 	}
