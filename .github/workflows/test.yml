@@ -23,11 +23,12 @@ jobs:
       - name: Quick tests
         run: |
           start=$(date +%s)
-          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -short -vet=off -timeout 2m ./...
+          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -short -count=1 -vet=off -timeout 2m ./...
           took=$(($(date +%s) - start))
           echo "quick tests took ${took}s (limit 45s)"
           test "$took" -le 45
   cross:
+    name: cross (${{ matrix.os }}/${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +56,7 @@ jobs:
           fi
           GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -o /dev/null ./cmd/lynk
   race:
+    name: race (${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
@@ -88,7 +90,7 @@ jobs:
           limit=55
           if [ "${{ steps.race-cache.outputs.cache-hit }}" != "true" ]; then limit=120; fi
           start=$(date +%s)
-          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -race -short -vet=off -timeout 2m ${{ matrix.packages }}
+          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -race -short -count=1 -vet=off -timeout 2m ${{ matrix.packages }}
           took=$(($(date +%s) - start))
           echo "race (${{ matrix.shard }}) took ${took}s (limit ${limit}s)"
           test "$took" -le "$limit"
