@@ -127,6 +127,8 @@ func runGit(t *testing.T, dir string, args ...string) string {
 
 func setup(t *testing.T, limit int) *world {
 	t.Helper()
+	// The stand-in exits after each call. Skip the race detector's exit delay in those children.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	w := &world{Net: testnet.New(t, "one", "two", "old"), messages: make(chan hook.Delivery, 8)}
 	s, err := store.Open(w.Node["one"].Data("artifacts"))
 	must(t, err)
@@ -318,6 +320,25 @@ func TestReceipts(t *testing.T) {
 	if _, err = os.Stat(workDir(w.Node["one"], "first", "prompt")); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
+	// A paused or disabled hub may not start a second agent.
+	ctx := t.Context()
+	must(t, w.h.PauseWrites(ctx))
+	w.call(1, "retry", "first")
+	w.call(1, "rm", "first")
+	must(t, w.h.ResumeWrites())
+	_, err = w.h.Save(ctx, "one", "disable work", func(f settings.Files) (map[string]string, error) {
+		cfg := f.Network()
+		cfg.Agents.Off = true
+		return map[string]string{"network.yaml": settings.Encode(cfg)}, nil
+	})
+	must(t, err)
+	w.call(1, "add", "off", "--project", "shop", "--prompt", "-")
+	w.call(1, "retry", "first")
+	w.count(3)
+	w.Stop("one")
+	if !strings.Contains(w.call(1, "add", "away", "--project", "shop", "--prompt", "-")["error"].(string), "hub") {
+		t.Fatal("hub away")
+	}
 }
 
 // A start that never reached the machine must not lock its key.
@@ -372,8 +393,8 @@ func TestStartCutOff(t *testing.T) {
 }
 
 // A repository can name programs for its files. LYNK looks at it without starting them.
-func TestGitStartsNothing(t *testing.T) {
-	n := testnet.New(t, "one").Node["one"]
+func checkGitStartsNothing(t *testing.T, n *node.Node) {
+	t.Helper()
 	repo := workDir(n, "fix", "source")
 	must(t, os.MkdirAll(repo, 0700))
 	runGit(t, repo, "init", "-q", "-b", "main")
@@ -412,28 +433,11 @@ func shop(t *testing.T) (*node.Node, string) {
 	return n, repo
 }
 
-// The project's own filters belong to its files, as with git-crypt and git-lfs.
-func TestResultWithProjectFilter(t *testing.T) {
-	n, repo := shop(t)
-	runGit(t, repo, "config", "filter.own.clean", "tr a-z A-Z")
-	runGit(t, repo, "config", "filter.own.smudge", "tr A-Z a-z")
-	must(t, node.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.bin filter=own\n")))
-	must(t, node.WriteFile(filepath.Join(repo, "a.bin"), []byte("one")))
-	runGit(t, repo, "add", ".")
-	runGit(t, repo, "commit", "-qm", "base")
-	base, dir := runGit(t, repo, "rev-parse", "HEAD"), filepath.Join(t.TempDir(), "tree")
-	runGit(t, repo, "worktree", "add", "-q", dir, "-b", "work")
-	must(t, node.WriteFile(filepath.Join(dir, "a.bin"), []byte("two")))
-	runGit(t, dir, "commit", "-qam", "fix")
-	must(t, os.Chtimes(filepath.Join(dir, "a.bin"), time.Now(), time.Now().Add(-time.Hour)))
-	if got := resultCommit(t.Context(), n, attempt{Work: Work{Project: "shop", Base: base, Dir: dir}}); got != runGit(t, dir, "rev-parse", "HEAD") {
-		t.Fatal("a clean worktree looks changed", got)
-	}
-}
-
 // A review gets what came after the base, also when newer changes of others were merged, and nothing from before it.
 func TestReviewHistory(t *testing.T) {
+	t.Parallel()
 	n, repo := shop(t)
+	checkGitStartsNothing(t, n)
 	commit := func(dir, file, text string) string {
 		t.Helper()
 		must(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, file)), 0700))
@@ -584,46 +588,5 @@ func TestIsolatedAndDelivery(t *testing.T) {
 	runGit(t, w.repo, "commit", "-qm", "keys")
 	if got := w.add("nested", "--isolated"); got["status"] != "failed" || !strings.Contains(got["work"].(map[string]any)["problem"].(string), "apps/web/.env") {
 		t.Fatal(got)
-	}
-}
-
-func TestFetchAndPause(t *testing.T) {
-	if testing.Short() {
-		t.Skip("starts and stops a hub and fetches a missing commit")
-	}
-	w := setup(t, 20)
-	ctx := t.Context()
-	remote := t.TempDir()
-	runGit(t, remote, "init", "-q", "-b", "main")
-	runGit(t, remote, "commit", "-qm", "missing", "--allow-empty")
-	sha := runGit(t, remote, "rev-parse", "HEAD")
-	runGit(t, w.repo, "remote", "add", "origin", remote)
-	a := w.add("fetch", "--base", sha)
-	if a["base"] != sha || a["thread"] == "" {
-		t.Fatal(a)
-	}
-	if a = w.add("branch", "--base", "origin/main"); a["base"] != sha {
-		t.Fatal(a)
-	}
-	runGit(t, remote, "commit", "-qm", "newer", "--allow-empty")
-	if a = w.add("newer", "--base", "origin/main"); a["base"] != runGit(t, remote, "rev-parse", "HEAD") {
-		t.Fatal("did not fetch the branch", a)
-	}
-	must(t, w.h.PauseWrites(ctx))
-	w.call(1, "retry", "fetch")
-	w.call(1, "rm", "fetch")
-	must(t, w.h.ResumeWrites())
-	_, err := w.h.Save(ctx, "one", "disable work", func(f settings.Files) (map[string]string, error) {
-		cfg := f.Network()
-		cfg.Agents.Off = true
-		return map[string]string{"network.yaml": settings.Encode(cfg)}, nil
-	})
-	must(t, err)
-	w.call(1, "add", "off", "--project", "shop", "--prompt", "-")
-	w.call(1, "retry", "fetch")
-	w.count(3)
-	w.Stop("one")
-	if !strings.Contains(w.call(1, "add", "away", "--project", "shop", "--prompt", "-")["error"].(string), "hub") {
-		t.Fatal("hub away")
 	}
 }

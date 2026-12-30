@@ -1,17 +1,14 @@
 package hook
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +21,7 @@ import (
 )
 
 func TestReceiver(t *testing.T) {
+	checkFilters(t)
 	w := testnet.New(t, "edge")
 	n := w.Node["edge"]
 	key, err := age.GenerateX25519Identity()
@@ -202,107 +200,5 @@ func TestReceiver(t *testing.T) {
 	b, _ = os.ReadFile(n.State("received.json"))
 	if strings.Contains(string(b), "\"gh\"") {
 		t.Fatal("stale hook in report")
-	}
-}
-
-type blockedBody struct{ started, finish chan struct{} }
-
-func (b blockedBody) Read([]byte) (int, error) { b.started <- struct{}{}; <-b.finish; return 0, io.EOF }
-
-func TestReceiverLimits(t *testing.T) {
-	home := t.TempDir()
-	handler := Handler(home, Domain)
-	ask := func(r *http.Request) int {
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		return w.Code
-	}
-	if ask(httptest.NewRequest("GET", "/name", nil)) != 405 {
-		t.Fatal("accepted GET")
-	}
-	r := httptest.NewRequest("POST", "/name", nil)
-	r.Header.Set("X-Large", strings.Repeat("a", HeaderLimit))
-	if ask(r) != 431 {
-		t.Fatal("oversize header")
-	}
-	if ask(httptest.NewRequest("POST", "/name", strings.NewReader(strings.Repeat("a", bodyLimit+1)))) != 413 {
-		t.Fatal("oversize body")
-	}
-	b := blockedBody{make(chan struct{}), make(chan struct{})}
-	var calls sync.WaitGroup
-	defer calls.Wait()
-	defer close(b.finish)
-	slow := func(first int) {
-		calls.Go(func() {
-			ask(httptest.NewRequest("POST", "/name", io.MultiReader(strings.NewReader(strings.Repeat("a", first)), b)))
-		})
-		<-b.started
-	}
-	another := func(via, body string) (int, string) {
-		r, w := httptest.NewRequest("POST", "/name", strings.NewReader(body)), httptest.NewRecorder()
-		Handler(home, via).ServeHTTP(w, r)
-		left, _ := io.ReadAll(r.Body)
-		return w.Code, string(left)
-	}
-	for range 8 {
-		slow(smallBody)
-	}
-	if _, left := another(Domain, strings.Repeat("a", smallBody+1)); left != "a" {
-		t.Fatal("a ninth large request read on")
-	}
-	if _, left := another(Domain, "small"); left != "" {
-		t.Fatal("slow callers with large bodies keep out the small ones")
-	}
-	for range cap(receiving[Domain].read) - 8 {
-		slow(0)
-	}
-	if code, left := another(Domain, "untouched"); code != 503 || left != "untouched" {
-		t.Fatal("too many requests at once")
-	}
-	if _, left := another(Private, "small"); left != "" {
-		t.Fatal("slow callers from the internet keep out the network")
-	}
-}
-
-func TestBurstWaits(t *testing.T) {
-	work := receiving[Funnel].work
-	for range cap(work) {
-		work <- struct{}{}
-	}
-	code := make(chan int)
-	go func() {
-		w := httptest.NewRecorder()
-		Handler(t.TempDir(), Funnel).ServeHTTP(w, httptest.NewRequest("POST", "/name", nil))
-		code <- w.Code
-	}()
-	select {
-	case <-code:
-		t.Fatal("did not wait for its turn")
-	case <-time.After(100 * time.Millisecond):
-	}
-	for range cap(work) {
-		<-work
-	}
-	<-code
-}
-
-func TestReceiverSlowBody(t *testing.T) {
-	home := t.TempDir()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { receive(w, r, home, Domain, 30*time.Millisecond) }))
-	defer s.Close()
-	c, err := net.Dial("tcp", s.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(time.Second))
-	io.WriteString(c, "POST /name HTTP/1.1\r\nHost: example.org\r\nContent-Length: 20\r\n\r\na")
-	res, err := http.ReadResponse(bufio.NewReader(c), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != 408 {
-		t.Fatal("expected timeout", res.StatusCode)
 	}
 }

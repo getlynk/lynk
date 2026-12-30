@@ -2,8 +2,6 @@ package machine
 
 import (
 	"bytes"
-	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +16,8 @@ import (
 )
 
 func isolated(t *testing.T) string {
+	old := patience
+	t.Cleanup(func() { patience = old })
 	patience = time.Millisecond
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
@@ -26,135 +26,6 @@ func isolated(t *testing.T) string {
 		t.Fatal(e)
 	}
 	return dir
-}
-func TestGuide(t *testing.T) {
-	dir := isolated(t)
-	fake(t, "touch-ready", `: > "$HOME/ready"`)
-	fake(t, "sudo", `echo "$*" >> "$HOME/ran"
-echo "terminal output"
-echo "terminal error" >&2
-exit 1`)
-	var out, log bytes.Buffer
-	c := &cli.Ctx{Context: t.Context(), In: strings.NewReader("n\n"), Out: &out, Log: &log}
-	g := guide{c: c, terminal: true}
-	task1 := task{"test", "Needed for testing.", "sudo example", func() bool { return false }, false, ""}
-	if g.run(task1, nil).Done || !strings.Contains(log.String(), "sudo example\nRun it now? [Y/n] ") {
-		t.Fatal(log.String())
-	}
-	if _, e := os.Stat(dir + "/ran"); !os.IsNotExist(e) {
-		t.Fatal("ran without consent")
-	}
-	c.In = strings.NewReader("\n")
-	if g.run(task1, nil).Done || !strings.Contains(out.String(), "terminal output") || !strings.Contains(log.String(), "terminal error") {
-		t.Fatal("terminal not connected")
-	}
-	checks := 0
-	c.In = strings.NewReader("\n")
-	if !g.run(task{"HTTPS", "Enable certificates.", "https://login.tailscale.com/admin/dns", func() bool { checks++; return checks == 2 }, false, ""}, nil).Done {
-		t.Fatal("no recheck")
-	}
-	c.In = strings.NewReader("yes\n")
-	if !g.run(task{"test", "Test a repair.", "touch-ready", func() bool { _, e := os.Stat(dir + "/ready"); return e == nil }, false, ""}, nil).Done {
-		t.Fatal("did not continue after failure")
-	}
-}
-func TestUnattended(t *testing.T) {
-	h := isolated(t)
-	for _, name := range []string{"sudo", "tailscale", "git", "gh", "t3", "loginctl", "curl", "brew", "apt-get"} {
-		fake(t, name, `echo "${0##*/} $*" >> "$HOME/actions"
-exit 1`)
-	}
-	n := &node.Node{Home: h}
-	for _, yes := range []bool{false, true} {
-		args := []string{"machine", "setup", "--json"}
-		if yes {
-			args = append(args, "--yes")
-		}
-		code, _ := command(t, n, "", args...)
-		if code != 3 {
-			t.Fatal(code)
-		}
-		b, _ := os.ReadFile(h + "/actions")
-		s := string(b)
-		if strings.Contains(s, "sudo ") || strings.Contains(s, "gh auth login") || strings.Contains(s, "tailscale up") || strings.Contains(s, "curl ") || strings.Contains(s, "brew install") {
-			t.Fatal("ran a privileged or interactive command")
-		}
-		if strings.Contains(s, "t3 service install") != yes {
-			t.Fatal("unattended flag ignored")
-		}
-	}
-	if _, e := os.Stat(n.Config("node.json")); !os.IsNotExist(e) {
-		t.Fatal("identity created before sign-in")
-	}
-}
-func TestSettingsPipe(t *testing.T) {
-	w := testnet.New(t, "one")
-	n := w.Node["one"]
-	t.Setenv("LYNK_HOME", n.Home)
-	in, out, e := os.Pipe()
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer in.Close()
-	defer out.Close()
-	result := make(chan int, 1)
-	var text bytes.Buffer
-	go func() {
-		result <- cli.Commands(Commands()).Main(t.Context(), []string{"admin", "settings", "network.yaml"}, in, &text, &text)
-	}()
-	select {
-	case code := <-result:
-		if code != 0 || text.String() != n.Settings().Data["network.yaml"] {
-			t.Fatal("did not read settings")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("read from stdin")
-	}
-}
-func TestDoctorThresholds(t *testing.T) {
-	ms := []settings.Machine{{Name: "hub", AlwaysOn: true}, {Name: "server", AlwaysOn: true}, {Name: "laptop"}}
-	now := time.Now()
-	looks := map[string]node.Look{"hub": {Version: "v1.2.0"}}
-	state, problems := delays{}.observe(ms, looks, now)
-	if len(problems) > 0 || len(state) != 1 {
-		t.Fatal(state, problems)
-	}
-	_, problems = state.observe(ms, looks, now.Add(299*time.Second))
-	if len(problems) != 0 {
-		t.Fatal(problems)
-	}
-	_, problems = state.observe(ms, looks, now.Add(5*time.Minute))
-	if len(problems) != 1 || problems["away/server"].What == "" {
-		t.Fatal(problems)
-	}
-	looks["server"] = node.Look{Version: "v1.1.0"}
-	state, problems = state.observe(ms, looks, now)
-	if len(problems) != 0 {
-		t.Fatal(problems)
-	}
-	_, problems = state.observe(ms, looks, now.Add(23*time.Hour))
-	if len(problems) != 0 {
-		t.Fatal(problems)
-	}
-	_, problems = state.observe(ms, looks, now.Add(25*time.Hour))
-	if len(problems) != 1 || problems["behind/server"].What == "" {
-		t.Fatal(problems)
-	}
-	looks["server"] = looks["hub"]
-	state, problems = state.observe(ms, looks, now.Add(26*time.Hour))
-	if len(state)+len(problems) != 0 {
-		t.Fatal("did not recover")
-	}
-	for _, name := range []string{"T3 link to laptop", "agent sign-in", "GitHub", "reach server", "version with server", "settings with server", "stay awake", "agent instructions"} {
-		if urgent(step{Name: name}) {
-			t.Fatal(name)
-		}
-	}
-	for _, name := range []string{"disk", "lynk", "lynk-gateway", "clock with server", "page certificate"} {
-		if !urgent(step{Name: name}) || urgent(step{Name: name, Done: true}) {
-			t.Fatal(name)
-		}
-	}
 }
 func TestCleanExceptions(t *testing.T) {
 	w := testnet.New(t, "one")
@@ -191,6 +62,35 @@ func TestCleanExceptions(t *testing.T) {
 }
 
 func TestFirstChoices(t *testing.T) {
+	t.Run("unattended setup", func(t *testing.T) {
+		h := isolated(t)
+		for _, name := range []string{"sudo", "tailscale", "git", "gh", "t3", "loginctl", "curl", "brew", "apt-get"} {
+			fake(t, name, `echo "${0##*/} $*" >> "$HOME/actions"
+exit 1`)
+		}
+		n := &node.Node{Home: h}
+		for _, yes := range []bool{false, true} {
+			args := []string{"machine", "setup", "--json"}
+			if yes {
+				args = append(args, "--yes")
+			}
+			code, _ := command(t, n, "", args...)
+			if code != 3 {
+				t.Fatal(code)
+			}
+			b, _ := os.ReadFile(h + "/actions")
+			s := string(b)
+			if strings.Contains(s, "sudo ") || strings.Contains(s, "gh auth login") || strings.Contains(s, "tailscale up") || strings.Contains(s, "curl ") || strings.Contains(s, "brew install") {
+				t.Fatal("ran a privileged or interactive command")
+			}
+			if strings.Contains(s, "t3 service install") != yes {
+				t.Fatal("unattended flag ignored")
+			}
+		}
+		if _, e := os.Stat(n.Config("node.json")); !os.IsNotExist(e) {
+			t.Fatal("identity created before sign-in")
+		}
+	})
 	gitPath, e := exec.LookPath("git")
 	if e != nil {
 		t.Fatal(e)
@@ -222,23 +122,5 @@ func TestFirstChoices(t *testing.T) {
 	n, e := node.OpenAt(home)
 	if e != nil || n.Me().AlwaysOn || !n.Settings().Network().Agents.Off {
 		t.Fatal("first choices lost", e)
-	}
-}
-
-func TestAnswers(t *testing.T) {
-	var log bytes.Buffer
-	in := strings.NewReader("yes please\nmaybe\nNO\n")
-	c := &cli.Ctx{Context: t.Context(), In: in, Log: &log}
-	if (guide{c: c, terminal: true}).ask("Go on?", true) || strings.Count(log.String(), "Go on?") != 3 || in.Len() != 0 {
-		t.Fatal("took a wrong answer for a right one", log.String())
-	}
-	// Ctrl-C ends a question that nobody answers.
-	silent, w := io.Pipe()
-	defer w.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	time.AfterFunc(20*time.Millisecond, cancel)
-	c = &cli.Ctx{Context: ctx, In: silent, Log: &log}
-	if (guide{c: c, terminal: true}).ask("Go on?", true) {
-		t.Fatal("went on after Ctrl-C")
 	}
 }

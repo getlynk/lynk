@@ -7,6 +7,12 @@ trap 'rm -rf "$dir"' EXIT
 cp internal/artifact/convert/Dockerfile internal/artifact/convert/fonts.conf "$dir/"
 gzip -dc "dist/lynk-linux-$1.gz" > "$dir/lynk"
 chmod 755 "$dir/lynk"
-docker buildx build --platform "linux/$1" --metadata-file "$dir/out.json" \
+arch=$1
+set --
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  ref="ghcr.io/getlynk/lynk-convert:buildcache-$arch"
+  set -- --cache-from "type=registry,ref=$ref" --cache-to "type=registry,ref=$ref,mode=max"
+fi
+docker buildx build "$@" --platform "linux/$arch" --metadata-file "$dir/out.json" \
   --output type=image,name=ghcr.io/getlynk/lynk-convert,push-by-digest=true,name-canonical=true,push=true "$dir"
-jq -er '."containerimage.digest"' "$dir/out.json" > "digest-$1"
+jq -er '."containerimage.digest"' "$dir/out.json" > "digest-$arch"

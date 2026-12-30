@@ -7,6 +7,7 @@ import (
 )
 
 func TestSampleReaders(t *testing.T) {
+	t.Parallel()
 	for name, render := range map[string]func([]byte) ([]byte, error){"heights.ipynb": notebookPage, "lane.epub": func(b []byte) ([]byte, error) { return bookPage(t.Context(), b) }} {
 		b, e := os.ReadFile("../testdata/samples/" + name)
 		if e != nil {

@@ -20,7 +20,8 @@ import (
 
 // Every text gets a picture for its card: what reaches the package is one page that shows it, and what that needs.
 func TestTextPreviews(t *testing.T) {
-	s, err := store.Open(t.TempDir())
+	t.Parallel()
+	s, err := store.Open(storeDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

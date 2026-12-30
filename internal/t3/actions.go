@@ -15,6 +15,8 @@ import (
 	"github.com/getlynk/lynk/internal/node"
 )
 
+var settleWait = 2 * time.Second
+
 func StartThread(ctx context.Context, n *node.Node, t Thread) (Running, error) {
 	if t.Dir == "" {
 		t.Dir = n.Data("threads")
@@ -74,7 +76,7 @@ func StartThread(ctx context.Context, n *node.Node, t Thread) (Running, error) {
 			if _, e = run(ctx, n, "", "thread", "settle", r.ID); e == nil || ctx.Err() != nil {
 				break
 			}
-			time.Sleep(2 * time.Second)
+			time.Sleep(settleWait)
 		}
 	}
 	return r, nil

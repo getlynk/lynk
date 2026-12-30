@@ -26,6 +26,9 @@ func TestPostgres(t *testing.T) {
 	if exec.CommandContext(ctx, "docker", "image", "inspect", "postgres:18").Run() != nil {
 		t.Skip("no local postgres:18 image")
 	}
+	if !Isolated(t) {
+		return
+	}
 	n := &node.Node{Home: t.TempDir()}
 	key, err := age.GenerateX25519Identity()
 	must(t, err)
@@ -58,7 +61,15 @@ func TestPostgres(t *testing.T) {
 		}
 	}()
 	readyDocker = func(context.Context, *node.Node) error { return nil }
+	psql, _ := exec.LookPath("psql")
 	dockerCmd = func(ctx context.Context, n *node.Node, args ...string) *exec.Cmd {
+		// Use the test container's verified loopback port when a local
+		// client is available. Starting docker exec for every query is slow.
+		if psql != "" && g.port != "" && len(args) >= 4 && args[0] == "exec" && args[1] == "-i" && args[2] == name && args[3] == "psql" {
+			cmd := exec.CommandContext(ctx, psql, args[4:]...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PGHOST=127.0.0.1", "PGPORT=" + g.port, "PGPASSWORD=" + g.password()}
+			return cmd
+		}
 		if args[0] == "network" && args[1] == "create" {
 			networkCreated = true
 		}

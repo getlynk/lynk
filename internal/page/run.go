@@ -369,6 +369,8 @@ func (p *page) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var updatePoll = time.Second
+
 // A normal /run loses its child when the daemon restarts. Use the daemon's
 // detached worker for updates, leaving the machine serving this page until last.
 func pageRunner(d *node.Daemon) func(context.Context, string, node.Call, io.Reader, io.Writer, io.Writer) (int, error) {
@@ -408,7 +410,7 @@ func pageRunner(d *node.Daemon) func(context.Context, string, node.Call, io.Read
 				select {
 				case <-ctx.Done():
 					return 1, ctx.Err()
-				case <-time.After(time.Second):
+				case <-time.After(updatePoll):
 				}
 				if d.JSON(ctx, m, "GET", "/machine/update/"+id, nil, &result) != nil || result.ID != id {
 					result.Done = false

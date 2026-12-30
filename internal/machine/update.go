@@ -524,7 +524,7 @@ func afterSites(c *cli.Ctx, n *node.Node) (func(), error) {
 		select {
 		case <-c.Done():
 			return nil, c.Err()
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(sitePoll):
 		}
 		if end, err = SiteOperation(n, true); err != errSites {
 			break
@@ -533,6 +533,7 @@ func afterSites(c *cli.Ctx, n *node.Node) (func(), error) {
 	return end, err
 }
 
+var sitePoll = 500 * time.Millisecond
 var siteWait = 10 * time.Minute // remoteUpdate waits longer
 var errSites = errors.New("a site operation or update is running. Try again when it finishes")
 

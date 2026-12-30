@@ -97,6 +97,11 @@ func runtimeAt(n *node.Node) runtimeInfo {
 // Port is where T3 Code answers on this machine, or 0.
 func Port(n *node.Node) int { return runtimeAt(n).Port }
 
+var (
+	probeWait = 3 * time.Second
+	usageWait = 12 * time.Second
+)
+
 func Look(ctx context.Context, n *node.Node) (Status, error) {
 	p := program(n)
 	if p == "" {
@@ -108,7 +113,7 @@ func Look(ctx context.Context, n *node.Node) (Status, error) {
 		b, _ := run(ctx, n, "", "--version")
 		s.Version = string(b)
 	}
-	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	probe, cancel := context.WithTimeout(ctx, probeWait)
 	defer cancel()
 	if r.Port > 0 {
 		c, e := (&net.Dialer{}).DialContext(probe, "tcp", fmt.Sprintf("127.0.0.1:%d", r.Port))
@@ -120,7 +125,7 @@ func Look(ctx context.Context, n *node.Node) (Status, error) {
 	if !s.Running {
 		return s, ErrNone
 	}
-	usage, stop := context.WithTimeout(ctx, 12*time.Second)
+	usage, stop := context.WithTimeout(ctx, usageWait)
 	defer stop()
 	var limits struct{ Accounts []struct{ Driver string } }
 	if b, e := run(usage, n, "", "usage", "limits"); e == nil && json.Unmarshal(b, &limits) == nil {
@@ -142,7 +147,7 @@ func Look(ctx context.Context, n *node.Node) (Status, error) {
 		if name == "codex" {
 			args[0] = "login"
 		}
-		check, finish := context.WithTimeout(ctx, 3*time.Second)
+		check, finish := context.WithTimeout(ctx, probeWait)
 		cmd := exec.CommandContext(check, name, args...)
 		cmd.Env = append(os.Environ(), "HOME="+n.Home)
 		err := cmd.Run()

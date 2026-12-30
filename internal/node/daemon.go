@@ -27,6 +27,12 @@ import (
 // Retry is the pause before a lost machine is tried again. Tests make it short.
 var Retry = 5 * time.Second
 
+// Shutdown is how long Serve waits for open requests after ctx ends. Tests make it short.
+var Shutdown = 5 * time.Second
+
+// CloseOnShutdown cuts requests that are still open after Shutdown. Tests set it; production leaves it false.
+var CloseOnShutdown bool
+
 // Look is what a machine tells about itself. Each module adds a part, under its own name.
 type Look struct {
 	Hub     string                     `json:"hub"`
@@ -274,10 +280,12 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	case <-ctx.Done():
 	case err = <-failed:
 	}
-	last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	last, cancel := context.WithTimeout(context.WithoutCancel(ctx), Shutdown)
 	defer cancel()
 	for _, s := range servers {
-		_ = s.Shutdown(last)
+		if s.Shutdown(last) != nil && CloseOnShutdown {
+			_ = s.Close()
+		}
 	}
 	if err != nil {
 		return err
@@ -442,7 +450,11 @@ func (d *Daemon) getLook(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-news:
-			time.Sleep(200 * time.Millisecond) // several parts often change together
+			select { // several parts often change together
+			case <-r.Context().Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
 		case <-time.After(20 * time.Second):
 		}
 	}

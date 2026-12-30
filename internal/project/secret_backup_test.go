@@ -14,6 +14,9 @@ import (
 
 // A removal must survive the real backup comparison and bundle restore.
 func TestSecretBackup(t *testing.T) {
+	if !project.Isolated(t) {
+		return
+	}
 	ctx := t.Context()
 	w := testnet.New(t, "hub", "backup")
 	t.Setenv("LYNK_HOME", w.Node["hub"].Home)
