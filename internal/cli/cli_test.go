@@ -17,6 +17,7 @@ var got *Ctx
 func table(run func(*Ctx) error) Commands {
 	keep := func(c *Ctx) error { got = c; return run(c) }
 	return Commands{
+		{Noun: "machine", Verb: "set", Args: []Arg{Name}, Run: keep},
 		{Noun: "cron", Verb: "add", Summary: "add one", Tail: "COMMAND", Run: keep, Args: []Arg{Name,
 			Option("--when", "TIME", "when").Must(), Option("--timeout", "TIME", "stop it").Or("1h"), Option("--on", "MACHINE", "where")}},
 		{Noun: "cron", Verb: "show", Summary: "one of them", On: true, Run: keep, Args: []Arg{Name}},
@@ -119,6 +120,11 @@ func TestProblems(t *testing.T) {
 	for _, tc := range []struct{ line, code, next string }{
 		{"cron status batch", "unknown_command", "lynk cron show --help"},
 		{"jobs ls", "unknown_command", "lynk cron list"},
+		{"machine clean", "unknown_command", "lynk disk clean --dry-run"},
+		{"machine set one --keep item", "unknown_command", "lynk disk set NAME --keep ITEM"},
+		{"machine set one --keep=item", "unknown_command", "lynk disk set NAME --keep ITEM"},
+		{"machine set one --all-images yes", "unknown_command", "lynk disk set NAME --all-images yes|no"},
+		{"machine set one --all-images=no", "unknown_command", "lynk disk set NAME --all-images yes|no"},
 		{"cron add --wehn", "unknown_option", "lynk cron add --help"},
 		{"cron show", "missing", "lynk cron show --help"},
 		{"cron add x --when", "missing", "lynk cron add --help"},

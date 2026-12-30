@@ -41,6 +41,9 @@ func TestSaveConflictAndUndo(t *testing.T) {
 		{"machines/north.yaml": ""},
 		{"machines/north.yaml": "adress: typo\n"},
 		{"machines/south.yaml": Encode(Machine{Groups: map[string]string{"sites": "maybe"}})},
+		{"machines/south.yaml": Encode(Machine{Disk: &Disk{FloorGB: 5, WarnGB: 5}})},
+		{"machines/south.yaml": Encode(Machine{Disk: &Disk{Mounts: []string{"/"}}})},
+		{"machines/south.yaml": Encode(Machine{Disk: &Disk{Freeze: []string{"24:00-01:00 UTC"}}})},
 		{"../out.yaml": "x: 1\n"},
 	} {
 		if _, err := r.Save(ctx, Change{Base: now.Rev, Files: bad}); err == nil {
@@ -119,5 +122,17 @@ func TestNewerSettings(t *testing.T) {
 	}
 	if f.Valid([]string{"network.yaml"}) == nil {
 		t.Fatal("a misspelled field was saved")
+	}
+}
+
+func TestParseFreeze(t *testing.T) {
+	start, end, zone, err := ParseFreeze("23:15-01:30  UTC ")
+	if err != nil || start != 1395 || end != 90 || zone.String() != "UTC" {
+		t.Fatal(start, end, zone, err)
+	}
+	for _, spec := range []string{"1:00-02:00 UTC", "01:00-01:00 local", "01:60-02:00 UTC", "01:00-02:00"} {
+		if _, _, _, err := ParseFreeze(spec); err == nil {
+			t.Errorf("accepted %q", spec)
+		}
 	}
 }

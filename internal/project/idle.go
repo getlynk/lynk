@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -146,8 +148,16 @@ var connected = func(ctx context.Context) map[int]bool {
 	if runtime.GOOS == "darwin" {
 		args = []string{"lsof", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fn"}
 	}
-	text := output(ctx, args[0], args[1:]...)
-	if text == "" { // it failed, or there are none. Then nobody can tell them apart
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	text := strings.TrimSpace(stdout.String())
+	if err != nil {
+		var exit *exec.ExitError
+		if runtime.GOOS == "darwin" && errors.As(err, &exit) && exit.ExitCode() == 1 && text == "" && strings.TrimSpace(stderr.String()) == "" {
+			return map[int]bool{}
+		}
 		return nil
 	}
 	out := map[int]bool{}

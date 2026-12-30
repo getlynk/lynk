@@ -14,6 +14,7 @@ import (
 	"github.com/getlynk/lynk/internal/artifact"
 	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/disk"
 	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
@@ -31,7 +32,7 @@ import (
 )
 
 func commands() cli.Commands {
-	return slices.Concat(project.Commands(), simulator.Commands(), site.Commands(), artifact.Commands(), cron.Commands(), hook.Commands(), work.Commands(), task.Commands(), posthog.Commands(), runner.Commands(), machine.Commands(),
+	return slices.Concat(project.Commands(), simulator.Commands(), site.Commands(), artifact.Commands(), cron.Commands(), hook.Commands(), work.Commands(), task.Commands(), posthog.Commands(), runner.Commands(), machine.Commands(), disk.Commands(),
 		notify.Commands(), page.Commands(), telemetry.Commands(), []cli.Command{status.Command, {
 			Noun: "admin", Verb: "serve", Summary: "what runs in the background on every machine", Hidden: true, Run: serve,
 		}})
@@ -40,6 +41,7 @@ func commands() cli.Commands {
 func serve(c *cli.Ctx) error {
 	d := node.NewDaemon(c.Node)
 	machine.Start(d)
+	disk.Start(d)
 	notify.Start(d)
 	project.Start(d)
 	simulator.Start(d)
@@ -72,7 +74,8 @@ func main() {
 		}
 	}
 	// These need each other the other way round.
-	machine.SavedEnv, machine.ProjectFolder, machine.Idle = project.SavedEnv, project.Folder, project.Idle
+	machine.ProjectFolder = project.Folder
+	disk.SavedEnv, disk.Idle = project.SavedEnv, project.Idle
 	artifact.Looking = status.Look(commands())
 	machine.Handover, page.JoinHandler = artifact.Handover, machine.JoinHandler
 	for _, k := range []string{"HOME", "LYNK_HOME"} { // for what starts from here too

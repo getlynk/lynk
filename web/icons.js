@@ -1,5 +1,7 @@
 // Lucide, https://lucide.dev, ISC license
 const ICONS = {
+  'hard-drive':
+    '<line x1="22" x2="2" y1="12" y2="12" /> <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /> <line x1="6" x2="6.01" y1="16" y2="16" /> <line x1="10" x2="10.01" y1="16" y2="16" />',
   sliders:
     '<path d="M21 4h-7M10 4H3M21 12H12M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4M10 4h4M8 12h4M12 20h4"/>',
   'arrow-left': '<path d="m12 19-7-7 7-7" /> <path d="M19 12H5" />',

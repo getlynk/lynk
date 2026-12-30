@@ -30,9 +30,8 @@ func Commands() []cli.Command {
 		{Noun: "machine", Verb: "join", Summary: "join through the hub's Tailscale name", Early: true, Args: append([]cli.Arg{cli.Word("hub", "HUB", ""), cli.Yes("--replace", "archive the old network and join this one")}, initArgs...), Run: setup},
 		{Noun: "machine", Verb: "list", Summary: "see the machines and available space", Run: list},
 		{Noun: "machine", Verb: "show", Summary: "see facts, group decisions and problems", Args: []cli.Arg{cli.Name.Maybe()}, Run: show},
-		{Noun: "machine", Verb: "set", Summary: "change what a machine is used for", Args: []cli.Arg{cli.Name, cli.Option("--address", "ADDRESS", "tailnet address"), cli.Option("--always-on", "", "stays awake").Among("yes", "no", "true", "false", "on", "off"), cli.Option("--about", "TEXT", "note for agents"), cli.Option("--group", "GROUP=MODE", "auto, allow, prefer or deny").Several(), cli.Option("--watch", "NAME=PATTERN,...", "watched services, empty to remove").Several(), cli.Option("--watch-project", "NAME=PROJECT", "where an agent repairs them").Several(), cli.Option("--watch-report", "NAME=COMMAND", "prints what is wrong as JSON").Several(), cli.Option("--watch-protect", "NAME=yes", "never stop these from LYNK").Several(), cli.Option("--check", "MARK=HOURS", "backup age, empty to remove").Several(), cli.Option("--label", "NAME=REGEXP", "process group, empty to remove").Several(), cli.Option("--all-images", "", "clean all unused Docker images").Among("yes", "no"), cli.Option("--keep", "ITEM", "what cleaning leaves alone: all, servers, databases, docker, images, go, pnpm, uv, xcrun, xcode or a path. Empty clears the list").Several()}, Run: set},
+		{Noun: "machine", Verb: "set", Summary: "change what a machine is used for", Args: []cli.Arg{cli.Name, cli.Option("--address", "ADDRESS", "tailnet address"), cli.Option("--always-on", "", "stays awake").Among("yes", "no", "true", "false", "on", "off"), cli.Option("--about", "TEXT", "note for agents"), cli.Option("--group", "GROUP=MODE", "auto, allow, prefer or deny").Several(), cli.Option("--watch", "NAME=PATTERN,...", "watched services, empty to remove").Several(), cli.Option("--watch-project", "NAME=PROJECT", "where an agent repairs them").Several(), cli.Option("--watch-report", "NAME=COMMAND", "prints what is wrong as JSON").Several(), cli.Option("--watch-protect", "NAME=yes", "never stop these from LYNK").Several(), cli.Option("--check", "MARK=HOURS", "backup age, empty to remove").Several(), cli.Option("--label", "NAME=REGEXP", "process group, empty to remove").Several()}, Run: set},
 		{Noun: "machine", Verb: "doctor", Early: true, Summary: "check this network and how to repair it", Args: []cli.Arg{cli.Name.Maybe(), cli.Yes("--fix", "repair safe problems")}, Run: doctor},
-		{Noun: "machine", Verb: "clean", Summary: "remove unused generated files", On: true, Args: []cli.Arg{cli.Yes("--dry-run", "show what would go")}, Run: clean},
 		{Noun: "machine", Verb: "rm", Summary: "forget a machine and leave its files", Args: []cli.Arg{cli.Name}, Run: remove},
 		{Noun: "machine", Verb: "watch", Summary: "inspect or retry a watched service", On: true, Args: []cli.Arg{cli.Word("action", "", "").Among("logs", "run", "fix", "hide", "unhide"), cli.Name}, Run: watchCommand},
 		{Noun: "admin", Verb: "agents", Summary: "install instructions, skills and extensions", Args: []cli.Arg{cli.Yes("--check", "only check"), cli.Yes("--replace", "save existing instruction files and replace them")}, Run: func(c *cli.Ctx) error {
@@ -177,17 +176,6 @@ func set(c *cli.Ctx) error {
 		}
 		if c.Has("--about") {
 			m.About = c.Text("--about")
-		}
-		if c.Has("--all-images") {
-			m.AllImages = c.Text("--all-images") == "yes"
-		}
-		if c.Has("--keep") {
-			m.Keep = slices.DeleteFunc(slices.Clone(c.All("--keep")), func(s string) bool { return s == "" })
-			for _, k := range m.Keep {
-				if !validKeep(k) {
-					return nil, fmt.Errorf("unknown --keep %q. Use servers, databases, docker, images, go, pnpm, uv, xcode, xcrun or a path such as ./build", k)
-				}
-			}
 		}
 		for _, opt := range []string{"--watch", "--watch-project", "--watch-report", "--watch-protect", "--group", "--label", "--check"} {
 			for _, raw := range c.All(opt) {

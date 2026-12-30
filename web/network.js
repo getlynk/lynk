@@ -1,5 +1,5 @@
-import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, many, newsFor, cap } from './data.js';
-import { awake, tile, usageMeters } from './pages.js';
+import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, diskSize, many, newsFor, cap } from './data.js';
+import { awake, tile, meter, usageMeters } from './pages.js';
 import { section, pageHeading, card, asks, nothing, overflow, tabs } from './parts.js';
 import { esc as e, toast, trouble, copyBox } from './dom.js';
 import { icon } from './icons.js';
@@ -188,7 +188,10 @@ const pending = m =>
     (step, i, steps) => !step.done && steps.findIndex(t => !t.done && t.name === step.name) === i
   );
 const problems = m =>
-  (m.facts.problems || []).filter(p => !tasks(m).some(t => t.name === p.what || (t.do && t.do === p.do)));
+  (m.facts.problems || []).filter(p =>
+    !(m.disk && (p.what === 'disk' || p.what === 'temporary folder' || p.what.startsWith('disk '))) &&
+    !tasks(m).some(t => t.name === p.what || (t.do && t.do === p.do))
+  );
 
 const needs = w => {
   const failed = (w.down || []).filter(v => v.service).length;
@@ -439,6 +442,110 @@ function usedFor(f) {
   const on = s.groups.filter(g => f.groups[g]?.use).map(g => (/^(android|runners)$/.test(g) ? groups[g] : (groups[g] || g).replace(/^[A-Z](?![A-Z])/, x => x.toLowerCase())));
   return on.length ? 'Now on for ' + on.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : 'Now it gets no work by itself.';
 }
+const primaryDisk = m => m.disk?.disks?.[0] || { total: m.facts.disk, free: m.facts.disk_free };
+const diskSummary = m => {
+  const { total, free } = primaryDisk(m);
+  return total && free != null ? `${diskSize(free)} free of ${diskSize(total)}` : 'No measurement yet';
+};
+const diskTime = t => t && !t.startsWith('0001') ? time(t) : '—';
+const hot = level => level === 'emergency' || level === 'tight';
+const diskStatus = m => {
+  if (!m.online) return 'Away';
+  const level = ['emergency', 'tight', 'watch'].find(l => m.disk?.disks?.some(d => d.level === l));
+  return level ? cap(level) : m.diskHot ? 'Tight' : m.disk?.warning ? 'Watch' : 'Ready';
+};
+function disks() {
+  return head('Disks') + (join(s.machines.map(m => {
+    const days = m.disk?.growth?.days_left;
+    const info = [primaryDisk(m).mount, diskSummary(m), days != null && many(days, 'day') + ' to floor',
+      'Last clean ' + diskTime(m.disk?.last)].filter(Boolean).join(' · ');
+    return row('disk:' + m.name, m.name, info, diskStatus(m), m.diskHot);
+  })) || empty('hard-drive', 'No disks', 'Disk reports appear when machines connect.'));
+}
+const change = n => (n < 0 ? '−' : n > 0 ? '+' : '') + diskSize(Math.abs(n));
+function freeHistory(daily) {
+  if (!(daily?.length > 1)) return '';
+  const values = daily.slice(-28);
+  const min = Math.min(...values), max = Math.max(...values);
+  const points = values.map((v, i) =>
+    `${400 * i / (values.length - 1)},${max === min ? 40 : 76 - 72 * (v - min) / (max - min)}`
+  ).join(' ');
+  const range = `Low ${diskSize(min)} · High ${diskSize(max)}`;
+  return section('Free space · last ' + many(values.length, 'day'),
+    `<svg role="img" aria-label="Daily free space. ${range}. Latest ${diskSize(values.at(-1))}." viewBox="0 0 400 80" width="100%" height="96" preserveAspectRatio="none">
+      <path d="M0 4H400M0 76H400" stroke="var(--line)" />
+      <polyline fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" points="${points}" />
+    </svg><small>${range}</small>`);
+}
+const categoryName = key => ({
+  'cannot-look-inside': 'Could not see', docker: 'Docker', xcode: 'Xcode',
+})[key] || cap(key.replaceAll('-', ' '));
+function breakdown(d, primary) {
+  if (!d.breakdown?.length) return '';
+  const rows = [...d.breakdown];
+  const shared = primary.shared || 0;
+  // Shared blocks appear in more than one category. A compact report can omit smaller categories.
+  const measured = rows.reduce((n, c) => n + c.bytes, 0);
+  const total = Math.max(measured, (primary.used || 0) + shared);
+  if (total > measured) rows.push({ category: 'other', bytes: total - measured });
+  const body = join(rows.map(c => line(categoryName(c.category), diskSize(c.bytes)) + meter(c.bytes / (total || 1), false, 0))) +
+    (shared ? line('Shared copies', change(-shared) + ' · Counted more than once above') : '');
+  return section('What uses space', body);
+}
+function diskSettings(m) {
+  const d = m.diskSettings;
+  const keep = m.keep || [];
+  const auto = d.auto !== 'off' && !keep.includes('all');
+  const limits = [
+    d.floor_gb && 'Floor ' + d.floor_gb + ' GB',
+    d.warn_gb && 'Warn below ' + d.warn_gb + ' GB',
+    d.warm_days && 'Keep recent caches for ' + many(d.warm_days, 'day'),
+    d.freeze?.length && 'Pause ' + d.freeze.join(', '),
+    d.mounts?.length && 'Extra disks ' + d.mounts.join(', '),
+  ].filter(Boolean);
+  return section('Settings',
+    line('Nightly cleanup', keep.includes('all') ? 'Remove “all” from kept items to allow cleanup.' : 'Remove safe items each night, and sooner if space gets tight. On shared machines without an owner, emergencies also include moderate items.',
+      toggle('Nightly cleanup', auto, ['disk', 'set', m.name, '--auto', 'safe'], ['disk', 'set', m.name, '--auto', 'off'])) +
+    line('Unused Docker images', 'Include unused tagged images in moderate cleanup.',
+      toggle('Unused Docker images', m.all_images, ['disk', 'set', m.name, '--all-images', 'yes'], ['disk', 'set', m.name, '--all-images', 'no'])) +
+    line('Kept items', keep.join(', ') || 'Default', button('Edit', 'diskSettings', m.name)) +
+    (limits.length ? line('Limits and pauses', limits) : ''));
+}
+function diskPage(m) {
+  const d = m.disk;
+  const primary = primaryDisk(m);
+  const actions = run('Preview', ['disk', 'clean', '--dry-run'], m.name, undefined, 'btn') +
+    run('Clean up', ['disk', 'clean'], m.name, undefined, 'btn') +
+    button('Configure', 'diskSettings', m.name, 'btn') +
+    overflow(
+      run('Measure now', ['disk', 'show', m.name, '--scan']),
+      run('Moderate preview', ['disk', 'clean', '--tier', 'moderate', '--dry-run'], m.name),
+      run('Send an agent', ['disk', 'fix', m.name])
+    );
+  const top = `<button class="back" data-go="disks">${icon('arrow-left')}Disks</button>` +
+    head(m.name + ' · Disk', d ? actions : '') +
+    status(diskStatus(m), d?.warning, m.diskHot || !!d?.warning);
+  if (!d) return top + line(diskSummary(m), 'Update LYNK on ' + m.name + ' to see the disk report.', go('Machine', m.id));
+  const g = d.growth;
+  return top + facts({
+    Free: primary.free != null ? diskSize(primary.free) : '—',
+    Total: primary.total ? diskSize(primary.total) : '—',
+    Reserved: primary.reserved != null ? diskSize(primary.reserved) : '—',
+    '7-day growth': g?.d7 != null ? change(g.d7) + '/day' : '—',
+    '1-day growth': g?.d1 != null ? change(g.d1) + '/day' : '—',
+    'Days to floor': g?.days_left != null ? String(g.days_left) : '—',
+    'Last clean': diskTime(d.last),
+    'Next clean': diskTime(d.next),
+  }) +
+    section('Disks', join((d.disks || []).map(x =>
+      line(x.mount, `${diskSize(x.free)} free of ${diskSize(x.total)} · ${diskSize(x.reserved || 0)} reserved · ${cap(x.level || 'unknown')}`, '', hot(x.level)) +
+      meter(x.total ? 1 - x.free / x.total : 0, hot(x.level))
+    ))) +
+    freeHistory(d.daily) +
+    breakdown(d, primary) +
+    section('Growing lately', join((d.growers || []).map(c => line(categoryName(c.category), change(c.delta))))) +
+    diskSettings(m);
+}
 function machinePage(m) {
   const f = m.facts;
   const probs = problems(m);
@@ -486,8 +593,6 @@ function machinePage(m) {
   const moreActions = restMenu(
     [
       run('Update', ['admin', 'update'], m.name),
-      run('Preview cleanup', ['machine', 'clean', '--dry-run'], m.name),
-      run('Clean up', ['machine', 'clean'], m.name),
     ],
     [m.name !== s.network.hub ? remove('machine', m) : '']
   );
@@ -520,13 +625,7 @@ function machinePage(m) {
           : 'May sleep; Automatic skips work that must not wait.',
         toggle('Always on', m.always, ['machine', 'set', m.name, '--always-on', 'on'], ['machine', 'set', m.name, '--always-on', 'off'])
       ) +
-        line(
-          'Unused Docker images',
-          m.all_images
-            ? 'Nightly cleaning removes all unused images.'
-            : 'Nightly cleaning removes only leftovers and LYNK images.',
-          toggle('Unused Docker images', m.all_images, ['machine', 'set', m.name, '--all-images', 'yes'], ['machine', 'set', m.name, '--all-images', 'no'])
-        ) +
+        line('Disk space', diskSummary(m), go('Disk', 'disk:' + m.name)) +
         line('Note for agents', m.about || 'No note', button('Edit', 'note', m.name))
     ) +
     section(
@@ -1248,6 +1347,7 @@ function serverPage(x) {
   );
 }
 const pages = {
+  disks,
   home,
   settings,
   add,
@@ -1281,13 +1381,15 @@ const pages = {
     (commandRows() || empty('history', 'No commands', 'Commands started here will appear as they run.')),
 };
 const details = { cron: cronPage, hook: hookPage, task: taskPage, work: workPage, runner: runnerPage, site: sitePage, project: projectPage, server: serverPage };
+const diskMachine = k => k.startsWith('disk:') && machine('machine:' + k.slice(5));
 export const validPage = k =>
-  Object.hasOwn(pages, k) || !!machine(k) || Object.hasOwn(details, s.resources[k]?.type);
+  Object.hasOwn(pages, k) || !!machine(k) || !!diskMachine(k) || Object.hasOwn(details, s.resources[k]?.type);
 export function networkPage() {
   const k = ui.at;
   if (k === 'artifacts') return '';
-  const m = machine(k),
+  const disk = diskMachine(k),
+    m = machine(k),
     x = thing(k);
-  const body = m ? machinePage(m) : x && Object.hasOwn(details, x.type) ? details[x.type](x) : pages[k]();
+  const body = disk ? diskPage(disk) : m ? machinePage(m) : x && Object.hasOwn(details, x.type) ? details[x.type](x) : pages[k]();
   return `<div class="page network ${m ? 'machine' : ''}">${body}</div>`;
 }

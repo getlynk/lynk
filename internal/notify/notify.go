@@ -28,6 +28,7 @@ type Message struct {
 
 // Trouble is something that failed and that a person should know of, once until it works again.
 type Trouble struct {
+	Rules   string `json:"rules,omitempty"` // Only LYNK constants may fill this field.
 	Key     string // what it is about, such as cron/NAME
 	Run     string
 	Show    string // command to inspect outside output

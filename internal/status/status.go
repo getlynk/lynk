@@ -3,6 +3,7 @@ package status
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/getlynk/lynk/internal/artifact/store"
 	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/cron"
+	"github.com/getlynk/lynk/internal/disk"
 	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
@@ -274,8 +276,26 @@ func (r *Report) machine(name string, l node.Look, online map[string]node.Look) 
 	doctor := "lynk machine doctor " + name
 	var facts machine.Facts
 	l.Part("machine", &facts)
+	var dt disk.Told
+	hasDisk := l.Part("disk", &dt)
+	watchedMounts := map[string]bool{}
+	hasTmp := false
+	for _, d := range dt.Disks {
+		watchedMounts[d.Mount] = true
+		if d.Mount == "/tmp" {
+			hasTmp = true
+		}
+	}
 	full := facts.Disk > 0 && facts.DiskFree <= min(facts.Disk/10, 20e9)
 	for _, p := range facts.Problems {
+		if hasDisk {
+			if p.What == "disk" && len(dt.Disks) > 0 || p.What == "temporary folder" && hasTmp {
+				continue
+			}
+			if mount, ok := strings.CutPrefix(p.What, "disk "); ok && watchedMounts[mount] {
+				continue
+			}
+		}
 		switch p.What {
 		case "hub conflict":
 			r.conflict()
@@ -300,8 +320,36 @@ func (r *Report) machine(name string, l node.Look, online map[string]node.Look) 
 		}
 		r.add("doctor", "warning", name+" · "+p.What, cmp.Or(p.Do, "check this machine"), cmd, false)
 	}
-	if full {
-		r.add("disk_full", "error", name, "disk nearly full", "lynk machine clean --dry-run --on "+name, false)
+	clean := "lynk disk clean --dry-run --on " + name
+	if hasDisk {
+		show := "lynk disk show " + name
+		for i, d := range dt.Disks {
+			kind := "data"
+			if d.Mount == "/tmp" {
+				kind = "tmp"
+			} else if i == 0 {
+				kind = "home"
+			}
+			switch d.Level {
+			case "emergency":
+				code, about := "disk_full", d.Mount+" is nearly full"
+				if kind == "tmp" {
+					code, about = "disk_tmp_full", "temporary folder nearly full"
+				}
+				r.add(code, "error", name, about, clean, false).agent(l, "", "disk/"+name+"/"+kind, "lynk disk fix "+name)
+			case "tight":
+				about := d.Mount + " is getting low on free space"
+				if kind == "tmp" {
+					about = "temporary folder getting full"
+				}
+				r.add("disk_tight", "warning", name, about, show, false)
+			}
+		}
+		if days := dt.Growth.DaysLeft; days != nil && *days < 7 {
+			r.add("disk_regrowth", "warning", name, fmt.Sprintf("free space projected to hit floor in %.1f days", *days), show, false)
+		}
+	} else if full {
+		r.add("disk_full", "error", name, "disk nearly full", clean, false)
 	}
 	var watched []machine.Watched
 	l.Part("watched", &watched)

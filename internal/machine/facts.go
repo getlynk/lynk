@@ -264,3 +264,15 @@ func macLogin(ctx context.Context) task {
 		return ok && strings.HasPrefix(status, "FileVault is Off")
 	}, false, ""}
 }
+
+// Space returns total bytes and bytes available to the caller.
+func Space(path string) (total, free int64) { return disk(path) }
+
+// Reserved returns free bytes reserved for privileged users.
+func Reserved(path string) int64 { return reserved(path) }
+
+// OtherDisks lists local mounts separate from home.
+func OtherDisks(home string) []string { return otherDisks(home) }
+
+// SameDisk also returns true when either path cannot be checked.
+func SameDisk(a, b string) bool { return sameDisk(a, b) }

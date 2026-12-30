@@ -32,15 +32,21 @@ With `--json`, `fixes` lists `code`, `severity` (critical, error or warning), `w
 
 **A lost hub** loses no key, because every machine has it. `recover` on any machine starts a new hub from the last copy, and the other machines follow. When the old one comes back, it steps down and puts its data aside.
 
-**Cleaning.** Run `lynk machine clean --dry-run` to preview the nightly cleanup. It skips active work and keeps worktrees unless T3 says they are finished and Git confirms their work is pushed. An ignored environment file stays unless the vault has every value. Files hidden from Git with skip-worktree or assume-unchanged keep the worktree too.
+**Cleaning.** Compare free space across machines with `lynk disk list`. Run `lynk disk show [NAME] [--scan]` for one machine. Add `--scan` to measure folders again. The breakdown accounts for 100% of the disk, including free and reserved space. It flags shared blocks and space LYNK cannot inspect. As samples build up, check the fastest growing categories and the estimated days until free space reaches the floor. Use `--json` for the growth rate.
 
-Generated dependencies in main checkouts have a 60-day grace period. In worktrees, old dependencies and build folders have 14 days. Claude session folders and Xcode build data have seven days. What stopped Go builds left in the temporary folder has one day. LYNK clears unused uv cache entries, unused pnpm packages on Linux and unavailable simulators on Mac. Docker build cache has three days. At less than 15% free space the ages are a third as long, except for main checkouts and Claude sessions.
+Preview with `lynk disk clean --dry-run`. Add `--on MACHINE` for another machine or `--only CATEGORY` to limit the work. The default, `--tier safe`, runs nightly (catching up after sleep on mains power) and sooner when space gets tight. On machines without a `person` owner, an emergency also runs moderate items automatically. Otherwise, `lynk disk clean --tier moderate` previews more items; review them before adding `--yes` to delete them. Both tiers leave items marked “ask” alone.
+
+- Safe cleanup checks that T3 has finished with a worktree and Git shows its work was pushed or merged. Active, locked or changed worktrees stay, including those with files hidden by Git flags. Ignored files block removal except for known disposable folders such as `node_modules`, `.next`, `.turbo`, `.expo` and `Pods`, and `.env` files whose values are saved in the vault.
+- Generated folders must contain zero tracked files. LYNK keeps folders with release files such as `.aab`, `.apk`, `.ipa`, `.xcarchive`, `.dSYM` or `mapping.txt`.
+- Recent caches stay warm for seven days by default, five when space is tight and one in an emergency. The Go build cache has a separate target of 3% of disk space, 1.5% when tight and 0.5% in an emergency. Oldest eligible entries go first.
+- Docker cleanup uses local `unix://` engines only. It covers build cache and unused dangling or LYNK-labelled images. It skips volumes and remote contexts. `lynk disk set NAME --all-images yes` adds other unused images to the moderate tier.
+- LYNK runs `pnpm store prune` only on Linux to preserve APFS clones on macOS. In `/tmp` it looks for known caches, test leftovers and dead sessions. In Xcode’s `DerivedData` it prunes intermediate files and indexes but keeps `Build/Products` and `Logs`.
+
+Use `lynk disk set NAME` to change the rules. Choose `--auto safe` or `--auto off`. Set the emergency floor with `--floor-gb N`, a higher warning threshold with `--warn-gb N` and the cache window with `--warm-days N`. Use `--mount PATH` to watch another local disk and `--freeze "09:00-17:00 UTC"` to pause cleanup during those hours. Protect tools or paths with `--keep go --keep code/big`. Repeat each list flag for every entry you want to keep, since it replaces that list.
 
 LYNK also ends what a forgotten worktree leaves running. Nobody used it for a day: its dev servers stop, and `lynk server start NAME` brings them back for two weeks. Nobody used it for seven days: its database copy goes. A T3 thread or subagent working there, another agent, a Git change and an open connection to its server, such as a browser, all count as use. Time the machine sleeps does not count, and what LYNK can't check counts as used. Main checkouts, services, containers, simulators, copies with a name and copies whose `--days` are not over stay. So does everything of a worktree you lock with `git worktree lock`. `--keep servers` and `--keep databases` switch this off.
 
-Results in the Go build cache go when Go has not used them for two days, sooner when the disk is nearly full. `--keep go` leaves them.
-
-Docker images older than 14 days are eligible only if dangling or labelled by LYNK. Use `lynk machine set NAME --all-images yes` to include other unused images, or `--all-images no` for the default. The current converter stays. `--keep images` skips all images, `--keep docker` also skips its build cache, and `--keep all` switches cleaning off. Repeat `--keep` for paths or tools, for example `--keep code/big --keep uv`.
+Watch for early warnings about low space (`disk_tight`) or growth toward the floor (`disk_regrowth`). `disk_full` and `disk_tmp_full` report errors on a watched disk and on `/tmp` respectively. `lynk disk fix NAME` sends an agent with safety rules to inspect the machine using `lynk disk show NAME`.
 
 **Watching.** The page and your phone tell when a disk fills up, a service stops, a certificate runs out, a cron fails or a machine that should be on is gone. 
 
@@ -48,7 +54,7 @@ To have LYNK watch services it did not start: `lynk machine set NAME --watch "sh
 
 The page and `lynk admin status` show the T3 link or why no agent started. Each machine starts up to three agents automatically in ten minutes. Others wait. A manual request skips the wait. While an agent works, follow its link. Once it finishes, you can send another if it only explained the failure or a later run failed. If a repair times out at startup, check T3 before sending another agent.
 
-**In T3 Code**, ask an agent how things stand. It calls LYNK's `look` tool, and you get a card with the same state: what needs a look and the machines, or your sites, crons, hooks, servers or work. Press a row for its details, Log for the end of its log and Refresh for the state now. Refresh works while the agent's session is open. After that the card keeps what it showed, with the time.
+**In T3 Code**, ask an agent how things stand. It calls LYNK's `look` tool, and you get a card with the same state: what needs a look and the machines, or your sites, crons, hooks, servers, work or disks. Press a row for its details, Log for the end of its log and Refresh for the state now. Refresh works while the agent's session is open. After that the card keeps what it showed, with the time.
 
 **A project can say itself what is wrong**, where the system sees nothing: `--watch-report "shop=./scripts/wrong.sh"`. LYNK runs the command in the project every ten minutes. It prints a JSON list, empty when all is well:
 
