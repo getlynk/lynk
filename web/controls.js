@@ -362,6 +362,7 @@ function start(req, label, ask = false) {
       machine: 'Move or remove its crons, sites and hooks first, including any Funnel for public hooks. Files stay on the machine.',
       site: 'LYNK will forget this site. Its data stays on the machine and in the backups.',
       project: 'LYNK will stop managing this project. Existing checkouts stay on disk.',
+      simulator: 'The simulator and everything on it will be deleted.',
       runner: 'GitHub no longer sends jobs with this label here. Workflows that ask for it wait until you change them.',
       cron: 'The schedule and readme will be removed. Run history stays available.',
       hook: req.argv.includes('--gone')
@@ -1029,6 +1030,21 @@ function keys([machine, name]) {
   f.verb.onchange();
 }
 
+function simulator() {
+  const devices = new Set(s.machines.flatMap(m => Object.values(m.parts.simulators?.systems || {}).flat()));
+  const macs = s.machines.filter(m => m.parts.simulators?.systems).map(m => m.name);
+  editor(
+    'Add a simulator',
+    nameField() +
+      select('Device', 'device', [['', 'The newest iPhone'], ...devices]) +
+      select('Machine', 'on', [['', 'The one with the most room'], ...macs]) +
+      field('Hours', 'hours', 4, 'type="number" min="1" max="72" required') +
+      '<p>When the hours are over it is removed with everything on it. If no Mac has room now, it waits for its turn.</p>',
+    v => order('simulator', 'add', v.name, '--hours', v.hours, ...(v.device ? ['--device', v.device] : []), ...(v.on ? ['--on', v.on] : [])),
+    'Add'
+  );
+}
+
 function runner(name) {
   const x = thing('runner:' + name) || {};
   const machines = Object.fromEntries((x.on || []).map(m => [m, true]));
@@ -1538,6 +1554,7 @@ const actions = {
   history,
   replay,
   runner,
+  simulator,
   cron: name => cron(name),
   duplicate: name => cron(name, true),
   site,

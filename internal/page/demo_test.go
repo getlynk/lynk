@@ -30,6 +30,7 @@ import (
 	"github.com/getlynk/lynk/internal/project"
 	"github.com/getlynk/lynk/internal/runner"
 	"github.com/getlynk/lynk/internal/settings"
+	"github.com/getlynk/lynk/internal/simulator"
 	"github.com/getlynk/lynk/internal/site"
 	"github.com/getlynk/lynk/internal/t3"
 	"github.com/getlynk/lynk/internal/work"
@@ -153,7 +154,14 @@ func demoData(p *page, setup bool) *demo {
 			add("watched", groups)
 			add("agents", notify.Told{})
 		}
+		if i == 1 {
+			held := simulator.Held{ID: "A1", Name: "checkout", Machine: name, Device: "iPhone Duo", System: "27.3", By: "studio", Until: now.Add(3 * time.Hour),
+				Thread: simulator.Thread{ID: "t1", Title: "Pay with one tap", Link: "t3-thread://v1/t1", Machine: name}}
+			add("simulators", simulator.Told{Systems: map[string][]string{"27.3": {"iPhone 18 Pro", "iPhone Duo"}}, Held: []simulator.Held{held}})
+			add("servers", project.Servers{Running: []project.Server{{Name: "checkout", Kind: "simulator", Command: "com.apple.CoreSimulator.SimRuntime.iOS-27-3", Can: []string{"stop", "open"}}}})
+		}
 		if i == 0 {
+			add("simulators", simulator.Told{Waiting: []simulator.Waiting{{Ask: simulator.Ask{Name: "basket", Device: "iPhone Duo"}, Why: "studio: too little free memory"}}})
 			add("servers", project.Servers{Running: []project.Server{{Name: "orchard", Kind: "dev", Command: "go run .", Ports: []int{3030}, Can: []string{"stop", "move", "logs"}}}})
 			add("projects", project.Projects{"orchard": {Dir: "code/orchard", Branch: "main", Ahead: 2}, "greenhouse": {Dir: "code/greenhouse", Branch: "main", Ahead: 1, Behind: 53, Changed: 2}})
 			add("env", project.Env{"orchard": {Shared: 3, Missing: []string{"REGION"}}})

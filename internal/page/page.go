@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -227,7 +228,21 @@ func (p *page) guard(next http.Handler, content bool) http.Handler {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' "+p.content+"; media-src "+p.content+"; frame-src "+p.content+"; object-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+		connect := "'self'"
+		if strings.HasPrefix(r.URL.Path, "/simulator/") { // it talks to the Mac itself, on a new port each time
+			for _, m := range p.files().Machines() {
+				host := m.Address
+				if at, _, err := net.SplitHostPort(host); err == nil {
+					host = at
+				}
+				if a, err := netip.ParseAddr(host); err == nil && a.Is4() {
+					connect += " https://" + a.String() + ":*"
+				} else if err == nil {
+					connect += " https://[" + a.String() + "]:*"
+				}
+			}
+		}
+		h.Set("Content-Security-Policy", "default-src 'self'; connect-src "+connect+"; style-src 'self' 'unsafe-inline'; img-src 'self' "+p.content+"; media-src "+p.content+"; frame-src "+p.content+"; object-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 		write := r.Method != "GET" && r.Method != "HEAD"
 		origin := r.Header.Get("Origin")
 		from := r.Header.Get("Sec-Fetch-Site")

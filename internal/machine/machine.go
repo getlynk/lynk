@@ -161,9 +161,11 @@ func Place(ctx context.Context, n *node.Node, need Need) (Choice, error) {
 	if e != nil {
 		return Choice{}, e
 	}
-	return choose(ms, looks, need)
+	return Choose(ms, looks, need)
 }
-func choose(ms []settings.Machine, looks map[string]node.Look, need Need) (Choice, error) {
+
+// Choose does the same with reports that are there already.
+func Choose(ms []settings.Machine, looks map[string]node.Look, need Need) (Choice, error) {
 	var c Choice
 	type candidate struct {
 		index  int

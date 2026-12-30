@@ -68,6 +68,28 @@ insert into ` + runs + ` values ('4','completed','2026-01-02T05:00:00.5Z')`); e 
 			t.Fatal(hour, got, e)
 		}
 	}
+	if x, e := First(ctx, n, "4"); e != nil || x.ID != "3" || !strings.HasSuffix(x.Link, "/3") {
+		t.Fatal(x, e)
+	}
+	// What belongs to a thread goes when it is finished, but not while a subagent still works for it.
+	finished := func(id string, want bool) {
+		t.Helper()
+		if at, e := Finished(ctx, n, id); e != nil || at.IsZero() == want {
+			t.Fatal(at, e)
+		}
+	}
+	finished("3", false)
+	finished("nobody knows it", false)
+	for _, change := range []string{`archived_at='2026-01-02T05:00:00.5Z'`, `archived_at=null, payload_json='{"worktreePath":"/other","settledOverride":"settled","settledAt":"2026-01-02T05:00:00.5Z"}'`} {
+		if _, e := db.Exec("update " + threads + " set " + change + " where thread_id='3'"); e != nil {
+			t.Fatal(e)
+		}
+		finished("3", true)
+	}
+	if _, e := db.Exec("update " + runs + " set status='running' where thread_id='4'"); e != nil {
+		t.Fatal(e)
+	}
+	finished("3", false)
 	if state, tree, e := LatestRun(ctx, n, "1"); e != nil || state != "running" || tree != "/tree" {
 		t.Fatal(state, tree, e)
 	}

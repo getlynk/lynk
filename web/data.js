@@ -290,6 +290,7 @@ function prepare(data) {
           type: 'server',
           machine: m.name,
           stopped: kind === 'stopped',
+          held: server.kind === 'simulator' && parts.simulators?.held?.find(h => h.name === server.name),
         };
       }
   }

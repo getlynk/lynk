@@ -92,7 +92,7 @@ type Server struct {
 	Ports   []int     `json:"ports"`
 	Memory  int64     `json:"memory"`
 	Since   time.Time `json:"since"`
-	Can     []string  `json:"can"` // stop, start, move, logs, rm
+	Can     []string  `json:"can"` // stop, start, move, logs, open, rm
 	Note    string    `json:"note,omitempty"`
 }
 

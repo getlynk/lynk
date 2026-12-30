@@ -1,0 +1,8 @@
+{
+  "name": "Simulator",
+  "scope": "/",
+  "display": "fullscreen",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [{ "src": "/touch.png", "sizes": "180x180", "type": "image/png" }]
+}

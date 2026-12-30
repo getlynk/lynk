@@ -98,6 +98,9 @@ func (s *instance) capabilities(n *node.Node, stopped bool) {
 	if s.Kind == "dev" && s.Project != "" {
 		s.Can = append(s.Can, "move")
 	}
+	if s.Kind == "simulator" && strings.Contains(s.Command, ".iOS-") { // see internal/simulator
+		s.Can = append(s.Can, "open")
+	}
 }
 
 func dockerOutput(ctx context.Context, n *node.Node, args ...string) string {
@@ -174,6 +177,9 @@ func discover(ctx context.Context, n *node.Node) []instance {
 				break
 			}
 			unit = byPID[parent]
+		}
+		if strings.HasPrefix(unit, "com.apple.CoreSimulator.") { // the simulator it runs in is listed
+			continue
 		}
 		if unit == "" && (dir == "" || strings.HasPrefix(dir, "/System/") || strings.Contains(dir, "/.t3/runtime/")) {
 			continue

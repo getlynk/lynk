@@ -179,6 +179,34 @@ WHERE coalesce(r.status,'') NOT IN `+over+` OR coalesce(julianday(r.requested_at
 	return out, err
 }
 
+// First is the thread a person sees for this one: subagents work for the thread that started them.
+func First(ctx context.Context, n *node.Node, id string) (Running, error) {
+	x := Running{ID: id}
+	err := read(ctx, n, map[string]string{threads: "thread_id,title,payload_json"}, `SELECT f.thread_id,f.title FROM orchestration_v2_projection_threads t
+JOIN orchestration_v2_projection_threads f ON f.thread_id=coalesce(json_extract(t.payload_json,'$.lineage.rootThreadId'),t.thread_id) WHERE t.thread_id=?`,
+		func(r *sql.Rows) error { return r.Scan(&x.ID, &x.Title) }, id)
+	x.Link = threadLink(environment(n), x.ID)
+	return x, err
+}
+
+// Finished says when a thread was settled, archived or deleted. It has no time for one that T3 does not know, or
+// where somebody still works.
+func Finished(ctx context.Context, n *node.Node, id string) (at time.Time, err error) {
+	err = read(ctx, n, map[string]string{threads: "thread_id,payload_json,archived_at,deleted_at", runs: "thread_id,status"}, `SELECT coalesce(t.deleted_at,t.archived_at,json_extract(t.payload_json,'$.settledAt'))
+FROM orchestration_v2_projection_threads t WHERE t.thread_id=?
+AND (t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL OR json_extract(t.payload_json,'$.settledOverride')='settled' AND json_extract(t.payload_json,'$.settledAt') IS NOT NULL)
+AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads c USING(thread_id)
+WHERE coalesce(r.status,'') NOT IN `+over+` AND coalesce(json_extract(c.payload_json,'$.lineage.rootThreadId'),c.thread_id)=t.thread_id)`, func(r *sql.Rows) error {
+		var text string
+		if err := r.Scan(&text); err != nil {
+			return err
+		}
+		at, err = time.Parse(time.RFC3339Nano, text)
+		return err
+	}, id)
+	return at, err
+}
+
 func Linked(ctx context.Context, n *node.Node) (map[string]bool, error) {
 	out := map[string]bool{}
 	ms := n.Settings().Machines()
