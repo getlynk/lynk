@@ -437,3 +437,27 @@ func TestHubWithoutStore(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A busy machine that does not answer in time still has its tools, and one that never answered is not told to install them.
+func TestSilentTools(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, name := range []string{"go", "node", "xcodebuild", "xcrun"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	last := map[string]Tool{"go": {OK: true, Version: "1.27"}, "bun": {OK: true, Version: "1"}, "xcode": {OK: true, Version: "27"}, "simulators": {OK: true, Version: "27.3"}}
+	got, sure := tools(ctx, &node.Node{Home: dir}, last)
+	if sure || got["go"] != last["go"] || got["bun"].OK || !strings.Contains(got["bun"].Why, "Install") || got["node"].OK || strings.Contains(got["node"].Why, "Install") {
+		t.Fatal(sure, got)
+	}
+	if runtime.GOOS == "darwin" {
+		first, _ := tools(ctx, &node.Node{Home: dir}, nil) // after a restart
+		if got["simulators"] != last["simulators"] || strings.Contains(first["simulators"].Why, "Install") {
+			t.Fatal(got["simulators"], first["simulators"])
+		}
+	}
+}
