@@ -17,7 +17,7 @@ import {
 import { networkPage, validPage } from './network.js';
 import { execute } from './controls.js';
 import { drawSidebar, pages } from './pages.js';
-import { files, viewerMarkup } from './panels.js';
+import { files, loading, viewerMarkup } from './panels.js';
 import { $, $$, app, box, esc, main, morph, reconcile, trouble } from './dom.js';
 import { afterAnimations, flights, leave, retarget } from './movement.js';
 import { icon } from './icons.js';
@@ -120,6 +120,22 @@ function stageMarkup(stage, name) {
     </div>`;
 }
 
+const LATER = { coming: ['late', 6000], late: ['long', 14000] };
+let later;
+/** Says how it goes with what belongs on the stage: coming, late, long or failed. Nothing once it is there. */
+export function setLoading(state, size) {
+  clearTimeout(later);
+  viewer.wait = state && { state, size };
+  const [next, after] = LATER[state] || [];
+  if (next) later = setTimeout(setLoading, after, next);
+  const shown = $('.view .loading');
+  if (!shown) return; // the page that opens brings it
+  const template = document.createElement('template');
+  template.innerHTML = loading();
+  shown.className = template.content.firstChild.className;
+  reconcile(shown, template.content.firstChild);
+}
+
 function showStage(stage, mark = 0) {
   const body = $('.view .body');
   const stageKey = stage.how + ' ' + stageUrl(stage);
@@ -127,6 +143,7 @@ function showStage(stage, mark = 0) {
   if (!body) return;
   if (previous?.dataset.at === stageKey) {
     if (mark) $('iframe', previous)?.contentWindow.location.replace(stageUrl(stage) + '#lynk-' + mark);
+    if (!viewer.wait && previous.dataset.there !== '') setLoading(previous.dataset.there || 'coming', stage.size);
     return;
   }
   const layer = document.createElement('div');
@@ -134,26 +151,35 @@ function showStage(stage, mark = 0) {
   layer.dataset.at = stageKey;
   layer.innerHTML = stageMarkup(stage, thing(ui.open)?.name || '');
   const frame = $('iframe', layer);
-  const slow = frame || $$('img', layer).pop();
+  const media = $('video,audio', layer);
+  const slow = frame || media || $$('img', layer).pop();
   const landed = flights.get(ui.open)?.landed;
 
-  const done = async () => {
+  const reveal = async () => {
     await landed;
     if (!layer.classList.contains('coming')) return;
     layer.classList.remove('coming');
-    body.classList.remove('wait');
     afterAnimations(layer, false).then(() => {
       while (layer.previousElementSibling) layer.previousElementSibling.remove();
     });
   };
-  body.classList.add('wait');
+  const done = failed => {
+    reveal();
+    if (!layer.isConnected || body.lastElementChild !== layer) return; // something else is wanted by now
+    layer.dataset.there = failed || '';
+    setLoading(failed);
+  };
+  setLoading('coming', stage.size);
   if (slow) {
-    slow.addEventListener('load', () => {
+    const loaded = () => {
       if (!frame || mark || !viewer.at) return done();
       frame.contentWindow.postMessage({ lynkTo: viewer.at }, '*');
-      waitForScroll(frame).then(done);
-    });
-    setTimeout(done, 6000);
+      waitForScroll(frame).then(() => done());
+    };
+    // A phone may fetch nothing of a video before someone plays it. Then it only says "suspend".
+    for (const event of media ? ['loadedmetadata', 'suspend'] : ['load']) slow.addEventListener(event, loaded);
+    slow.addEventListener('error', () => done('failed'));
+    setTimeout(reveal, 6000); // what is there by then can be read while the rest comes
   }
   if (frame) frame.src = stageUrl(stage) + (mark ? '#lynk-' + mark : '');
   // Discard a superseded load without removing the visible layer.
@@ -190,6 +216,7 @@ function guard(lostInput = false) {
     lostInput && document.hasFocus() && document.activeElement === document.body && $('iframe', body);
   if (!lostToFrame && document.activeElement?.tagName !== 'IFRAME') return;
   body.replaceChildren();
+  setLoading();
   const warning = document.createElement('p');
   warning.className = 'warn';
   warning.dataset.barred = '';

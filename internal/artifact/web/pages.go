@@ -181,8 +181,8 @@ func counterpart(old, v store.Version, f store.File) (store.File, bool) {
 }
 
 // embedScript tells the page around the preview that it is there, because a frame that could not load looks the same,
-// and which version is the newest now, even when the chat is old.
-const embedScript = `const d=document.currentScript.dataset;for(const origin of (d.parents||"").split(" "))if(origin)parent.postMessage({lynk:"shown",latest:+d.latest},origin)`
+// and which version is the newest now, even when the chat is old. "Loading" goes when all there is to see has come.
+const embedScript = `addEventListener("load",()=>document.querySelector(".loading")?.remove());const d=document.currentScript.dataset;for(const origin of (d.parents||"").split(" "))if(origin)parent.postMessage({lynk:"shown",latest:+d.latest},origin)`
 
 var embedHash = func() string {
 	h := sha256.Sum256([]byte(embedScript))

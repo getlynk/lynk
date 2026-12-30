@@ -1,6 +1,11 @@
 {{define "top"}}<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name=robots content=noindex><link rel=icon href="/icon.svg">
 <style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif}.view{display:flex;flex-direction:column;height:100dvh}iframe{flex:1;width:100%;border:0;min-height:0}.white{background:#fff}
-.fit{flex:1;min-height:0;overflow:auto;display:grid;place-items:center;padding:1rem}img,video{max-width:100%}p{padding:1rem;margin:0}ul{margin:0;padding:1rem;list-style:none}small{opacity:.7}.still{padding:.3rem .75rem;border-top:1px solid #8884}</style>{{end}}
+.fit{flex:1;min-height:0;overflow:auto;display:grid;place-items:center;padding:1rem}img,video{max-width:100%}p{padding:1rem;margin:0}ul{margin:0;padding:1rem;list-style:none}small{opacity:.7}.still{padding:.3rem .75rem;border-top:1px solid #8884}
+.loading{position:fixed;inset:0;display:grid;place-items:center;padding:1rem;pointer-events:none;animation:fade .2s .3s backwards,late 0s 6s forwards}.loading span{display:flex;align-items:center;gap:.6rem;padding:.4rem 1rem;border-radius:99px;background:Canvas;color:CanvasText;box-shadow:0 0 0 1px #8883,0 8px 28px #0002;font-size:13px}.loading i{width:1rem;height:1rem;border:2px solid #8884;border-top-color:CanvasText;border-radius:50%;animation:turn .8s infinite linear}
+@keyframes fade{from{opacity:0}}@keyframes late{to{align-items:start}}@keyframes turn{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.loading i{animation:none}}</style>{{end}}
+
+{{/* until the script says that everything has come */}}
+{{define "loading"}}<div class=loading role=status><span><i></i>Loading…</span></div>{{end}}
 
 {{define "media"}}{{with .S}}{{if eq .How "page"}}<iframe class=white title="{{$.Item.Title}}" sandbox="{{if not $.InChat}}allow-scripts allow-forms allow-modals {{end}}allow-popups allow-popups-to-escape-sandbox allow-downloads" allow="fullscreen; clipboard-write" src="{{.Src}}"></iframe>
 {{- else if eq .How "markdown" "view"}}<iframe title="{{$.Item.Title}}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" src="{{.Src}}"></iframe>
@@ -13,9 +18,9 @@
 {{- else}}<p>{{.Name}} ({{size .Size}})<br>{{with .Why}}{{.}}.<br>{{end}}{{if $.InChat}}<small>This kind can't be shown inside a chat. Open it instead.</small>{{else}}<a href="{{.Download}}" download>Download</a>{{end}}</p>{{end}}{{end}}{{end}}
 
 {{/* the thing itself, in a whole window */}}
-{{define "open"}}{{template "top"}}<title>{{.Item.Title}}</title><div class=view>{{template "media" .}}</div>{{end}}
+{{define "open"}}{{template "top"}}<title>{{.Item.Title}}</title><div class=view>{{template "media" .}}</div>{{template "loading"}}<script>{{shown}}</script>{{end}}
 
 {{/* in a chat: only what there is to see, nothing to press */}}
-{{define "embed"}}{{template "top"}}<title>{{.Item.Title}}</title><div class=view>{{template "media" .}}{{if .Moves}}<small class=still>Shown without its scripts. Open it to use them.</small>{{end}}</div><script data-parents="{{.Parents}}" data-latest="{{.Item.Latest}}">{{shown}}</script>{{end}}
+{{define "embed"}}{{template "top"}}<title>{{.Item.Title}}</title><div class=view>{{template "media" .}}{{if .Moves}}<small class=still>Shown without its scripts. Open it to use them.</small>{{end}}</div>{{template "loading"}}<script data-parents="{{.Parents}}" data-latest="{{.Item.Latest}}">{{shown}}</script>{{end}}
 
 {{define "message"}}{{template "top"}}<title>LYNK</title><p>{{.}}</p><script>{{shown}}</script>{{end}}
