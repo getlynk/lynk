@@ -201,7 +201,7 @@ func TestRestart(t *testing.T) {
  CREATE TABLE orchestration_v2_projection_runs(thread_id,run_id,status,payload_json);
  INSERT INTO orchestration_v2_projection_runs VALUES('thread','run','running','{}'),('thread','other','completed','{"output":{"value":{"text":"wrong turn"}}}');`)
 	must(t, err)
-	_, err = tdb.Exec("INSERT INTO projection_projects VALUES('desk','LYNK tasks',?,'[]',0,NULL)", n.Data("tasks", "desk"))
+	_, err = tdb.Exec("INSERT INTO projection_projects VALUES('desk','Automations',?,'[]',0,NULL)", n.Data("tasks", "desk"))
 	must(t, err)
 	program := filepath.Join(n.Home, ".t3/bin/t3")
 	must(t, node.WriteFile(program, []byte(`#!/bin/sh
