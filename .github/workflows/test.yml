@@ -61,8 +61,10 @@ jobs:
         include:
           - shard: core
             packages: ./internal/node ./internal/settings ./internal/artifact/store ./internal/artifact/web ./internal/cron ./internal/hook ./internal/work ./internal/runner ./internal/notify ./internal/machine
-          - shard: web
-            packages: ./internal/site ./internal/page ./internal/task ./internal/artifact ./internal/project
+          - shard: site
+            packages: ./internal/site ./internal/task
+          - shard: app
+            packages: ./internal/artifact ./internal/page ./internal/project
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env: { CGO_ENABLED: "1" }
