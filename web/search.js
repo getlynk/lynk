@@ -1,5 +1,5 @@
-import { $, app, esc } from './dom.js';
-import { closeMenu, symbol } from './parts.js';
+import { $, app, esc, closeButton } from './dom.js';
+import { closeMenu } from './parts.js';
 import { icon } from './icons.js';
 import { machine, snapshot, storeRequest, thing, typeOf, ui } from './data.js';
 import { openItem, showPage } from './viewer.js';
@@ -11,18 +11,21 @@ let selected = 0;
 export function openSearch() {
   closeMenu();
   app.classList.remove('drawer');
-  searchDialog.innerHTML = `<label>
+  selected = 0;
+  searchDialog.innerHTML = `<header>
       ${icon('search')}
-      <input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="results" placeholder="Search names, and words inside artifacts" aria-label="Search" autocomplete="off">
-    </label>
+      <input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="results" placeholder="Names and words in artifacts" aria-label="Search" autocomplete="off">
+      ${closeButton}
+    </header>
     <ul id="results" role="listbox" aria-label="Search results"></ul>`;
   searchDialog.showModal();
   const input = $('input', searchDialog);
+  $('[data-dismiss]', searchDialog).onclick = () => searchDialog.close();
   input.focus();
   input.oninput = () => {
     selected = 0;
-    results();
     searchContents(input.value.trim());
+    results();
   };
   contentMatches = [];
   results();
@@ -55,14 +58,17 @@ function results() {
     site: 'Site', art: 'Artifact', cron: 'Cron', hook: 'Hook', task: 'Task', work: 'Work', posthog: 'PostHog',
     runner: 'Runner', server: 'Server', project: 'Project',
   };
-  const icons = { cron: 'calendar-clock', hook: 'webhook', task: 'list', work: 'message-square', posthog: 'link', runner: 'workflow' };
+  const icons = {
+    site: 'globe', art: 'file-text', project: 'app-window', server: 'server', cron: 'calendar-clock',
+    hook: 'webhook', task: 'list', work: 'message-square', posthog: 'link', runner: 'workflow',
+  };
   const all = [
     ...snapshot.machines.map(host => [host.id, host.always ? 'server' : 'laptop', 'Machine']),
     ...Object.keys(snapshot.resources)
       .filter(id => !snapshot.resources[id].inside)
       .map(id => [
         id,
-        icons[typeOf(id)] || symbol(id) || 'app-window',
+        icons[typeOf(id)],
         labels[typeOf(id)] + (thing(id).stopped || thing(id).down ? ' · Stopped' : ''),
       ]),
   ];
@@ -77,7 +83,7 @@ function results() {
                 .includes(w)
             )
         )
-      : [...ui.recent.map(id => all.find(a => a[0] === id)).filter(Boolean), ...all.slice(0, 3)]
+      : [...new Set([...ui.recent.map(id => all.find(a => a[0] === id)).filter(Boolean), ...all])]
   ).slice(0, 8);
   for (const x of contentMatches) {
     const id = 'art:' + x.id;
@@ -94,7 +100,7 @@ function results() {
         ([id, i, l, f], n) =>
           `<li id="hit-${n}" role="option" data-h="${n}" aria-selected="${n === selected}">
               ${icon(i)}
-              <span class="cut">
+              <span>
                 ${esc(thing(id).name)}
                 ${f ? `<em>${esc(f)}</em>` : ''}
               </span>
@@ -102,6 +108,7 @@ function results() {
             </li>`
       )
       .join('') || `<li class="no">Nothing found</li>`;
+  $('[aria-selected=true]', searchDialog)?.scrollIntoView({ block: 'nearest' });
 }
 
 export function selectResult(n) {
@@ -116,6 +123,7 @@ export function selectResult(n) {
   else openItem(id);
 }
 searchDialog.onkeydown = event => {
+  if (event.target.tagName !== 'INPUT' || event.isComposing) return;
   if (hits.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
     event.preventDefault();
     selected = (selected + (event.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length;

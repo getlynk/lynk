@@ -62,7 +62,7 @@ const meter = (fraction, w) =>
   `<span class="bar-t">
       <i class="${w ? 'hot' : ''}" style="width:${Math.max(2, Math.min(100, fraction * 100)).toFixed(0)}%"></i>
     </span>`;
-export const awake = host => (host.online ? host.flag?.[0] || 'Fine' : host.always ? 'Not answering' : 'Asleep');
+export const awake = host => (host.online ? host.flag?.[0] || 'Ready' : 'Away');
 function activity(host) {
   if (!host.online) return host.seen ? `Last seen ${ago(host.seen * 1e3)}` : 'Not heard from yet';
   const agents = host.threads.length ? `${many(host.threads.length, 'agent')} working` : 'No agents working';
@@ -137,7 +137,7 @@ export const pages = {
             section('Out of date', stale(), '', !fresh.length && !asks()) +
             section(fresh.length ? 'Earlier' : 'Everything', gridOrList('artifacts', rest));
     return `<div class="page">
-        ${pageHeading('Artifacts', 'Search artifacts')}
+        ${pageHeading('Artifacts')}
         ${tabs('artifacts', ['All', ...(own.length > 1 ? own : []), 'Trash'])}
         ${due ? section('Expires soon', due, '', true) : ''}
         ${body || nothing('file-text', 'Nothing here yet', 'What agents publish shows up here.')}
@@ -185,6 +185,7 @@ const trash = () =>
             .join('')}
         </div>`;
 
+let shown; // the page whose item was brought into view
 export function drawSidebar() {
   const cur = x =>
     ((ui.at === x || ui.at.startsWith(x.replace(/s$/, '') + ':')) && !ui.open) ||
@@ -270,7 +271,17 @@ export function drawSidebar() {
         ${icon('menu')}
         ${trouble ? '<span class="dot"></span>' : ''}
       </button>
-      <b>${ui.at === 'artifacts' ? 'Artifacts' : LOGO}</b>
+      <b>${LOGO}</b>
       <button class="ib" data-find aria-label="Search">${icon('search')}</button>`
   );
+  // A short window can hide the item of the new page.
+  const here = ui.open || ui.at;
+  if (here === shown) return;
+  shown = here;
+  const list = $('.side .mid');
+  const item = $('[aria-current]', list);
+  if (!item) return;
+  const [box, own] = [list.getBoundingClientRect(), item.getBoundingClientRect()];
+  if (own.top < box.top) list.scrollTop -= box.top - own.top + 8;
+  else if (own.bottom > box.bottom) list.scrollTop += own.bottom - box.bottom + 8;
 }

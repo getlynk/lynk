@@ -103,6 +103,20 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 A module exports `Commands() []cli.Command` and `Start(*node.Daemon)`; `cmd/lynk` puts them together. Modules use each other only through exported functions.
 What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `runner.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, nothing else.
 
+## The look of the page
+
+One scale, as variables at the top of `web/style.css`. A new part uses these and brings no size, corner or colour of its own.
+
+- **Text:** page title 24/32, section 15/22, row and text 14/20, secondary 13/18, small 12/16. Fields are 16/22 on touch, or Safari zooms in.
+- **Controls:** `--h` for buttons, fields and menus, `--hs` for small buttons in rows. Both are larger on touch, at least 40 px. Icons are 16 in text and 18 in controls.
+- **Space:** 4, 8, 12, 16, 24, 32.
+- **A list** (`opens` and `row` in `network.js`): the whole row opens, with a name, one line of facts, the state in words and an arrow.
+- **A detail page** (`detail`): the way back, the name, at most two actions and `⋯` for the rest, with removing last. Then the state with its reason, the facts, the runs, the settings.
+- **States:** Running, Ready, Live, Waiting, Paused, Stopped, Done, Failed, Away, Needs a look.
+- **On or off** is a switch that acts at once. **A dialog** (`editor`) has × at the top, and Cancel and a button with its verb at the bottom.
+- **A problem** (`issues.js`) says what happened, since when, what it means and what can be done, in words and not as a command. A new code in `internal/status` gets its story there.
+- `index.html` lists every module as a script, not as `modulepreload`: Safari keeps preloaded files after an update and mixes old with new.
+
 ## Deliveries and work
 
 A hook runs **at least once** for what it accepted, a work starts **at most once** by itself.

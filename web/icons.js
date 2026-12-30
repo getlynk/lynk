@@ -3,6 +3,8 @@ const ICONS = {
   sliders:
     '<path d="M21 4h-7M10 4H3M21 12H12M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4M10 4h4M8 12h4M12 20h4"/>',
   'arrow-left': '<path d="m12 19-7-7 7-7" /> <path d="M19 12H5" />',
+  plus: '<path d="M5 12h14" /> <path d="M12 5v14" />',
+  'chevron-right': '<path d="m9 18 6-6-6-6" />',
   'chevron-down': '<path d="m6 9 6 6 6-6" />',
   'chevron-up': '<path d="m18 15-6-6-6 6" />',
   download:

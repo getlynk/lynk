@@ -1,17 +1,17 @@
-import { $, esc as e, toast } from './dom.js';
+import { $, esc as e, toast, dialogHeader, setupDialog, copyBox } from './dom.js';
 import { snapshot as s, thing, bytes } from './data.js';
 const capital = text => text.replace(/^./, c => c.toUpperCase());
 export const words = when => capital(s.descriptions[when] || when);
 const modal = document.createElement('dialog');
 modal.id = 'edit';
-modal.setAttribute('aria-labelledby', 'editor-title');
+setupDialog(modal);
 document.body.append(modal);
 // Closing a dialog also forgets one-time secrets, deliveries and logs.
 modal.addEventListener('close', () => {
   if (!modal.open) modal.replaceChildren();
 });
 const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
-export const time = (date, zone = local) =>
+export const time = (date, zone = local, seconds = false) =>
   date
     ? new Date(date).toLocaleString([], {
         timeZone: zone,
@@ -19,6 +19,7 @@ export const time = (date, zone = local) =>
         day: 'numeric',
         hour: 'numeric',
         minute: '2-digit',
+        ...(seconds ? { second: '2-digit' } : {}),
       })
     : '';
 export const names = () => s.machines.filter(m => m.online).map(m => m.name);
@@ -30,21 +31,22 @@ export const address = x =>
 export const group = (...actions) => `<div class="tools">${actions.join('')}</div>`;
 export const link = (url, label = 'Open') =>
   /^(https?|t3|t3-thread):\/\//i.test(url) ? `<a class="sb" href="${e(url)}" rel="noopener" target="_blank">${e(label)}</a>` : '';
-export const line = (title, text, actions = '') =>
-  `<div class="entry"><div><b>${e(title)}</b>${[text].flat().map(x => `<small>${e(x)}</small>`).join('')}</div>${actions ? group(actions) : ''}</div>`;
-export const button = (label, action, value) =>
-  `<button type="button" class="sb" data-action="${action}" data-value="${e(JSON.stringify(value ?? ''))}">${e(label)}</button>`;
-export const run = (label, argv, machine, project) => button(label, 'run', { argv, machine, project });
+/** One row. `bad` marks its first text as trouble. */
+export const line = (title, text, actions = '', bad = false) =>
+  `<div class="entry"><div><b>${e(title)}</b>${[text].flat().map((x, i) => `<small class="${bad && !i ? 'warn' : ''}">${e(x)}</small>`).join('')}</div>${actions ? group(actions) : ''}</div>`;
+export const button = (label, action, value, look = 'sb') =>
+  `<button type="button" class="${look}" data-action="${action}" data-value="${e(JSON.stringify(value ?? ''))}">${e(label)}</button>`;
+export const run = (label, argv, machine, project, look) => button(label, 'run', { argv, machine, project }, look);
 // Only offer complete, single commands. Never interpret shell syntax or copy
 // the input, password or delivery of the previous request into a new one.
-export function follow(step, request = {}) {
+export function follow(step, request = {}, label = step.command) {
   const { command, ask } = step;
   if (typeof command !== 'string' || !/^lynk [a-z]+ [a-z-]+( [a-z0-9_./-]+)*$/.test(command)) return '';
   const [, noun, verb, ...args] = command.split(' ');
   if (['join', 'setup', 'uninstall', 'recover', 'open', 'publish', 'set'].includes(verb)) return '';
   if (['db', 'env'].includes(noun) && !request.project) return '';
   if (args.includes('--new-secret') || args.includes('-')) return '';
-  return button(command, 'follow', { argv: [noun, verb, ...args], machine: request.machine, project: request.project, ask });
+  return button(label, 'follow', { argv: [noun, verb, ...args], machine: request.machine, project: request.project, ask });
 }
 
 export const files = list =>
@@ -82,8 +84,8 @@ const nameField = (value = '', fixed = false) =>
 const secret = label => field(label, 'secret', '', 'type="password" autocomplete="new-password" required');
 const flag = (k, v) => (v ? ['--' + k, v] : []);
 const quote = x => (/^[\w.:/@-]+$/.test(x) ? x : "'" + x.replaceAll("'", "'\\''") + "'");
-const command = ({ argv, machine, project }) =>
-  (machine ? 'On ' + machine + (project ? ' in ' + project : '') + '\n' : '') +
+const command = ({ argv, machine, project, copy }) =>
+  (machine ? 'On ' + machine + (project ? ' in ' + project : '') + (copy ? ', copy ' + copy : '') + '\n' : '') +
   'lynk ' +
   argv
     .map((arg, i) => (['--webhook', '--ntfy'].includes(argv[i - 1]) && arg !== 'off' ? 'URL' : quote(arg)))
@@ -137,23 +139,26 @@ export async function execute(request, report = () => {}) {
   }
 }
 
-function box(title, html) {
-  modal.innerHTML = `<header><h2 id="editor-title">${e(title)}</h2><button type="button" class="sb" data-dismiss>Close</button></header>${html}`;
-  $('[data-dismiss]', modal).onclick = () => modal.close();
+function box(title, html, footer = '', risky = false) {
+  const body = `<div class="say">${html}</div>`;
+  modal.innerHTML = dialogHeader(title, modal.id) + (footer ? `<form>${body}${footer}</form>` : body);
   if (!modal.open) modal.showModal();
-  modal.scrollTop = 0;
-  $('input:not([readonly]),textarea,select', modal)?.focus();
+  const cancel = $('[data-cancel]', modal);
+  const field = $('input:not([readonly]),textarea,select', modal);
+  (risky ? cancel : field || $('[data-dismiss]', modal)).focus();
 }
 
-function editor(title, html, build, submit = 'Save', success) {
+function editor(title, html, build, submit = 'Save', success, risky = false) {
   box(
     title,
-    `<form><div class="fields">${html}</div><details><summary>Show command</summary><pre></pre></details>
- <footer><button class="btn k">${e(submit)}</button></footer><p role="status"></p><pre class="output"></pre></form>`
+    `<div class="fields">${html}</div><details class="command"><summary>Show command</summary><pre></pre></details>
+     <p role="status"></p><pre class="output"></pre>`,
+    `<footer class="btns"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn k">${e(submit)}</button></footer>`,
+    risky
   );
   const form = $('form', modal);
   const values = () => Object.fromEntries(new FormData(form));
-  const preview = $('form > details pre', modal);
+  const preview = $('.command pre', modal);
   const status = $('[role=status]', form);
   const log = $('.output', form);
   const send = $('.k', form);
@@ -184,8 +189,11 @@ function editor(title, html, build, submit = 'Save', success) {
     const update = req.argv[0] === 'admin' && req.argv[1] === 'update' && !req.argv.includes('--check');
     const target = req.machine || s.network.hub;
     const before = s.looks[target]?.version;
+    send.textContent = 'Running…';
+    status.classList.remove('warn');
     status.textContent = update ? 'LYNK restarts…' : 'Running…';
     log.textContent = '';
+    status.scrollIntoView({ block: 'start' });
     const hookEdit = req.argv[0] === 'hook' && ['add', 'set', 'public', 'private'].includes(req.argv[1]);
     // Keep streaming and one-time output in text mode. For ordinary actions
     // ask the CLI for the error and its remedies in the same request.
@@ -199,6 +207,7 @@ function editor(title, html, build, submit = 'Save', success) {
     const response = await execute(request, (chunk, err) => {
       if (!hookEdit && !req.argv.includes('--password') && (!(wrap || json) || err))
         log.textContent = (log.textContent + chunk).slice(-80000);
+      if (log.textContent && !log.scrollTop) log.scrollIntoView({ block: 'nearest' });
       log.scrollTop = log.scrollHeight;
     });
     if (!form.isConnected) return;
@@ -236,9 +245,11 @@ function editor(title, html, build, submit = 'Save', success) {
         version && version !== before
           ? 'LYNK restarted · ' + before + ' → ' + version
           : 'Version unchanged · ' + before;
+      send.textContent = submit;
       send.disabled = false;
       return;
     }
+    send.textContent = submit;
     if (response.exit === 3 && req.argv[0] === 'hook' && ['add', 'public'].includes(req.argv[1])) {
       const url = response.text.match(/https:\/\/login\.tailscale\.com\/f\/funnel(?:\?node=[\w.+%~-]+)?/)?.[0];
       if (url) {
@@ -249,14 +260,17 @@ function editor(title, html, build, submit = 'Save', success) {
       }
     }
     if (!response.ok && !(response.exit === 3 && (req.argv[1] === 'domain' || hookEdit && success))) {
-      status.textContent = response.exit == null ? 'Could not run' : 'Exit ' + response.exit;
+      status.classList.add('warn');
+      status.textContent = 'Failed';
       log.textContent = response.text;
       if (next.length) status.insertAdjacentHTML('beforeend', group(...next));
+      status.scrollIntoView({ block: 'start' });
       send.disabled = false;
       return;
     }
     delete form.dataset.dirty;
     status.textContent = 'Done';
+    if (log.textContent) status.scrollIntoView({ block: 'start' });
     if (success && modal.open) {
       try {
         success(response, data);
@@ -303,14 +317,18 @@ function start(req, label, ask = false) {
           ['delete', 'Delete data too'],
         ]),
       v => (v.data === 'delete' ? order('site', 'rm', name, '--data') : req),
-      'Confirm'
+      'Remove site', undefined, true
     );
-  const risky = ask || (
+  const open = req.argv.includes('--no-password');
+  const every = req.argv.includes('--all');
+  const risky = ask || open || (
     (['rm', 'reset', 'refresh', 'restore', 'rollback', 'undo', 'hub', 'public', 'clean', 'update'].includes(
       req.argv[1]
     ) ||
-      (verb === 'backup' && req.argv.includes('--rm')) ||
-      (noun === 'hook' && ['run', 'private'].includes(verb)) ||
+      (noun === 'site' && verb === 'backup') ||
+      (['site', 'server'].includes(noun) && verb === 'stop') ||
+      (noun === 'hook' && verb === 'run') ||
+      (['site', 'hook'].includes(noun) && verb === 'private') ||
       (noun === 'work' && verb === 'retry')) &&
     !req.argv.includes('--dry-run')
   );
@@ -335,16 +353,46 @@ function start(req, label, ask = false) {
     'hook private': 'Only devices in your Tailscale network will be able to call this hook.',
     'hook run': 'Run this delivery again? The command can repeat changes it made before.',
     'work retry': 'Check T3 Code first. If the agent already started, two agents may work on the same task.',
-    'site clean':
-      'What restores and moves kept on that machine will be deleted for good. The data of the running site stays.',
+    'site set': `${thing('site:' + name)?.public ? 'Anyone on the internet' : 'Every device in your Tailscale network'} can open the site without a password.`,
+    'site public': `Anyone on the internet can open the site${s.passwords[name] ? ' with the password' : ''}.`,
+    'site private': 'Only devices in your Tailscale network will be able to open the site.',
+    'site rollback': 'The site runs the code of that version again. Its data stays as it is now.',
+    'admin update': req.argv.includes('--back')
+      ? 'Every machine goes back to the LYNK it had before the last update.'
+      : (every ? 'Every machine' : req.machine || s.network.hub) + ' installs the newest LYNK. Publishing or moving a site finishes first.',
+    'site stop': 'Its address no longer answers until you start the site again.',
+    'server stop': 'What runs there ends, and its address no longer answers.',
+    'db reset': `${req.what} is replaced by a fresh copy. Changes made in it are lost.`,
+    'machine clean': 'Unused generated files go, and finished worktrees whose work is pushed. Active work stays.',
+    'db refresh': 'LYNK makes a new clean template from the source. Copies that exist keep their data.',
+    'site clean': `${req.what} will be deleted for good. The data of the running site and folders of your own stay.`,
     'site backup': req.argv.includes('--rm')
-      ? 'This backup will be deleted for good.'
+      ? `${req.what || 'This backup'} will be deleted for good.`
       : 'The site may stop briefly while its data is copied.',
     'site restore': 'The data goes back to how it was before the interrupted restore.',
   }[noun + ' ' + verb];
   const say = risky ? about || (ask ? 'This can destroy or take over something. Check the command before continuing.' : '') : '';
+  const action = verb === 'rm' ? 'Remove ' + ({ db: 'database', posthog: 'connection' }[noun] || noun)
+    : noun === 'hook' && verb === 'run' ? 'Run again'
+    : verb === 'backup' && req.argv.includes('--rm') ? 'Delete backup'
+    : noun === 'site' && verb === 'clean' ? (label.includes('this') ? 'Delete copy' : 'Delete copies')
+    : verb === 'clean' ? 'Clean up'
+    : noun === 'db' && verb === 'reset' ? 'Reset copy'
+    : label.startsWith('lynk ') ? capital(verb)
+    : label;
+  const heading = {
+    'site public': `Make ${name} public?`,
+    'site private': `Make ${name} private?`,
+    'hook public': `Make ${name} public?`,
+    'hook private': `Make ${name} private?`,
+    'site set': open && `Remove the password of ${name}?`,
+    'site backup': !req.argv.includes('--rm') && `Back up ${name}?`,
+    'machine clean': req.machine && `Clean up ${req.machine}?`,
+    'db refresh': req.project && `Refresh the template of ${req.project}?`,
+    'admin update': !req.argv.includes('--back') && `Update LYNK on ${every ? 'every machine' : req.machine || s.network.hub}?`,
+  }[noun + ' ' + verb];
   const form = editor(
-    lost ? 'Remove ' + (req.argv[2] || 'this worktree copy') + '?' : noun === 'work' ? label + ' ' + name + '?' : label,
+    (risky && heading) || (lost ? 'Remove ' + (req.title || req.argv[2] || 'this worktree copy') + '?' : req.title ? label + ' ' + req.title + '?' : noun === 'work' || (verb === 'stop' && risky) ? label + ' ' + name + '?' : label),
     lost
       ? '<p>' +
           lost +
@@ -353,15 +401,16 @@ function start(req, label, ask = false) {
       : say
         ? '<p>' + say + '</p>'
         : '',
-    () => req,
-    risky ? 'Confirm' : 'Run',
+    () => ({ ...req, title: undefined, what: undefined }),
+    risky ? action : 'Run again',
     addressChange
       ? r => savedHook(r, name, thing('hook:' + name)?.verify, true)
       : noun === 'hook' && verb === 'rm'
         ? r => box('Hook removed', '<pre>' + e(r.text) + '</pre>')
         : noun === 'work' && verb === 'retry'
           ? r => box('Retry ' + name, '<pre>' + e(r.text) + '</pre>')
-          : undefined
+          : undefined,
+    risky
   );
   if (!risky) form.requestSubmit();
 }
@@ -372,7 +421,7 @@ function replay(id) {
   execute({ id }, text => {
     out.textContent += text;
   }).then(r => {
-    status.textContent = r.ok ? 'Done' : r.exit != null ? 'Exit ' + r.exit : r.text;
+    status.textContent = r.ok ? 'Done' : r.exit != null ? 'Failed' : r.text;
   });
 }
 
@@ -385,11 +434,6 @@ const readmeFields = x =>
 
 function readmeForm(form) {
   const f = form.elements;
-  form.classList.add('cron-form');
-  const scroll = document.createElement('div');
-  scroll.className = 'cron-scroll';
-  scroll.append($('.fields', form), $('form > details', form));
-  form.prepend(scroll);
   f.readme.required = true;
   f.readme.placeholder = 'What runs and why\nWhat it reads and writes\nWhat failure means and how to fix it';
   f.readme.setAttribute('aria-describedby', 'rule');
@@ -432,27 +476,15 @@ function savedHook(response, name, verify, showAddress = false) {
     modal.close();
     return toast('Saved');
   }
-  const copy = (label, text) =>
-    `<div class="copyline"><code>${e(text)}</code><button class="sb">Copy ${label}</button></div>`;
   box(
     name,
     (value ? '<p>Copy this now. LYNK won’t show the secret again.</p>' : '') +
-      copy('address', address) + (value ? copy('secret', value) : '') +
+      copyBox('address', address) + (value ? copyBox('secret', value) : '') +
       '<p>' + (full ? 'Paste the full address at the sender and keep it private.' :
         value ? 'Paste the address and signing secret at the sender.' :
         !showAddress ? '' : verify === 'url' ? 'Replace [secret] with the secret already at the sender.' : 'Update the address at the sender.') + '</p>' +
       (warnings ? '<pre>' + e(warnings) + '</pre>' : '')
   );
-  for (const b of modal.querySelectorAll('.copyline button')) {
-    b.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(b.previousElementSibling.textContent);
-        b.textContent = 'Copied';
-      } catch {
-        b.textContent = 'Select the text to copy';
-      }
-    };
-  }
 }
 
 function task(name) {
@@ -645,7 +677,8 @@ function cron(name, duplicate = false) {
         v.command,
       ],
       stdin: v.readme,
-    })
+    }),
+    edit ? 'Save' : 'Create'
   );
   const f = form.elements;
   readmeForm(form);
@@ -720,7 +753,7 @@ function format(kind) {
     field.selectionEnd,
     'select'
   );
-  field.oninput();
+  field.dispatchEvent(new Event('input', { bubbles: true }));
   field.focus();
 }
 
@@ -1039,7 +1072,8 @@ function runner(name) {
         ],
         ...(v.dockerfile.trim() ? { stdin: v.dockerfile } : {}),
       };
-    }
+    },
+    name ? 'Save' : 'Add'
   );
   const f = form.elements;
   f.dockerfile.placeholder = 'FROM lynk-runner\nRUN apt-get update && apt-get install -y ffmpeg';
@@ -1122,7 +1156,8 @@ function password(name) {
         },
         { once: true }
       );
-    }
+    },
+    true
   );
 }
 const lines = (key, text = '') =>
@@ -1138,24 +1173,26 @@ const damaged = select('Damaged files', 'skip', [
   ['', 'Stop and name them'],
   ['yes', 'Leave them out and take the rest'],
 ]);
+/** Fills the list of backups and tells whether one can be used. Nothing can be sent until the caller allows it. */
 async function chooseBackup(form, name) {
   const status = form.querySelector('[role=status]');
+  $('.k', form).disabled = true;
   status.textContent = 'Looking for backups…';
   const result = await execute(order('site', 'show', name, '--json'));
   if (!form.isConnected) return;
   const copies = (result.ok && JSON.parse(result.out).backups) || [];
-  for (const copy of copies) {
+  const options = copies.map(copy => {
     const label = [time(copy.time), copy.damaged ? 'damaged' : bytes(copy.size), copy.machine].join(' · ');
     const option = new Option(label, copy.id);
     option.disabled = !!copy.damaged;
-    form.elements.copy.add(option);
-  }
-  if (copies.some(copy => !copy.damaged)) {
-    form.elements.copy.remove(0);
-    form.elements.copy.value = copies.find(copy => !copy.damaged).id;
-  }
+    return option;
+  });
+  const usable = options.find(option => !option.disabled);
+  form.elements.copy.replaceChildren(...(usable ? [] : [new Option('Latest', '')]), ...options);
+  if (usable) form.elements.copy.value = usable.value;
   form.oninput();
-  status.textContent = !result.ok ? result.text : copies.length ? '' : 'No backup yet.';
+  status.textContent = !result.ok ? result.text : !copies.length ? 'No backup yet.' : usable ? '' : 'Every backup is damaged.';
+  return !!usable;
 }
 export function renameArtifact(item) {
   editor('Rename artifact', field('Title', 'title', item.title || item.name, required), v =>
@@ -1293,16 +1330,16 @@ const actions = {
         select('Copy', 'copy', [['', 'Latest']]) +
         more(damaged),
       v => order('site', 'restore', x.name, ...flag('copy', v.copy), ...(v.skip ? ['--skip-damaged'] : [])),
-      'Restore'
+      'Restore', undefined, true
     );
-    await chooseBackup(form, x.name);
-    $('.k', form).disabled = !form.elements.copy.value;
+    const usable = await chooseBackup(form, x.name);
+    $('.k', form).disabled = !usable;
   },
   saved: async name => {
     box('Backups and saved copies', '<p role="status">Looking on every machine…</p>');
-    const result = await execute(order('site', 'show', name, '--json'));
     const status = $('p[role=status]', modal);
-    if (!status) return;
+    const result = await execute(order('site', 'show', name, '--json'));
+    if (!status.isConnected) return; // Another dialog may be open by now.
     if (!result.ok) return void (status.textContent = result.text);
     const { backups, copies } = JSON.parse(result.out);
     const kept = 'original data (kept)';
@@ -1313,7 +1350,6 @@ const actions = {
       download: 'From a recovery that did not finish',
       'failed-moves': 'From a move that did not finish',
       'moved-sites': 'Left here when the site moved away',
-      [kept]: 'Your own folder. The site was recovered elsewhere, and LYNK leaves this alone',
     };
     const size = n => (n < 0 ? 'size not known' : bytes(n));
     const places = [...new Set((copies || []).map(c => c.machine))];
@@ -1326,29 +1362,35 @@ const actions = {
             [c.machine, c.damaged ? 'Damaged' : size(c.size), c.files && c.files.toLocaleString() + ' files']
               .filter(Boolean)
               .join(' · '),
-            `<button type="button" class="sb" data-forget="${e(c.id)}">Delete</button>`
+            `<button type="button" class="sb" data-forget="${e(c.id)}" data-what="${e(`The backup of ${name} from ${time(c.time)} on ${c.machine}`)}">Delete</button>`,
+            c.damaged
           )
         )
         .join('') || '<p>No backup yet.</p>') +
       '<h3>Saved copies</h3>' +
       (places
-        .map(
-          on =>
-            copies
-              .filter(c => c.machine === on)
-              .map(c => line(why[c.why] || c.why, [on, c.why !== kept && time(c.at), size(c.size), c.path].filter(Boolean).join(' · ')))
-              .join('') +
-            (copies.some(c => c.machine === on && c.why !== kept)
-              ? `<button type="button" class="sb" data-clean="${e(on)}">Delete all of these on ${e(on)}</button>`
-              : '')
-        )
+        .map(on => {
+          const row = (c, act) => line(why[c.why] || c.why, [on, time(c.at), size(c.size), c.path].filter(Boolean).join(' · '), act);
+          const here = copies.filter(c => c.machine === on);
+          const old = here.filter(c => c.why !== kept);
+          return (
+            old.length === 1
+              ? row(old[0], `<button type="button" class="sb" data-clean="${e(on)}" data-many="1">Delete</button>`)
+              : old.map(c => row(c)).join('') +
+                  (old.length ? `<button type="button" class="sb" data-clean="${e(on)}" data-many="${old.length}">Delete these ${old.length} copies on ${e(on)}</button>` : '')
+          );
+        })
+        .join('') +
+        copies
+          .filter(c => c.why === kept)
+          .map(c => line('Your own folder', ['LYNK leaves it alone. The site was recovered elsewhere.', [c.machine, size(c.size), c.path].join(' · ')]))
         .join('') || '<p>None. Restores and moves keep what they replace here.</p>');
     modal.querySelectorAll('[data-forget]').forEach(
-      b => (b.onclick = () => start(order('site', 'backup', name, '--rm', b.dataset.forget), 'Delete this backup?'))
+      b => (b.onclick = () => start({ ...order('site', 'backup', name, '--rm', b.dataset.forget), what: b.dataset.what }, 'Delete this backup?'))
     );
     modal
       .querySelectorAll('[data-clean]')
-      .forEach(b => (b.onclick = () => start(order('site', 'clean', name, '--on', b.dataset.clean), 'Delete these copies?')));
+      .forEach(b => (b.onclick = () => start({ ...order('site', 'clean', name, '--on', b.dataset.clean), what: `What restores and moves of ${name} left on ${b.dataset.clean} (${b.dataset.many === '1' ? 'one copy' : b.dataset.many + ' copies'})` }, b.dataset.many === '1' ? 'Delete this copy?' : 'Delete these copies?')));
   },
 
   output: args => output(args),
@@ -1375,8 +1417,9 @@ const actions = {
       'New secret for ' + name + '?',
       '<p>Copy the new secret at the next step. The old one will work for another 24 hours.</p>',
       () => order('hook', 'set', name, '--new-secret'),
-      'Confirm',
-      r => savedHook(r, name, thing('hook:' + name).verify, true)
+      'Create secret',
+      r => savedHook(r, name, thing('hook:' + name).verify, true),
+      true
     ),
   hookRun: name =>
     editor(
@@ -1486,7 +1529,7 @@ const actions = {
         names().filter(m => m !== s.network.hub)
       ),
       v => order('admin', 'hub', v.machine),
-      'Move'
+      'Move hub', undefined, true
     ),
   hubBackup: () =>
     editor(
@@ -1572,14 +1615,23 @@ const actions = {
           machine: x.type === 'server' ? x.machine : undefined,
         };
       },
-      'Move'
+      'Move ' + x.type, undefined, away || lost
     );
     const part = $('[data-backup]', form);
     if (!part) return;
-    const show = () => {
-      if (!away && !form.elements.gone?.value) return void (part.hidden = true);
-      if (part.hidden) chooseBackup(form, x.name);
-      part.hidden = false;
+    const send = $('.k', form);
+    const off = send.disabled;
+    let turn = 0;
+    const show = async () => {
+      const mine = ++turn;
+      part.hidden = !away && !form.elements.gone?.value;
+      if (part.hidden) {
+        send.disabled = off;
+        return void ($('[role=status]', form).textContent = off ? 'No other machine is online.' : '');
+      }
+      const usable = await chooseBackup(form, x.name);
+      // A site without data of its own can leave a lost machine without a backup.
+      if (mine === turn && form.isConnected) send.disabled = off || (!away && !usable);
     };
     form.elements.gone?.addEventListener('change', show);
     show();

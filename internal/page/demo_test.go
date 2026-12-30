@@ -153,10 +153,13 @@ func demoData(p *page, setup bool) *demo {
 		}
 		if i == 0 {
 			add("servers", project.Servers{Running: []project.Server{{Name: "orchard", Kind: "dev", Command: "go run .", Ports: []int{3030}, Can: []string{"stop", "move", "logs"}}}})
-			add("projects", project.Projects{"orchard": {Dir: "code/orchard", Branch: "main", Ahead: 2}})
+			add("projects", project.Projects{"orchard": {Dir: "code/orchard", Branch: "main", Ahead: 2}, "greenhouse": {Dir: "code/greenhouse", Branch: "main", Ahead: 1, Behind: 53, Changed: 2}})
 			add("env", project.Env{"orchard": {Shared: 3, Missing: []string{"REGION"}}})
 			add("databases", project.Databases{"orchard": {{Name: "lynk_named_spring_copy", Size: 12 << 20, From: now}, {Name: "lynk_tree_test", For: "/demo/worktrees/harvest", Dir: "worktrees/harvest", From: now}, {Name: "lynk_base", From: now}}})
-			add("crons", cron.Told{"daily-report": {Next: now.Add(time.Hour), Last: []cron.Run{{ID: "last", Start: now.Add(-time.Hour), End: now, By: "schedule"}}}})
+			add("crons", cron.Told{
+				"daily-report":                         {Next: now.Add(time.Hour), Last: []cron.Run{{ID: "last", Start: now.Add(-time.Hour), End: now, By: "schedule"}}},
+				"orchard-monthly-production-report-01": {Next: now.Add(20 * time.Hour), Last: []cron.Run{{ID: "failed", Start: now.Add(-4 * time.Hour), End: now.Add(-4 * time.Hour), Duration: 51 * time.Second, Exit: 1, By: "schedule", Tail: "Reading 14 orchards\nconnect weather.example.test: connection refused\nexit status 1"}}},
+			})
 			if !setup {
 				add("hooks", hook.Told{
 					"deploy-orchard": {Waiting: 1, Last: []hook.Run{
@@ -190,7 +193,7 @@ func demoData(p *page, setup bool) *demo {
 			add("sites", site.Told{"orchard": {State: "live", DiskError: true, Checked: now, Took: 16, Cert: now.AddDate(0, 2, 0), Steps: steps, Schedule: "UTC 0 3 * * *", NextBackup: now.Add(3 * time.Hour), Env: []string{"REGION"}, Containers: []site.Container{{Service: "web", Memory: 64 << 20, Health: "healthy", Image: "orchard"}}, Versions: []site.Version{{N: 2, Commit: "b340ca1", At: now}, {N: 1, Commit: "e00a433", At: now.Add(-time.Hour)}}}})
 		}
 		if i == 1 {
-			add("projects", project.Projects{"orchard": {Dir: "code/orchard", Problem: "missing or different repository"}})
+			add("projects", project.Projects{"orchard": {Dir: "code/orchard", Problem: "missing or different repository"}, "greenhouse": {Dir: "code/greenhouse", Branch: "main", Behind: 4, Changed: 1}})
 			add("sites", site.Told{"orchard": {Progress: &site.Progress{Action: "Receiving", Files: 1200, TotalFiles: 3000, Bytes: 1.2e9, TotalBytes: 4e9}}})
 		}
 		d.reports[name] = look
@@ -204,6 +207,7 @@ func demoData(p *page, setup bool) *demo {
 		f["hooks/weather.md"] = "Record a weather reading from the garden. If it fails, check the station before repeating the delivery."
 		f["posthog/orchard.yaml"] = settings.Encode(settings.PostHog{Project: 42, Host: "https://eu.posthog.com"})
 		f["projects/orchard.yaml"] = settings.Encode(project.Project{Database: &project.Database{Key: "DB_URL"}, Live: true, Services: []project.Service{{Name: "Orchard API", Port: 3030}}, Repo: "garden/orchard", Dir: "code/orchard"})
+		f["projects/greenhouse.yaml"] = settings.Encode(project.Project{Repo: "garden/greenhouse", Dir: "code/greenhouse"})
 		f["sites/orchard.yaml"] = settings.Encode(site.Site{On: "hub", Kind: "container", Port: 9080, Inner: 8080, Health: "/ready", Backup: &site.Backup{When: "0 3 * * *", To: "studio"}, Service: "web", Data: []site.Folder{{Host: "/demo/own/orchard", Inside: "/data"}}, Version: 2, Public: true})
 		f["runners/orchard.yaml"] = settings.Encode(settings.Runner{Repo: "garden/orchard", Label: "lynk", Most: 2, Cores: 4, Memory: 8})
 		f["runners/orchard.Dockerfile"] = "FROM lynk-runner\nRUN apt-get update && apt-get install -y ffmpeg\n"
@@ -413,7 +417,7 @@ func (d *demo) command(ctx context.Context, m string, c node.Call, in io.Reader,
 		}
 		f.Data["machines/"+name+".yaml"] = settings.Encode(x)
 	case "site publish":
-		x := site.Site{Name: name, On: "hub", Kind: "static", Port: 9090, Version: 1}
+		x := site.Site{Name: name, On: "hub", Kind: "static", Port: 9090, Version: 1, Password: "demo"}
 		if slices.Contains(a, "--dry-run") {
 			jsonOut(map[string]any{"plan": site.Plan{Site: x, Machine: "hub", Why: "Most free space", Found: []string{"Static files"}, Address: "https://hub.example.test:9090", Who: "Tailnet", Route: []site.Hop{{What: "Machine", Name: "hub"}}, Files: []site.Generated{{Name: "live.json", Text: "Static files"}}}})
 			return 0, nil

@@ -23,7 +23,7 @@ import { awake } from './pages.js';
 document.addEventListener('click', event => {
   const target = event.target;
   const button = target.closest('button,li,.scrim');
-  if (!target.closest('.menu') && !(button && (button.dataset.menu || 'mach' in button.dataset))) closeMenu();
+  if (!target.closest('.menu') && !(button && (button.dataset.menu || 'mach' in button.dataset || 'more' in button.dataset))) closeMenu();
   if (target === searchDialog) return target.close();
   if (!button || !snapshot) return;
   const data = button.dataset;
@@ -74,6 +74,15 @@ document.addEventListener('click', event => {
     });
   else if (data.as) switchLayout(data.as, draw);
   else if (data.menu) itemMenu(button, data.menu);
+  else if ('more' in data)
+    menu(
+      button,
+      [...button.nextElementSibling.children].map(real =>
+        real.matches('hr') ? '-' : { label: real.textContent.trim(), action: () => real.click() }
+      ),
+      0,
+      button.closest('.head') && thing(ui.at) ? ui.at : ''
+    );
   else if (data.copy) copyText(data.copy);
   else if ('close' in data) closeItem();
   else if ('mach' in data)
@@ -96,7 +105,7 @@ document.addEventListener('keydown', event => {
   }
   if (event.key === 'Escape') {
     if (document.querySelector('#edit[open]')) return;
-    if ($('.menu')) return closeMenu();
+    if ($('.menu')) return closeMenu(true);
     if (searchDialog.open || $('#sure').open) return;
     if (app.classList.contains('drawer')) return app.classList.remove('drawer');
     if (ui.open) escapeViewer();
