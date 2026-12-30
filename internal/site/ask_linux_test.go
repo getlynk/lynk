@@ -8,13 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/getlynk/lynk/internal/cli"
 	"golang.org/x/sys/unix"
 )
 
 // Feed the terminal only after ReadPassword has switched echo off.
 func TestAskSiteKeys(t *testing.T) {
-	slow(t)
+	t.Parallel()
 	master, e := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
 	if e != nil {
 		t.Skip("needs a terminal")
@@ -34,7 +33,7 @@ func TestAskSiteKeys(t *testing.T) {
 	var out bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- cli.Commands(Commands()).Main(t.Context(), []string{"site", "env", "demo", "--on", "two", "--ask"}, slave, &out, &out)
+		done <- nw.main(t.Context(), slave, &out, &out, "env", "demo", "--on", "two", "--ask")
 	}()
 	nw.Wait("hidden key prompt", func() bool {
 		opts, e := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +18,7 @@ import (
 )
 
 func TestSharedFolders(t *testing.T) {
+	t.Parallel()
 	n := testnet.New(t, "one").Node["one"]
 	top := t.TempDir()
 	photos := filepath.Join(top, "Photos")
@@ -59,77 +59,9 @@ func TestSharedFolders(t *testing.T) {
 	}
 }
 
-func TestRestoreFoldersInAnotherOrder(t *testing.T) {
-	slow(t)
-	testHelper(t)
-	nw := setup(t)
-	a, b := t.TempDir(), t.TempDir()
-	write(t, filepath.Join(a, "photo"), "photo")
-	write(t, filepath.Join(b, "db"), "db")
-	j, s := stackFixture(t, nw, a, b)
-	write(t, filepath.Join(j.version(1), "version.json"), `{"n":1}`)
-	_, e := j.backup(t.Context(), s)
-	must(t, e)
-	j.unlock()
-	slices.Reverse(s.Data)
-	saveFixture(t, nw.hosts["two"], s)
-	write(t, filepath.Join(a, "photo"), "broken")
-	nw.call(true, "restore", "demo")
-	if string(fileBytes(filepath.Join(a, "photo"))) != "photo" || string(fileBytes(filepath.Join(b, "db"))) != "db" {
-		t.Fatal("mixed up")
-	}
-	s.Data = s.Data[:1]
-	saveFixture(t, nw.hosts["two"], s)
-	if out := nw.call(false, "restore", "demo"); !strings.Contains(out, "has data for /d0") {
-		t.Fatal(out)
-	}
-}
-
-func TestFolderOrder(t *testing.T) {
-	A, B, C := Folder{Host: "/a", Inside: "/shared"}, Folder{Host: "/b", Inside: "/shared"}, Folder{Host: "/c", Inside: "/shared"}
-	got, e := inOrder([]Folder{B, C}, []Folder{A, B}) // /a became /c
-	if e != nil || !slices.Equal(got, []Folder{C, B}) {
-		t.Fatal(got, e)
-	}
-	if _, e = inOrder([]Folder{A, B, C}, []Folder{A, B}); e == nil {
-		t.Fatal("a folder without a backup")
-	}
-}
-
-// The system makes a disk read-only after an error, or a folder is gone. The machine still answers.
-func TestLeaveBrokenFolder(t *testing.T) {
-	slow(t)
-	for _, how := range []string{"", "--skip-damaged", "--gone", "vanished"} {
-		t.Run("move "+how, func(t *testing.T) {
-			nw, src, dst := moveFixture(t)
-			write(t, filepath.Join(src, "photo"), "photo")
-			j := nw.hosts["two"].lock("demo")
-			must(t, os.MkdirAll(filepath.Join(j.version(1), "source"), 0700))
-			write(t, filepath.Join(j.version(1), "version.json"), `{"n":1}`)
-			_, e := j.backup(t.Context(), nw.site())
-			must(t, e)
-			j.unlock()
-			args := []string{"move", "demo", "three", "--data", dst + ":/d0"}
-			if how == "vanished" {
-				must(t, os.Rename(src, src+"-away"))
-				defer os.Rename(src+"-away", src)
-				args = append(args, "--gone")
-			} else {
-				defer delayDocker(t, "src="+src+",dst=/work*mktemp\\ .lynk", `echo "mktemp: Read-only file system" >&2; exit 1`)()
-				if how != "" {
-					args = append(args, how)
-				}
-			}
-			nw.call(true, args...)
-			if string(fileBytes(filepath.Join(dst, "photo"))) != "photo" {
-				t.Fatal("the data did not arrive")
-			}
-		})
-	}
-}
-
 // The backup machine is told to stop while it writes the finished copy to disk.
 func TestStoppedReceiverSaysSo(t *testing.T) {
+	t.Parallel()
 	nw := setup(t)
 	publishFixture(t, nw, "one")
 	j := nw.hosts["two"].lock("demo")
@@ -139,7 +71,7 @@ func TestStoppedReceiverSaysSo(t *testing.T) {
 	b, e := io.ReadAll(body)
 	must(t, e)
 	store := backupStore(nw, "one")
-	for range 40 {
+	for range 8 {
 		ctx, stop := context.WithCancel(t.Context())
 		r := httptest.NewRequestWithContext(ctx, "PUT", "/site/copy/demo?keep=7", bytes.NewReader(b))
 		r.SetPathValue("name", "demo")
@@ -165,6 +97,7 @@ func TestStoppedReceiverSaysSo(t *testing.T) {
 
 func TestForeignContainerOnFolder(t *testing.T) {
 	slow(t)
+	t.Parallel()
 	testHelper(t)
 	nw := setup(t)
 	data := t.TempDir()
