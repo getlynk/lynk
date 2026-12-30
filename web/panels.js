@@ -1,4 +1,4 @@
-import { esc } from './dom.js';
+import { copyBox, esc } from './dom.js';
 import {
   ago,
   artifactLink,
@@ -254,11 +254,7 @@ function artDetails(item) {
         : ''
     }`;
 }
-const address = at =>
-  `<button class="copy" data-copy="${esc(at)}" title="Copy the link">
-      <span class="cut">${esc(at.replace('https://', ''))}</span>
-      ${icon('copy')}
-    </button>`;
+const address = at => copyBox('the link', at);
 
 function details(id) {
   return artDetails(thing(id));
@@ -344,7 +340,7 @@ export function viewerMarkup() {
   const tab = (k, l) => `<button class="tab" data-tabto="${k}" aria-pressed="${viewer.panel === k}">${l}</button>`;
   const back = viewer.file
     ? `<button class="ib" data-file="" aria-label="Back to ${esc(item.name)}">${icon('arrow-left')}</button>`
-    : '';
+    : `<button class="ib" data-close aria-label="Back">${icon('arrow-left')}</button>`;
   return `<section class="view ${viewer.panel ? 'with' : ''}" aria-label="${esc(item.name)}">
       <header>
         ${back}
@@ -379,7 +375,6 @@ export function viewerMarkup() {
         }
         ${url ? `<a class="btn k" href="${esc(url)}" target="_blank" rel="noopener">Open</a>` : ''}
         ${dots(id)}
-        <button class="ib" data-close aria-label="Close">${icon('x')}</button>
       </header>
       <div class="split">
         <div class="body" data-keep>

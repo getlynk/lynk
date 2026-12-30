@@ -35,6 +35,12 @@ async function walk(browser, width) {
   });
   page.setDefaultTimeout(10000);
   const click = label => page.getByRole('button', { name: label, exact: true }).first().click();
+  const more = async (label, scope = page.locator('.head')) => {
+    const exact = new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
+    await scope.locator('[hidden] :is(button,a)').filter({ hasText: exact }).first().waitFor({ state: 'attached' });
+    await scope.locator('[data-more]').first().click();
+    await page.locator('.menu').getByRole('menuitem', { name: label, exact: true }).click();
+  };
   const nav = async name => {
     if (width < 720) await click('Menu');
     await page.locator('aside').getByRole('button', { name, exact: true }).first().click();
@@ -54,6 +60,7 @@ async function walk(browser, width) {
   };
   const field = k => page.locator('#edit [name="' + k + '"]');
   const resource = name => page.locator('.resource').filter({ hasText: name }).first().click();
+  const submit = name => page.locator('#edit footer').getByRole('button', { name, exact: true }).click();
   const close = () => page.locator('#edit [data-dismiss]').click();
   try {
     await page.goto(process.argv[3]);
@@ -85,12 +92,12 @@ async function walk(browser, width) {
     await page.getByText('<b>push-42</b>', { exact: true }).waitFor();
     assert.equal(await page.locator('main b').filter({ hasText: 'push-42' }).count(), 0);
     await shot('hook');
-    await click('What arrived');
+    await more('What arrived', page.locator('.run').first());
     await page.locator('#edit .output').filter({ hasText: '<p>orchard</p>' }).waitFor();
     assert.equal(await page.locator('#edit .output :is(p,b)').count(), 0);
     await shot('delivery');
     await close();
-    await click('Output');
+    await page.locator('.run .resource').first().click();
     await page.locator('#edit .output').filter({ hasText: '<strong>Deploy complete</strong>' }).waitFor();
     assert.equal(await page.locator('#edit strong').count(), 0);
     await close();
@@ -101,22 +108,22 @@ async function walk(browser, width) {
     await click('Save');
     await page.locator('main').getByText('11m').waitFor();
     assert((await page.locator('main').textContent()).includes('set -e\n./deploy'));
-    await click('Repeat');
+    await more('Repeat', page.locator('.run').first());
     assert((await page.locator('#edit details pre').textContent()).includes('hook run deploy-orchard --id latest'));
-    await click('Confirm');
+    await submit('Run again');
     await page.locator('#edit .output').filter({ hasText: '<strong>Deploy complete</strong>' }).waitFor();
     await close();
-    await click('New secret');
-    await click('Confirm');
-    await page.getByText('Copy secret', { exact: true }).waitFor();
+    await more('New secret');
+    await submit('Create secret');
+    await page.getByRole('button', { name: 'Copy secret', exact: true }).waitFor();
     await close();
     await page.locator('#edit .copyline').first().waitFor({ state: 'detached' });
     await nav('Hooks');
     await resource('weather');
     await page.getByText('https://hub.example.test:8446/weather/[secret]').waitFor();
     await page.getByText('The private address does not answer.').first().waitFor();
-    await click('New secret');
-    await click('Confirm');
+    await more('New secret');
+    await submit('Create secret');
     await page.locator('#edit code').filter({ hasText: '/weather/demo-only' }).waitFor();
     await close();
     await page.locator('#edit .copyline').first().waitFor({ state: 'detached' });
@@ -150,7 +157,7 @@ async function walk(browser, width) {
     await page.locator('#edit a[href="https://login.tailscale.com/f/funnel?node=demo"]').waitFor();
     await shot('approve');
     await click('Try again');
-    await page.getByText('Copy secret', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Copy secret', exact: true }).waitFor();
     await page.unroute('**/api/run');
     await close();
     await resource(hookName);
@@ -158,12 +165,12 @@ async function walk(browser, width) {
     await field('command').fill('make new-report');
     await click('Save');
     await page.getByText('make new-report', { exact: true }).waitFor();
-    await click('Make private');
-    await click('Confirm');
+    await more('Make private');
+    await submit('Make private');
     await page.locator('#edit code').filter({ hasText: ':8446/' + hookName }).waitFor();
     await close();
-    await click('Make public');
-    await click('Confirm');
+    await more('Make public');
+    await submit('Make public');
     await page.locator('#edit code').filter({ hasText: 'https://hooks.garden.example.test/' + hookName }).waitFor();
     await close();
     await click('Run now');
@@ -172,19 +179,21 @@ async function walk(browser, width) {
     await click('Run');
     await page.locator('#edit .output').filter({ hasText: '<strong>Deploy complete</strong>' }).waitFor();
     await close();
-    await click('Stop');
+    await more('Stop');
     await click('Start');
     await click('Run now');
     await close();
-    await click('Move');
+    await more('Move');
     await field('to').selectOption('studio');
     await page.locator('#edit button.k').click();
-    await page.getByText(/No report · studio/).waitFor();
-    await click('Remove');
-    await click('Confirm');
+    await page.locator('.status').getByText('Waiting', { exact: true }).waitFor();
+    await page.locator('.facts').getByText('studio', { exact: true }).waitFor();
+    await more('Remove');
+    assert(await page.locator('#edit [data-cancel]').evaluate(el => el === document.activeElement));
+    await submit('Remove hook');
     await page.getByRole('heading', { name: 'Hook removed' }).waitFor();
     await close();
-    await page.getByRole('heading', { name: 'Needs a look' }).waitFor();
+    await page.getByRole('heading', { name: /need.* a look/ }).waitFor();
     await nav('Tasks');
     await shot('tasks');
     await resource('draft-reply');
@@ -201,14 +210,14 @@ async function walk(browser, width) {
     await page.getByText('34 in 24 hours', { exact: true }).waitFor();
     await nav('Work');
     await shot('work');
-    await page.locator('a[href="t3-thread://v2/hub/harvest"]').waitFor();
     await page.locator('[data-go="work:harvest/check-42"]').click();
     await page.getByText('worktrees/harvest').waitFor();
+    await page.locator('a[href="t3-thread://v2/hub/harvest"]').waitFor();
     await shot('work-detail');
-    await click('Show attempts');
+    await more('Show attempts');
     await page.locator('#edit').getByText('Attempt 1 · completed').waitFor();
     await close();
-    await click('Retry');
+    await more('Retry');
     await page.getByText(/two agents/).waitFor();
     await close();
     await page.keyboard.press('Control+k');
@@ -255,9 +264,10 @@ async function walk(browser, width) {
     await page.locator('.mt.away').first().click();
     await shot('away');
     await nav('Home');
-    await page.locator('main').getByRole('button', { name: 'studio', exact: true }).first().click();
-    await page.getByText('stopped by its own check').scrollIntoViewIfNeeded();
-    for (const name of ['Start an agent', 'Hide', 'Run again'])
+    await page.getByText('Stopped by its own check: two sources differ').waitFor();
+    await click('2 parts of reports are down');
+    await page.getByText('Stopped by its own check').scrollIntoViewIfNeeded();
+    for (const name of ['Start an agent', 'Mute', 'Run again'])
       await page.getByRole('button', { name, exact: true }).waitFor();
     await shot('watched');
     await nav('hub');
@@ -266,12 +276,23 @@ async function walk(browser, width) {
     await heading.evaluate(el => (el.textContent = 'a'.repeat(63)));
     await shot('long-name');
     await heading.evaluate(el => (el.textContent = 'hub'));
-    await click('Configure machine');
+    await click('Configure');
     await shot('machine-options');
-    await close();
+    await page.mouse.click(2, 2);
+    await page.locator('#edit').waitFor({ state: 'hidden' });
     await page.locator('[data-group="crons"]').selectOption('prefer');
+    const alwaysSwitch = page.getByRole('switch', { name: 'Always on' });
+    const wasAlways = await alwaysSwitch.getAttribute('aria-checked');
+    await alwaysSwitch.click();
+    await page.locator('.toast.on').getByText('Saved').waitFor();
+    assert.equal(await alwaysSwitch.getAttribute('aria-checked'), wasAlways === 'true' ? 'false' : 'true');
+    await alwaysSwitch.click();
+    await page.locator('.toast.on').getByText('Saved').waitFor();
+    assert.equal(await alwaysSwitch.getAttribute('aria-checked'), wasAlways);
     await click('Edit');
     await field('note').fill('Use for weekend builds');
+    await page.mouse.click(2, 2);
+    assert(await field('note').isVisible());
     assert(await page.evaluate(() => !dispatchEvent(new Event('beforeunload', { cancelable: true }))));
     await click('Save');
     await page.locator('#box').getByText('Use for weekend builds', { exact: true }).waitFor();
@@ -302,7 +323,7 @@ async function walk(browser, width) {
     assert(await visible());
     await shot('schedule');
     await field('preset').selectOption('0 9 * * *');
-    await page.locator('.cron-scroll').evaluate(el => (el.scrollTop = 0));
+    await page.locator('#edit .say').evaluate(el => (el.scrollTop = 0));
     await shot('editor');
     const name = 'harvest-' + tag;
     await field('name').fill(name);
@@ -311,24 +332,25 @@ async function walk(browser, width) {
       'Collect ripe fruit from the orchard each morning and write a report. Retry the job if the weather service fails.'
     );
     await click('Preview');
-    await click('Save');
+    await submit('Create');
     await resource(name);
     await click('Edit');
     await field('command').fill('make harvest-all');
     await click('Save');
     await page.getByText('make harvest-all', { exact: true }).waitFor();
-    await click('Pause');
-    await click('Resume');
+    await more('Pause');
+    await more('Resume');
     await shot('cron');
     await click('Run now');
     await page.getByText(/Report complete/).waitFor();
     assert(await page.locator('#edit .k').isEnabled());
     await close();
-    await click('Change history');
+    await more('Change history');
     await page.locator('#edit').getByText('Edit cron').waitFor();
     await close();
     await nav('Sites');
-    await click('Domain');
+    await nav('Settings');
+    await page.locator('.entry').filter({ hasText: 'Public domain' }).getByRole('button').click();
     await field('route').selectOption('tunnel');
     await field('file').fill('tmp/tunnel');
     await field('route').selectOption('port');
@@ -336,13 +358,17 @@ async function walk(browser, width) {
     await click('Check domain');
     await page.getByText('DNS record').waitFor();
     await close();
+    await nav('Sites');
     await resource('orchard');
     await page.getByText(/Next backup/).waitFor();
     await page.getByText(/Every day at 03:00/).waitFor();
     assert((await page.getByRole('button', { name: 'Keep', exact: true }).count()) === 0);
-    await page.getByText(/Its disk reported errors/).waitFor();
+    await page.getByText(/The disk of hub reported errors/).waitFor();
     await shot('site');
-    await click('Edit site');
+    await more('Make private');
+    await page.getByText('Only devices in your Tailscale network will be able to open the site.').waitFor();
+    await page.locator('#edit [data-cancel]').click();
+    await click('Edit');
     assert.equal(await field('limit').inputValue(), '10m');
     await shot('site-options');
     await close();
@@ -351,20 +377,26 @@ async function walk(browser, width) {
     await shot('backup');
     await close();
     await page.getByText('Receiving on studio').waitFor();
-    await click('View');
+    await resource('Backups and saved copies');
     await page.getByText('Left here when the site moved away').waitFor();
     await shot('saved');
-    await click('Delete all of these on hub');
-    await page.getByText('will be deleted for good').waitFor();
+    await page.locator('[data-clean="hub"]').click();
+    await page.getByText('left on hub (one copy) will be deleted for good').waitFor();
     await close();
-    await click('Move');
+    await more('Move');
     assert((await field('data').inputValue()).includes(':'));
     await field('gone').selectOption('yes');
     await page.locator('dialog [name="copy"] option[value="2026-02-14"]').waitFor({ state: 'attached' });
     assert(await page.locator('dialog [name="copy"] option[value="2026-02-13"]').evaluate(el => el.disabled));
     await shot('move-lost');
     await close();
-    await click('Restore');
+    // Restore can't be sent before the backups are known.
+    assert(
+      await page.evaluate(() => {
+        [...document.querySelectorAll('.network button')].find(x => x.textContent === 'Restore').click();
+        return document.querySelector('#edit .k').disabled;
+      })
+    );
     await field('copy').selectOption('2026-02-14');
     assert(!(await field('copy').innerText()).includes('Latest'));
     await shot('restore');
@@ -383,7 +415,7 @@ async function walk(browser, width) {
     await click('Set keys');
     await click('Remove REGION');
     await page.locator('#edit').waitFor({ state: 'hidden' });
-    await click('Remove');
+    await more('Remove');
     await page.getByText(/Managed data stays/).waitFor();
     await close();
     await click('View files');
@@ -399,8 +431,15 @@ async function walk(browser, width) {
     await click('Publish');
     await page.locator('#edit').waitFor({ state: 'hidden' });
     await resource(name);
-    await click('Stop');
-    await page.getByRole('button', { name: 'Start', exact: true }).waitFor();
+    await more('Remove password');
+    await page.getByText(/can open the site without a password/).waitFor();
+    await page.locator('#edit [data-cancel]').click();
+    await more('Stop');
+    await submit('Stop');
+    await page.locator('.status').getByText('Stopped', { exact: true }).waitFor();
+    await page.locator('.head [data-more]').first().click();
+    await page.locator('.menu').getByRole('menuitem', { name: 'Start', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
     await nav('Projects');
     await resource('orchard');
     await page.getByText('Orchard API').waitFor();
@@ -408,8 +447,9 @@ async function walk(browser, width) {
     await page.getByRole('button', { name: 'Sync to studio' }).waitFor();
     await shot('project');
     for (const copy of ['spring-copy', '/demo/worktrees/harvest']) {
-      await page.locator('.entry').filter({ hasText: copy }).getByText('Reset', { exact: true }).click();
-      await click('Confirm');
+      await page.locator('.entry').filter({ hasText: copy }).locator('[data-more]').click();
+      await page.locator('.menu').getByRole('menuitem', { name: 'Reset' }).click();
+      await submit('Reset copy');
       await page.locator('#edit').waitFor({ state: 'hidden' });
     }
     assert.equal(await page.locator('.entry').filter({ hasText: 'Shared template' }).locator('button').count(), 0);
@@ -429,7 +469,7 @@ async function walk(browser, width) {
     await shot('settings');
     await click('Go back');
     assert((await page.locator('#edit details pre').textContent()).includes('--all --back'));
-    await click('Confirm');
+    await submit('Go back');
     await page.getByText(/LYNK restarted/).waitFor();
     await page.locator('#updated').waitFor();
     await close();
@@ -442,9 +482,9 @@ async function walk(browser, width) {
     await close();
     await nav('Commands');
     await page.reload();
-    await page.locator('.entry').first().waitFor();
+    await page.locator('.resource').first().waitFor();
     await shot('commands');
-    await page.locator('.entry').filter({ hasText: 'lynk cron run' }).first().locator('button').click();
+    await resource('lynk cron run');
     await page
       .locator('#edit')
       .getByText(/Report complete/)

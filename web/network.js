@@ -1,17 +1,21 @@
 import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, many, newsFor, cap } from './data.js';
-import { tile, usageMeters } from './pages.js';
-import { section, pageHeading, card, asks, nothing } from './parts.js';
-import { esc as e } from './dom.js';
-import { button, run, follow, line, group, time, files, route, address, markdown, words, link } from './controls.js';
+import { awake, tile, usageMeters } from './pages.js';
+import { section, pageHeading, card, asks, nothing, overflow } from './parts.js';
+import { esc as e, toast, trouble, copyBox } from './dom.js';
+import { icon } from './icons.js';
+import { badDisk, hubCopy, issues, issueMarkup, failure, lasted, lastWords, stopped } from './issues.js';
+import { button, run, execute, line, group, time, files, route, address, markdown, words, link } from './controls.js';
 
 const join = list => list.join('');
 const go = (label, id) => `<button class="sb" data-go="${e(id)}">${e(label)}</button>`;
-const head = (title, actions = '') => pageHeading(title, 'Search', actions);
+const head = pageHeading;
 const owner = name => s.machines.find(m => m.name === name);
 const away = name => (owner(name)?.online ? '' : ' · Away');
-const row = (id, title, more, end = '') =>
-  `<button class="resource" data-go="${e(id)}" data-k="${e(id)}"><span><b>${e(title)}</b><small>${e(more)}</small></span><span>${e(end)}</span></button>`;
-const empty = (label, text) => nothing('list', label, text);
+const opens = (attrs, title, more, end = '', bad = false) =>
+  `<button class="resource" ${attrs}><span><b>${e(title)}</b><small>${e(more)}</small></span><span class="end ${bad ? 'warn' : ''} ${end.length > 14 ? 'long' : ''}">${e(end)}</span>${icon('chevron-right')}</button>`;
+const row = (id, ...rest) => opens(`data-go="${e(id)}" data-k="${e(id)}"`, ...rest);
+const empty = nothing;
+const create = (label, action) => button(label, action, '', 'btn k');
 const alone = what =>
   s.machines.some(m => m.always) ? '' : `${what} need a machine that is always on.`;
 const spent = t => {
@@ -25,12 +29,14 @@ const siteRows = items =>
         'site:' + x.name,
         x.name,
         address(x) + ' · ' + access(x) + ' · ' + (x.until ? 'Expires ' + time(x.until) : 'No expiry'),
-        (x.stopped ? 'Stopped' : (x.state.state === 'live' ? 'Live' : x.state.state) || 'Waiting') + away(x.on)
+        (x.state.disk_error ? 'Needs a look' : x.stopped ? 'Stopped' : cap(x.state.state || 'waiting')) + away(x.on),
+        x.state.disk_error || (!x.stopped && ['failed', 'unhealthy'].includes(x.state.state))
       )
     )
   );
 const access = x => (s.passwords[x.name] ? 'Password' : x.public ? 'Public' : 'Private');
-const outcome = r => r?.why || (r?.exit ? 'Exit ' + r.exit : 'Passed');
+const outcome = r => (r?.exit || r?.why ? 'Failed' : 'Done');
+const reason = r => cap(r?.why || (r?.exit ? 'Error code ' + r.exit : 'done'));
 const cronRows = items =>
   join(
     items.map(x => {
@@ -38,12 +44,12 @@ const cronRows = items =>
       return row(
         'cron:' + x.name,
         x.name,
-        (x.paused ? 'Paused' : x.state.next ? 'Next ' + time(x.state.next) : words(x.when)) +
+        (!x.paused && x.state.next ? 'Next ' + time(x.state.next) : words(x.when)) +
           ' · ' +
           x.on +
           away(x.on),
-        x.state.problem ||
-          (x.state.running ? 'Running' : last ? outcome(last) + ' · ' + time(last.start) : 'No runs yet')
+        x.state.problem ? 'Needs a look' : x.state.running ? 'Running' : x.paused ? 'Paused' : last ? outcome(last) + ' · ' + time(last.start) : 'No runs yet',
+        !!x.state.problem || (!x.paused && !x.state.running && last && outcome(last) === 'Failed')
       );
     })
   );
@@ -56,23 +62,35 @@ const hookRows = items =>
       return row(
         'hook:' + x.name,
         x.name,
-        [hookAccess(x), x.on + away(x.on), x.state.waiting != null && x.state.waiting + ' waiting'].filter(Boolean).join(' · '),
-        [x.problem || hookState(x), last ? outcome(last) + ' · ' + time(last.start) : x.state.waiting != null && 'No runs yet'].filter(Boolean).join(' · ')
+        [hookAccess(x), x.on + away(x.on), x.state.waiting > 0 && x.state.waiting + ' waiting'].filter(Boolean).join(' · '),
+        x.problem ? 'Needs a look' : [hookState(x), last ? outcome(last) + ' · ' + time(last.start) : x.state.waiting != null && 'No runs yet'].filter(Boolean).join(' · '),
+        !!x.problem || (!x.paused && last && outcome(last) === 'Failed')
       );
     })
   );
-const runnerState = x => {
-  const { problem, listening, waiting, jobs } = x.state;
+const jobState = j =>
+  ({ succeeded: 'Done', failure: 'Failed', failed: 'Failed', cancelled: 'Stopped' })[j.result] ||
+  (j.result ? cap(j.result) : 'Running');
+// It can't take jobs, or one did not start.
+const runnerProblem = x => {
+  const failed = x.runs.find(r => r.state === 'failed' || r.problem);
+  return x.state.problem || (!x.paused && failed ? failed.problem || 'It did not start on ' + failed.machine + '.' : '');
+};
+// Its state, and how many jobs it has.
+const runnerNow = x => {
   const busy = x.runs.filter(r => r.state !== 'failed').length;
-  if (problem) return 'Needs a look';
-  if (busy || waiting)
-    return [busy && busy + ' running', waiting && waiting + ' waiting'].filter(Boolean).join(' · ');
-  if (x.paused) return 'Paused';
-  if (!listening) return 'Connecting';
-  return jobs[0] ? jobs[0].result + ' · ' + time(jobs[0].end) : 'No jobs yet';
+  const { listening, waiting } = x.state;
+  const jobs = [busy && many(busy, 'job'), waiting && waiting + ' waiting'].filter(Boolean).join(' · ');
+  return [runnerProblem(x) ? 'Needs a look' : x.paused ? 'Paused' : busy ? 'Running' : waiting ? 'Waiting' : listening ? 'Ready' : 'Connecting', jobs];
+};
+const runnerState = x => {
+  const [state, jobs] = runnerNow(x);
+  const last = x.state.jobs[0];
+  if (state === 'Ready') return last ? jobState(last) + ' · ' + time(last.end) : 'No jobs yet';
+  return state === 'Needs a look' || !jobs ? state : state === 'Waiting' ? many(x.state.waiting, 'job') + ' waiting' : state + ' · ' + jobs;
 };
 const runnerRows = items =>
-  join(items.map(x => row('runner:' + x.name, x.name, x.repo + ' · runs-on: ' + x.label, runnerState(x))));
+  join(items.map(x => row('runner:' + x.name, x.name, x.repo + ' · runs-on: ' + x.label, runnerState(x), /^(Needs|Failed)/.test(runnerState(x)))));
 const items = type => idsOf(type).map(thing);
 const servers = () =>
   join(
@@ -80,28 +98,60 @@ const servers = () =>
       row(
         `server:${x.machine}:${x.name}`,
         x.name,
-        [x.machine, x.kind, ...(x.ports || [])].join(' · '),
-        [x.stopped ? 'Stopped' : x.memory ? bytes(x.memory) : '', owner(x.machine)?.online ? '' : 'Away']
-          .filter(Boolean)
-          .join(' · ')
+        [x.machine, x.kind, ...(x.ports || []), !x.stopped && x.memory && bytes(x.memory)].filter(Boolean).join(' · '),
+        !owner(x.machine)?.online ? 'Away' : x.stopped ? 'Stopped' : 'Running'
       )
     )
   );
-const move = x => button('Move', 'move', { type: x.type, name: x.name, machine: x.on || x.machine });
-const separate = (...buttons) => '<div class="separate">' + group(...buttons) + '</div>';
+const move = (x, look) => button('Move', 'move', { type: x.type, name: x.name, machine: x.on || x.machine }, look);
+const openLink = (url, label = 'Open') => link(url, label).replace('class="sb"', 'class="btn"');
+const restMenu = (normal, destructive = []) => {
+  const a = normal.filter(Boolean),
+    b = destructive.filter(Boolean);
+  return b.length ? (a.length ? [...a, '<hr>', ...b] : b) : a;
+};
 const remove = (noun, x) =>
   run('Remove', [noun, 'rm', x.name, ...(['cron', 'hook', 'site'].includes(noun) && !owner(x.on)?.online ? ['--gone'] : [])]);
-const detail = (type, x) => go('All ' + type, type) + head(x.name);
-const history = () => button('Change history', 'history');
+/** The top of every detail page: the way back, the name, at most two main actions, and the rest behind one button. */
+const detail = (type, x, main = '', rest = []) =>
+  `<button class="back" data-go="${type}">${icon('arrow-left')}${cap(type)}</button>` +
+  head(x.name, main + (rest.some(Boolean) ? overflow(...rest.filter(Boolean)) : ''));
+const status = (state, text = '', warn = false) =>
+  `<p class="status"><b class="${warn ? 'warn' : ''}">${e(state)}</b>${text ? `<span>${e(text)}</span>` : ''}</p>`;
+const toggle = (label, on, onArgv, offArgv) =>
+  `<button type="button" class="sw" role="switch" aria-checked="${!!on}" aria-label="${e(label)}" data-toggle="${e(JSON.stringify({ on: onArgv, off: offArgv }))}"></button>`;
+const runRow = (outputArgs, state, bad, meta, more = '', end = '', actions = '') => {
+  const body = `<button type="button" class="resource" data-action="output" data-value="${e(JSON.stringify(outputArgs))}"><span><b class="${bad ? 'warn' : ''}">${e(state)}</b><small>${e(meta)}</small>${more ? `<small>${e(more)}</small>` : ''}</span><span class="end">${e(end)}</span>${icon('chevron-right')}</button>`;
+  return actions ? `<div class="run">${body}${actions}</div>` : body;
+};
+const history = look => button('Change history', 'history', '', look);
+
+document.addEventListener('click', async event => {
+  const b = event.target.closest('button.sw[data-toggle]');
+  if (!b || b.disabled) return;
+  const was = b.getAttribute('aria-checked') === 'true';
+  const next = !was;
+  const { on, off } = JSON.parse(b.dataset.toggle);
+  b.setAttribute('aria-checked', String(next));
+  b.disabled = true;
+  const result = await execute({ argv: next ? on : off });
+  b.disabled = false;
+  if (!result.ok) {
+    b.setAttribute('aria-checked', String(was));
+    trouble(b.getAttribute('aria-label') || 'Setting', result.text);
+  } else toast('Saved');
+});
 const commandRows = () =>
   join(
     [...s.jobs]
       .reverse()
       .map(j =>
-        line(
+        opens(
+          `data-action="replay" data-value="${e(JSON.stringify(j.id))}"`,
           'lynk ' + j.command,
-          j.machine + ' · ' + time(j.started),
-          button(j.exit == null ? 'Running' : j.exit ? 'Exit ' + j.exit : 'Done', 'replay', j.id)
+          j.machine + ' · ' + time(j.started, undefined, true),
+          j.exit == null ? 'Running' : j.exit ? 'Failed' : 'Done',
+          !!j.exit
         )
       )
   );
@@ -132,51 +182,44 @@ function guide(m) {
       todo.map(step => {
         const why = [step.why, step.unattended ? 'Can run without prompting' : ''].filter(Boolean).join(' ');
         if (!step.command) return line(step.name, [why, step.do].filter(Boolean).join(' '));
-        return `<div class="entry"><div><b>${e(step.name)}</b><small>${e(why)}</small>
-          <code>${e(step.command)}</code></div>
-          <button class="sb" data-copy="${e(step.command)}" aria-label="Copy ${e(step.name)} instructions">Copy</button></div>`;
+        return `<div class="entry"><div><b>${e(step.name)}</b><small>${e(why)}</small>${copyBox(step.name + ' instructions', step.command)}</div></div>`;
       })
     ) +
       (m.online && todo.some(step => step.unattended)
-        ? run('Run automatic steps', ['machine', 'setup', '--yes'], m.name)
+        ? `<div class="tools">${run('Run automatic steps', ['machine', 'setup', '--yes'], m.name, undefined, 'btn')}</div>`
         : '')
   );
 }
 
-// Where the page explains what a command is about.
-function place(command) {
-  const [, noun, , name, ...rest] = command.split(' ');
-  const id = noun + ':' + name;
-  if (['site', 'cron', 'hook', 'runner', 'work', 'task'].includes(noun) && thing(id)) return go('Details', id);
-  const on = rest.includes('--on') ? rest[rest.indexOf('--on') + 1] : name;
-  const m = noun === 'machine' && s.machines.find(m => m.name === on);
-  return m ? go(m.name, m.id) : '';
+// A suggestion has a button when one can do it.
+function suggestion(command) {
+  const [, noun, verb, name] = command.split(' ');
+  if (/ join \S+$/.test(command)) return go('Add a machine', 'add');
+  if (noun === 'site' && verb === 'backup') return button('Set up', 'backup', name);
+  if (noun === 'admin' && verb === 'notify') return button('Configure', 'notify');
+  if (noun === 'machine') return join(s.machines.filter(m => m.online && !m.always).map(m => go('Open ' + m.name, m.id)));
+  return '';
 }
-
 const upNext = () =>
-  s.next?.length
-    ? section('Next', join(s.next.map(n => {
-        const joins = / join \S+$/.test(n.command);
-        return line(n.why, joins ? '' : n.command, joins ? go('Add a machine', 'add') : '');
-      })))
-    : '';
+  section('Next', join((s.next || []).map(n => {
+    const does = suggestion(n.command);
+    // The machines that could stay on are the ones behind the buttons.
+    if (does && / machine set \S+ --always-on /.test(n.command)) return line('Turn on “Always on” for a machine that can stay awake', [], does);
+    return line(does ? n.why.replace('Run this on another', 'Add another') : n.why, does ? [] : n.command, does);
+  })));
 
 function home() {
   // Only a network that can't work yet, or is new, starts with setup. What is unfinished later is one line among the rest.
   const unused = !['site', 'cron', 'hook'].some(kind => idsOf(kind).length);
   const missing = !s.machines.some(m => m.always) || (s.machines.length < 2 && unused && s.machines.some(m => tasks(m).length));
-  const issues = (s.fixes || []).map(fix => {
-    const where = place(fix.command);
-    // The page of a thing already says what `show` prints.
-    if (where && /^lynk [a-z]+ show /.test(fix.command)) return line(fix.what, fix.about, where);
-    return line(fix.what, fix.about, where + (follow(fix) || `<code>${e(fix.command)}</code>`));
-  });
-  if (missing) return head('Set up ' + s.network.name) + setup(true) + join(issues) + upNext();
+  const found = issues();
+  const told = found.length ? `<div class="issues">${join(found.map(issueMarkup))}</div>` : '';
+  if (missing) return firstStep() + setup() + told + upNext();
   const arts = sorted(idsOf('art')),
     fresh = arts.filter(newsFor);
   return (
-    head(issues.length ? 'Needs a look' : 'Everything is running well') +
-    join(issues) +
+    head(!found.length ? 'Everything is running well' : found.length === 1 ? 'One thing needs a look' : found.length + ' things need a look') +
+    told +
     upNext() +
     `<div class="tiles">${join(s.machines.map(tile))}</div>` +
     section('Being worked on', asks()) +
@@ -192,7 +235,33 @@ function home() {
 }
 
 const needsLink = m => !m.t3 || !m.facts.t3?.running || m.facts.problems?.some(p => p.what?.startsWith('T3 link'));
-function setup(first = false) {
+const t3Rows = () =>
+  join(
+    s.machines.map(m =>
+      m.online && needsLink(m)
+        ? `<div class="entry"><div><b>${e(m.name)}</b><small class="warn">Needs a look · Check T3 Code connection</small></div>${group(run('Check ' + m.name, ['machine', 'doctor', m.name, '--fix']))}</div>`
+        : row(m.id, m.name, m.online ? 'T3 Code linked' : 'Not answering', awake(m), !!m.flag)
+    )
+  );
+const notifyChannels = n =>
+  [n.notify.t3 !== false && 'T3 Code', s.channels?.ntfy && 'ntfy', s.channels?.webhook && 'Webhook']
+    .filter(Boolean)
+    .join(' · ') || 'No channels set';
+const telemetryRow = n =>
+  line(
+    'Anonymous counts',
+    'Share anonymous daily counts. Names, commands and files stay private.',
+    toggle('Anonymous counts', n.telemetry !== false, ['admin', 'telemetry', 'on'], ['admin', 'telemetry', 'off'])
+  );
+const failureAgentRow = n =>
+  line(
+    'Failure agent',
+    'Investigate failures automatically.',
+    toggle('Failure agent', !n.agents.off, ['admin', 'notify', '--agent', 'default'], ['admin', 'notify', '--agent', 'none'])
+  );
+
+// What a new network has to do first, and the button for it.
+function firstStep() {
   const n = s.network;
   const missing = s.machines.filter(m => m.online && needsLink(m));
   const awake = s.machines.some(m => m.always);
@@ -203,45 +272,21 @@ function setup(first = false) {
     ? 'Choose a machine that stays awake so scheduled work can run.'
     : 'Finish the checks below.';
   return (
-    (first ? '<p>' + next + '</p>' : '') +
-    (first
-      ? target
-        ? `<button class="btn k" data-go="${e(target.id)}">${awake ? 'Check' : 'Review always-on setting on'} ${e(target.name)}</button>`
-        : ''
-      : line('Machines', many(s.machines.length, 'machine'), go('Add a machine', 'add'))) +
-    (first ? join(s.machines.map(guide)) : '') +
-    line(
-      'T3 Code',
-      s.machines
-        .map(m => m.name + ' — ' + (!m.online ? 'away' : needsLink(m) ? 'check connection' : 'connected'))
-        .join(' · '),
-      join(missing.map(m => run('Check ' + m.name, ['machine', 'doctor', m.name, '--fix'])))
-    ) +
-    (first ? '<div class="sec"><h2>Preferences</h2></div>' : '') +
-    line(
-      'Notifications',
-      [n.notify.t3 !== false && 'T3 Code', s.channels?.ntfy && 'ntfy', s.channels?.webhook && 'Webhook']
-        .filter(Boolean)
-        .join(' · ') || 'No channels set',
-      button('Configure', 'notify') + run('Send a test', ['admin', 'notify', '--test'])
-    ) +
-    line('Public domain', n.domain || 'Optional. Give public sites and hooks an address.', button('Set up', 'domain')) +
-    line(
-      'Anonymous counts',
-      (n.telemetry === false ? 'Off' : 'On') +
-        ' · Share anonymous daily counts. Names, commands and files stay private.',
-      run(n.telemetry === false ? 'Turn on' : 'Turn off', [
-        'admin',
-        'telemetry',
-        n.telemetry === false ? 'on' : 'off',
-      ])
-    ) +
-    line(
-      'Failure agent',
-      (n.agents.off ? 'Off' : 'On') + ' · Investigate failures automatically.',
-      n.agents.off
-        ? run('Turn on', ['admin', 'notify', '--agent', 'default'])
-        : run('Turn off', ['admin', 'notify', '--agent', 'none'])
+    head('Set up ' + n.name, target ? `<button class="btn k" data-go="${e(target.id)}">Open ${e(target.name)}</button>` : '') +
+    '<p>' + next + '</p>' +
+    join(s.machines.map(guide))
+  );
+}
+function setup() {
+  const n = s.network;
+  return (
+    section('T3 Code', t3Rows()) +
+    section(
+      'Preferences',
+      line('Notifications', notifyChannels(n), button('Configure', 'notify') + run('Send a test', ['admin', 'notify', '--test'])) +
+        line('Public domain', n.domain || 'Optional. Give public sites and hooks an address.', button('Set up', 'domain')) +
+        telemetryRow(n) +
+        failureAgentRow(n)
     )
   );
 }
@@ -249,43 +294,49 @@ function setup(first = false) {
 function settings() {
   const n = s.network;
   return (
-    head('Settings', history()) +
+    head('Settings', history('btn')) +
     section(
       'Network',
       line('Network name', n.name + ' · ' + (n.zone || 'Local time'), run('Network status', ['admin', 'status'])) +
         line('Hub', 'Runs on ' + n.hub, button('Move hub', 'hub')) +
         line(
           'Backup',
-          n.backup || (s.machines.length < 2 ? 'None yet. It needs a second machine.' : 'Keep a copy on another machine.'),
-          s.machines.length < 2
-            ? go('Add a machine', 'add')
-            : button('Back up', 'hubBackup') + run('Backup status', ['admin', 'backup', '--status'])
+          n.backup ? [n.backup, hubCopy().why].filter(Boolean) : ('None yet. ' + hubCopy().why).trim(),
+          hubCopy().act + (s.machines.length > 1 ? run('Backup status', ['admin', 'backup', '--status']) : '')
+        ) +
+        line('Public domain', n.domain || 'Optional. Give public sites and hooks an address.', button(n.domain ? 'Change' : 'Set up', 'domain')) +
+        line('Machines', many(s.machines.length, 'machine'), go('Add a machine', 'add'))
+    ) +
+    section('T3 Code', t3Rows()) +
+    section(
+      'Notifications',
+      line('Channels', notifyChannels(n), button('Configure', 'notify') + run('Send a test', ['admin', 'notify', '--test']))
+    ) +
+    section(
+      'Agents',
+      failureAgentRow(n) +
+        line(
+          'Models',
+          [n.agents.diagnose, n.agents.repair, n.agents.notice].filter(Boolean).join(' · ') || 'Use the defaults',
+          button('Choose models', 'agent') + run('Check agents', ['admin', 'agents', '--check'])
         )
     ) +
-    section('Preferences', setup()) +
     section(
       'PostHog',
       join(s.posthog.map(p =>
         `<div id="posthog:${e(p.name)}">` +
-        line(p.name, p.host + ' · Project ' + p.project, run('Check', ['posthog', 'show', p.name]) + remove('posthog', p)) +
+        line(p.name, p.host + ' · Project ' + p.project, run('Check', ['posthog', 'show', p.name]) + overflow(remove('posthog', p))) +
         '</div>'
       )) +
         line('Connect a project', 'Ask PostHog from any machine in this network.', button('Add connection', 'posthog'))
     ) +
-    section(
-      'Agents',
-      line(
-        'Models',
-        [n.agents.diagnose, n.agents.repair, n.agents.notice].filter(Boolean).join(' · ') || 'Use the defaults',
-        button('Choose models', 'agent') + run('Check agents', ['admin', 'agents', '--check'])
-      )
-    ) +
+    section('Privacy', telemetryRow(n)) +
     section(
       'Updates',
       line(
         'LYNK',
         owner(n.hub)?.version,
-        run('Update all', ['admin', 'update', '--all']) + run('Go back', ['admin', 'update', '--all', '--back'])
+        run('Update all', ['admin', 'update', '--all']) + button('Go back', 'run', { argv: ['admin', 'update', '--all', '--back'], title: 'to the LYNK before this one' })
       )
     )
   );
@@ -296,18 +347,20 @@ function add() {
     'curl -fsSL https://github.com/getlynk/lynk/releases/latest/download/install | sh -s -- join ' +
     new URL(s.origin).hostname;
   return (
-    head('Add a machine', ' ') +
-    `<p>Run this in a terminal on the new Mac or Linux machine.</p>
- <div class="copyline"><code>${e(cmd)}</code><button class="sb" data-copy="${e(cmd)}">Copy</button></div>
- <ol class="instructions"><li>The command installs LYNK on macOS or Linux.</li><li>Sign in to Tailscale and T3 Code in your browser if asked.</li><li>The new machine appears here as it connects.</li></ol><p role="status" id="joining" data-keep>Waiting for a new machine…</p><div id="join-steps" data-keep></div>` +
+    head('Add a machine') +
+    `<p>Run this in a terminal on the new Mac or Linux machine. It installs LYNK and asks you to sign in to Tailscale and T3 Code if needed.</p>
+ ${copyBox('command', cmd)}
+ <p role="status" id="joining" data-keep>Waiting for a new machine…</p><div id="join-steps" data-keep></div>` +
     section(
       'Connected machines',
       join(
         s.machines.map(m =>
-          line(
+          row(
+            m.id,
             m.name,
             m.online ? (m.t3 ? 'T3 Code linked' : 'Waiting for T3 Code') : 'Waiting for a report',
-            go('Details', m.id)
+            awake(m),
+            !!m.flag
           )
         )
       )
@@ -325,47 +378,99 @@ const groups = {
   android: 'Android builds',
   backup: 'Backup',
 };
-// What each is for, and which machines Automatic picks for it.
+// Short description for each use. Automatic rules are explained once above the list.
 const purposes = {
-  sites: ['Runs the websites and apps you publish', 'machines that are always on and have Docker'],
-  crons: ['Runs commands on a schedule or when something arrives', 'machines that are always on'],
-  databases: ['Gets fresh copies of project databases for development', 'machines that are always on and have Docker'],
-  runners: ['Runs GitHub Actions jobs of the repositories you choose', 'machines that are always on and have Docker'],
-  heavy: ['Agents send long builds, installs and test runs here', 'machines that are always on'],
-  ios: ['Agents build and try iPhone apps here', 'Macs with Xcode'],
-  android: ['Agents build and try Android apps here', 'machines with the Android tools'],
-  backup: ['Keeps the second copy of your settings, keys and artifacts', 'machines that are always on'],
+  sites: 'Websites and apps',
+  crons: 'Scheduled and triggered commands',
+  databases: 'Local database copies',
+  runners: 'GitHub Actions jobs',
+  heavy: 'Long builds, installs and tests',
+  ios: 'Macs with Xcode',
+  android: 'Android build tools',
+  backup: 'Second copy of hub data',
 };
 const policies = { auto: 'Automatic', allow: 'Allow', prefer: 'Prefer', deny: 'Never' };
 function placement(fit, set) {
   if (!fit) return 'Waiting for a report';
-  if (fit.use) return { allow: 'On: you allowed it', prefer: 'On: first choice' }[set] || 'On';
-  if (set === 'deny') return 'Off: you chose Never';
+  if (fit.use) return { allow: 'On · Allowed', prefer: 'On · First choice' }[set] || 'On';
+  if (set === 'deny') return 'Off · Never';
   const missing = {
-    'needs docker': 'Docker is missing or not running',
-    'needs xcode': 'Xcode is missing',
-    'needs simulators': 'Xcode has no simulators',
-    'needs android': 'the Android tools are missing',
+    'needs docker': 'Docker missing',
+    'needs xcode': 'Xcode missing',
+    'needs simulators': 'No simulators',
+    'needs android': 'Android tools missing',
   }[fit.why.split('.')[0]];
-  return 'Off: ' + (missing || 'this machine is not always on');
+  return 'Off · ' + (missing || 'Not always on');
 }
 const facts = list =>
   `<dl class="facts">${Object.entries(list)
     .filter(([, v]) => v)
-    .map(([k, v]) => `<div><dt>${e(k)}</dt><dd>${e(v)}</dd></div>`)
+    .map(([k, v]) => `<div${/^https?:\/\//.test(v) ? ' class="full"' : ''}><dt>${e(k)}</dt><dd>${e(v)}</dd></div>`)
     .join('')}</dl>`;
 function usedFor(f) {
   if (!f.groups) return 'This machine has not reported yet.';
-  const on = s.groups.filter(g => f.groups[g]?.use).map(g => (g === 'android' ? groups[g] : (groups[g] || g).replace(/^[A-Z](?![A-Z])/, x => x.toLowerCase())));
+  const on = s.groups.filter(g => f.groups[g]?.use).map(g => (/^(android|runners)$/.test(g) ? groups[g] : (groups[g] || g).replace(/^[A-Z](?![A-Z])/, x => x.toLowerCase())));
   return on.length ? 'Now on for ' + on.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : 'Now it gets no work by itself.';
 }
 function machinePage(m) {
-  const f = m.facts,
-    set = (label, ...args) => run(label, ['machine', 'set', m.name, ...args]);
+  const f = m.facts;
+  const probs = problems(m);
+  const todo = tasks(m);
+  const downWatched = m.watched.some(w => !w.ok);
+  const state = !m.online
+    ? status('Away', m.seen ? 'Last seen ' + ago(m.seen * 1000) : 'Not heard from yet', !!m.always)
+    : m.flag || probs.length || todo.length
+      ? status(
+          'Needs a look',
+          probs[0]?.what ||
+            (downWatched ? 'A watched service needs attention below.' : m.flag?.[1] || many(todo.length, 'setup step') + ' left'),
+          true
+        )
+      : status('Ready');
+  const watchedSection = section(
+    'Watched services',
+    join(
+      m.watched.flatMap(w => [
+        line(
+          w.name,
+          needs(w),
+          w.ok
+            ? ''
+            : run('Start an agent', ['machine', 'watch', 'fix', w.name], m.name) +
+                (w.hidden
+                  ? run('Unmute', ['machine', 'watch', 'unhide', w.name], m.name)
+                  : run('Mute', ['machine', 'watch', 'hide', w.name], m.name))
+        ),
+        ...(w.down || []).map(v =>
+          line(
+            v.name,
+            [stopped(v.what), v.detail, 'Since ' + time(v.since)].filter(Boolean).join(' · '),
+            v.service
+              ? run('Logs', ['machine', 'watch', 'logs', v.name], m.name) +
+                  run('Run again', ['machine', 'watch', 'run', v.name], m.name)
+              : '',
+            true
+          )
+        ),
+      ])
+    )
+  );
+  const mainActions =
+    run('Check', ['machine', 'doctor', m.name], undefined, undefined, 'btn') +
+    button('Configure', 'machineSettings', m.name, 'btn');
+  const moreActions = restMenu(
+    [
+      run('Update', ['admin', 'update'], m.name),
+      run('Preview cleanup', ['machine', 'clean', '--dry-run'], m.name),
+      run('Clean up', ['machine', 'clean'], m.name),
+    ],
+    [m.name !== s.network.hub ? remove('machine', m) : '']
+  );
   return (
-    head(m.name, run('Check', ['machine', 'doctor', m.name])) +
+    `<button class="back" data-go="home">${icon('arrow-left')}Home</button>` +
+    head(m.name, mainActions + (moreActions.length ? overflow(...moreActions) : '')) +
+    state +
     facts({
-      Status: m.online ? 'Online' : m.seen ? 'Away, last seen ' + ago(m.seen * 1000) : 'Not heard from yet',
       Computer: [f.model, f.processor || f.arch].filter(Boolean).join(', '),
       System: f.system,
       Power: f.battery ? (f.unplugged ? 'On battery' : 'Plugged in') : '',
@@ -377,76 +482,46 @@ function machinePage(m) {
     section(
       'Needs a look',
       join(
-        problems(m).map(p => line(p.what, p.do, p.fix ? run('Fix', ['machine', 'doctor', m.name, '--fix']) : ''))
+        probs.map(p => line(p.what, p.do, p.fix ? run('Fix', ['machine', 'doctor', m.name, '--fix']) : ''))
       )
     ) +
+    (downWatched ? watchedSection : '') +
     section(
       'Settings',
       line(
         'Always on',
         m.always
-          ? 'Yes. LYNK relies on it day and night, and tells you when it goes away'
-          : 'No. It may sleep, so Automatic below gives it no work that must not wait',
-        set(m.always ? 'Turn off' : 'Turn on', '--always-on', m.always ? 'off' : 'on')
+          ? 'Relied on day and night; notifies you when it goes away.'
+          : 'May sleep; Automatic skips work that must not wait.',
+        toggle('Always on', m.always, ['machine', 'set', m.name, '--always-on', 'on'], ['machine', 'set', m.name, '--always-on', 'off'])
       ) +
         line(
           'Unused Docker images',
-          m.all_images ? 'The nightly cleaning removes all of them' : 'The nightly cleaning removes only leftovers and those of LYNK',
-          set(m.all_images ? 'Keep my own' : 'Remove all', '--all-images', m.all_images ? 'no' : 'yes')
-        ) +
-        line(
-          'Machine settings',
-          'Address, watched services, checks, process labels and cleanup',
-          button('Configure machine', 'machineSettings', m.name) +
-            (m.name !== s.network.hub ? remove('machine', m) : '')
+          m.all_images
+            ? 'Nightly cleaning removes all unused images.'
+            : 'Nightly cleaning removes only leftovers and LYNK images.',
+          toggle('Unused Docker images', m.all_images, ['machine', 'set', m.name, '--all-images', 'yes'], ['machine', 'set', m.name, '--all-images', 'no'])
         ) +
         line('Note for agents', m.about || 'No note', button('Edit', 'note', m.name))
     ) +
     section(
       'What it is used for',
-      `<p>${e(usedFor(f))} When work needs a machine, LYNK takes the one with the most room among those that are on for it.</p>
- <ul class="instructions"><li><b>Automatic</b> follows the rule below each use.</li><li><b>Allow</b> also uses it when it isn’t always on.</li><li><b>Prefer</b> is like Allow, and picks it first when others have similar room.</li><li><b>Never</b> sends nothing new here. What runs already stays.</li></ul>` +
+      `<p>${e(usedFor(f))} Automatic picks machines that are always on and have the tools. Allow and Prefer also use one that sleeps. Never keeps new work away.</p>` +
         join(
           s.groups.map(g => {
             const fit = f.groups?.[g],
               v = m.groups?.[g] || fit?.set || 'auto';
             return line(
               groups[g] || g,
-              [purposes[g] ? `${purposes[g][0]}. Automatic picks ${purposes[g][1]}.` : '', placement(fit, v)],
+              [purposes[g], placement(fit, v)].filter(Boolean).join(' · '),
               `<select aria-label="${e(groups[g] || g)}" data-group="${e(g)}" data-machine="${e(m.name)}">${join(Object.entries(policies).map(([k, title]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${title}</option>`))}</select>`
             );
           })
         )
     ) +
-    section(
-      'Watched services',
-      join(
-        m.watched.flatMap(w => [
-          line(
-            w.name,
-            needs(w),
-            w.ok
-              ? ''
-              : run('Start an agent', ['machine', 'watch', 'fix', w.name], m.name) +
-                  (w.hidden
-                    ? run('Show again', ['machine', 'watch', 'unhide', w.name], m.name)
-                    : run('Hide', ['machine', 'watch', 'hide', w.name], m.name))
-          ),
-          ...(w.down || []).map(v =>
-            line(
-              v.name,
-              [v.what, v.detail, 'since ' + time(v.since)].filter(Boolean).join(' · '),
-              v.service
-                ? run('Logs', ['machine', 'watch', 'logs', v.name], m.name) +
-                    run('Run again', ['machine', 'watch', 'run', v.name], m.name)
-                : ''
-            )
-          ),
-        ])
-      )
-    ) +
-    section('Checks', join(Object.entries(f.checks || {}).map(([k, v]) => line(k, v.text || time(v.last))))) +
+    (!downWatched ? watchedSection : '') +
     section('Threads', join(m.threads.map(t => line(t.title, time(t.since), link(t.link))))) +
+    section('Checks', join(Object.entries(f.checks || {}).map(([k, v]) => line(k, v.text || time(v.last))))) +
     section(
       'Programs',
       join((f.programs || []).map(x => line(x.name, bytes(x.memory) + ' · ' + Math.round(x.busy * 100) + '% CPU')))
@@ -455,59 +530,76 @@ function machinePage(m) {
       'Tools',
       join(
         Object.entries(f.tools || {}).map(([k, v]) =>
-          line(k, v.ok ? v.version || 'Installed' : v.why || 'Missing')
+          line(k, v.ok ? v.version || 'Installed' : cap(v.why || 'Missing'))
         )
       )
     ) +
-    section(
-      'LYNK',
-      line(
-        m.version || 'Unknown version',
-        m.address,
-        run('Update', ['admin', 'update'], m.name) +
-          run('Preview cleanup', ['machine', 'clean', '--dry-run'], m.name) +
-          run('Clean up', ['machine', 'clean'], m.name)
-      )
-    )
+    section('LYNK', line(m.version || 'Unknown version', m.address))
   );
 }
-const badDisk = 'Its disk reported errors. Back it up now. If that fails, move it to another machine.';
 function runnerPage(x) {
   const c = (label, verb, ...a) => run(label, ['runner', verb, x.name, ...a]);
-  const { problem, waiting, why, jobs } = x.state;
+  const { why, jobs } = x.state;
+  const [now, counts] = runnerNow(x);
   const size = [x.cores && x.cores + ' cores', x.memory && x.memory + ' GB memory'].filter(Boolean).join(', ');
   const took = j => (j.start && j.end ? Math.round((Date.parse(j.end) - Date.parse(j.start)) / 1000) + ' s' : '');
+  const state =
+    now === 'Needs a look'
+      ? status(now, runnerProblem(x), true)
+      : now === 'Connecting'
+        ? status(now, 'GitHub has not answered yet.')
+        : now === 'Ready'
+          ? status(now, jobs[0] ? 'Last job ' + jobState(jobs[0]).toLowerCase() + ' ' + time(jobs[0].end) : 'No jobs yet.')
+          : status(now, [now === 'Waiting' ? many(x.state.waiting, 'job') : counts, / is the limit$/.test(why) ? '' : why].filter(Boolean).join(' · '));
   return (
-    detail('runners', x) +
-    line(
-      x.repo,
-      runnerState(x),
-      c(x.paused ? 'Resume' : 'Pause', x.paused ? 'start' : 'stop') + link('https://github.com/' + x.repo)
+    detail(
+      'runners',
+      x,
+      button('Edit', 'runner', x.name, 'btn'),
+      restMenu(
+        [
+          c(x.paused ? 'Resume' : 'Pause', x.paused ? 'start' : 'stop'),
+          link('https://github.com/' + x.repo, 'Open on GitHub'),
+          history(),
+        ],
+        [c('Remove', 'rm')]
+      )
     ) +
-    (problem ? line('Needs a look', problem) : '') +
-    (waiting ? line(waiting + ' waiting', why) : '') +
-    group(button('Edit', 'runner', x.name), history()) +
+    state +
+    facts({
+      Repository: x.repo,
+      Machines: x.on?.join(', ') || 'Any machine with room',
+      Limit: 'At most ' + x.most + ' at once',
+    }) +
     section(
       'Jobs',
       join([
         // A runner that prepares, or did not start, has no job yet.
         ...x.runs
           .filter(r => !jobs.some(j => j.run === r.id))
-          .map(r =>
-            line(
-              { preparing: 'Preparing', running: 'Waiting for its job', failed: 'Did not start' }[r.state],
-              [r.machine, time(r.since), r.problem].filter(Boolean).join(' · ')
-            )
-          ),
-        ...jobs.map(j =>
-          line(
-            j.workflow + ' · ' + j.name,
-            [x.repo === j.repo ? '' : j.repo, j.machine, j.result ? j.result[0].toUpperCase() + j.result.slice(1) : 'Running', time(j.start), took(j)]
-              .filter(Boolean)
-              .join(' · '),
-            (j.run && j.machine ? button('Output', 'output', ['runner', x.name, j.run]) : '') + link(j.link)
-          )
-        ),
+          .map(r => {
+            const st = r.state === 'failed' ? 'Failed' : r.state === 'preparing' ? 'Waiting' : 'Running';
+            const detailText = r.problem || (r.state === 'preparing' ? 'Preparing' : 'Waiting for its job');
+            return `<div class="entry"><div><b class="${r.state === 'failed' ? 'warn' : ''}">${e(st)}</b><small>${e([r.machine, time(r.since), detailText].filter(Boolean).join(' · '))}</small></div></div>`;
+          }),
+        ...jobs.map(j => {
+          const st = jobState(j);
+          const bad = st === 'Failed';
+          const meta = [time(j.start), took(j)].filter(Boolean).join(' · ');
+          const more = [j.workflow, j.name, x.repo === j.repo ? '' : j.repo].filter(Boolean).join(' · ');
+          if (j.run && j.machine) {
+            return runRow(
+              ['runner', x.name, j.run],
+              st,
+              bad,
+              meta,
+              more,
+              j.machine,
+              j.link ? overflow(link(j.link, 'Open on GitHub')) : ''
+            );
+          }
+          return `<div class="entry"><div><b class="${bad ? 'warn' : ''}">${e(st)}</b><small>${e(meta)}</small>${more ? `<small>${e(more)}</small>` : ''}</div>${j.link ? group(link(j.link, 'Open on GitHub')) : ''}</div>`;
+        }),
       ]) || line('No jobs yet', 'They appear here when a workflow asks for ' + x.label + '.')
     ) +
     section(
@@ -519,84 +611,85 @@ function runnerPage(x) {
       )
     ) +
     section(
-      'Where',
-      line(
-        x.on?.join(', ') || 'Any machine with room',
-        [
-          x.system === 'mac' ? 'Right on a Mac, as you' : 'A fresh Linux container for every job',
-          x.arch,
-          'At most ' + x.most + ' at once',
-          x.system === 'mac' ? '' : size,
-          x.system !== 'mac' && (x.no_docker || x.public) ? 'Without Docker' : '',
-          x.public ? 'Public repository allowed' : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      )
+      'Settings',
+      facts({
+        Environment: x.system === 'mac' ? 'Right on a Mac, as you' : 'Fresh Linux container for every job',
+        Architecture: x.arch,
+        Size: x.system === 'mac' ? '' : size,
+        Docker: x.system !== 'mac' && (x.no_docker || x.public) ? 'Disabled' : '',
+        'Public repos': x.public ? 'Allowed' : '',
+      })
     ) +
-    (x.dockerfile ? section('Its own tools', '<pre class="output">' + e(x.dockerfile) + '</pre>') : '') +
-    separate(c('Remove', 'rm'))
+    (x.dockerfile ? section('Its own tools', '<pre class="output">' + e(x.dockerfile) + '</pre>') : '')
   );
 }
 function cronPage(x) {
-  const c = (label, verb, ...a) => run(label, ['cron', verb, x.name, ...a]);
+  const c = (label, verb, look) => run(label, ['cron', verb, x.name], undefined, undefined, look);
+  const last = x.state.last?.[0];
+  const state = x.state.problem
+    ? status('Needs a look', x.state.problem, true)
+    : x.paused
+      ? status('Paused')
+      : x.state.running
+        ? status('Running', 'Started ' + time(x.state.running.start))
+        : !owner(x.on)?.online
+          ? status('Away', x.on + ' does not answer.', true)
+          : last && outcome(last) === 'Failed'
+            ? status('Needs a look', 'The last run failed. ' + failure(last), true)
+            : status('Ready');
   return (
-    detail('crons', x) +
-    line(
-      words(x.when),
-      [
-        x.zone,
-        x.on + away(x.on),
-        x.paused ? 'Paused' : x.state.next ? 'Next ' + time(x.state.next) : x.state.problem,
-      ]
-        .filter(Boolean)
-        .join(' · '),
-      c('Run now', 'run') + c(x.paused ? 'Resume' : 'Pause', x.paused ? 'start' : 'stop')
-    ) +
-    group(button('Edit', 'cron', x.name), button('Duplicate', 'duplicate', x.name), move(x), history()) +
-    section(
-      'Command',
-      line(
-        x.command,
+    detail(
+      'crons',
+      x,
+      c('Run now', 'run', 'btn') + button('Edit', 'cron', x.name, 'btn'),
+      restMenu(
         [
-          x.project,
-          x.dir,
-          x.timeout,
-          'Missed runs · ' + (x.missed === 'run' ? 'Run once when back' : 'Skip'),
-          'On failure · ' + ({ nothing: 'Do nothing', fix: 'Start an agent' }[x.on_fail] || 'Notify me'),
-        ]
-          .filter(Boolean)
-          .join(' · ')
+          c(x.paused ? 'Resume' : 'Pause', x.paused ? 'start' : 'stop'),
+          button('Duplicate', 'duplicate', x.name),
+          move(x),
+          history(),
+        ],
+        [remove('cron', x)]
       )
     ) +
+    state +
+    facts({
+      Schedule: words(x.when),
+      'Next run': x.paused ? 'Paused' : x.state.next ? time(x.state.next) : '',
+      'Time zone': x.zone,
+      Machine: x.on + away(x.on),
+      Project: x.project,
+      Folder: x.dir,
+    }) +
     section(
       'Runs',
       join(
         [x.state.running, ...(x.state.last || [])]
           .filter(Boolean)
-          .map(r =>
-            line(
-              time(r.start),
-              [
-                r.by,
-                r.end ? outcome(r) : 'Running',
-                r.duration ? Math.round(r.duration / 1e6) + ' ms' : '',
-                r.tail,
-              ]
-                .filter(Boolean)
-                .join(' · '),
-              button('Output', 'output', ['cron', x.name, r.id])
-            )
-          )
+          .map(r => {
+            const st = r.end ? outcome(r) : 'Running';
+            const bad = !!r.end && st === 'Failed';
+            const dur = r.duration ? lasted(r.duration) : '';
+            const meta = [time(r.start), dur, bad ? reason(r) : ''].filter(Boolean).join(' · ');
+            return runRow(['cron', x.name, r.id], st, bad, meta, bad ? lastWords(r) : r.tail || '', r.by ? cap(r.by) : '');
+          })
       ) || line('No runs yet', 'Output will appear here.')
     ) +
-    section('Readme', markdown(x.readme)) +
-    separate(remove('cron', x))
+    section('Command', `<pre>${e(x.command)}</pre>`) +
+    (x.readme ? section('Readme', markdown(x.readme)) : '') +
+    section(
+      'Settings',
+      facts({
+        'Time limit': x.timeout,
+        'Missed runs': x.missed === 'run' ? 'Run once when back' : 'Skip',
+        'On failure': { nothing: 'Do nothing', fix: 'Start an agent' }[x.on_fail] || 'Notify me',
+      })
+    )
   );
 }
 
 function received(x) {
-  if (!x.counted && !x.received.length) return line('No report', 'The machine that answers for this hook has not told what it refused.');
+  if (!x.counted && !x.received.length) return line('Waiting', 'The machine that answers for this hook has not told what it refused.');
   // The private listener and the public gateway may be on different machines.
   const latest = key => x.received.filter(r => r[key]).sort((a, b) => Date.parse(b[key]) - Date.parse(a[key]))[0];
   const count = (key, label) => {
@@ -613,99 +706,168 @@ function hookPage(x) {
   const c = (label, verb, ...args) => run(label, ['hook', verb, x.name, ...args]);
   const url = s.hookAddresses[x.name];
   const { waiting, running, last } = x.state;
+  const state = x.problem
+    ? status('Needs a look', x.problem, true)
+    : x.paused
+      ? status('Stopped', 'Start to accept deliveries and run what waits.')
+      : running
+        ? status('Running', waiting ? waiting + ' waiting' : '')
+        : waiting == null
+          ? status('Waiting', x.on + ' has not reported yet.')
+          : !owner(x.on)?.online
+            ? status('Away', x.on + ' does not answer.', true)
+            : status('Ready', waiting ? waiting + ' waiting' : '');
+  const mainActions =
+    (x.paused
+      ? run('Start', ['hook', 'start', x.name], undefined, undefined, 'btn')
+      : button('Run now', 'hookRun', x.name, 'btn')) + button('Edit', 'hook', x.name, 'btn');
   return (
-    detail('hooks', x) +
-    line(
-      url,
-      [hookAccess(x), s.proofs[x.verify]],
-      `<button class="sb" data-copy="${e(url)}">Copy address</button>` +
-        (x.via ? c('Make private', 'private') : c('Make public', 'public')) +
-        (x.via === 'funnel' && s.network.domain ? c('Use domain', 'public') : '')
-    ) +
-    line(
-      hookState(x) + ' · ' + x.on + away(x.on),
-      [
-        waiting != null && waiting + ' waiting',
-        x.paused ? 'Start to accept deliveries and run what waits' :
-          x.queue === 'latest' ? 'Keep only the newest waiting' : 'Run every delivery',
-      ].filter(Boolean).join(' · '),
-      (x.paused || x.state.problem ? c('Start', 'start') : '') +
-        (x.paused ? '' : button('Run now', 'hookRun', x.name) + c('Stop', 'stop'))
-    ) +
-    (x.problem ? line('Needs a look', x.problem) : '') +
-    group(button('Edit', 'hook', x.name), move(x), button('New secret', 'hookSecret', x.name), history()) +
-    section(
-      'Command',
-      line(x.command, [x.project, x.dir, x.timeout, x.on_fail === 'nothing' ? 'No notifications' : 'Notify me on failure'].filter(Boolean).join(' · ')) +
-        line('Filters', x.only?.length ? x.only : 'All deliveries')
-    ) +
-    section('Runs', join([running, ...(last || [])].filter(Boolean).map(r =>
-      line(
-        time(r.start) + ' · ' + (r.end ? outcome(r) : 'Running'),
-        [r.delivery, [r.via || 'Network', spent(r), r.try > 1 && 'Try ' + r.try].filter(Boolean).join(' · ')],
-        button('Output', 'output', ['hook', x.name, r.id]) +
-          button('What arrived', 'delivery', [x.name, r.id]) +
-          (x.paused ? '' : c('Repeat', 'run', '--id', r.id))
+    detail(
+      'hooks',
+      x,
+      mainActions,
+      restMenu(
+        [
+          `<button type="button" class="sb" data-copy="${e(url)}">Copy address</button>`,
+          !x.paused && x.state.problem ? c('Start', 'start') : '',
+          !x.paused ? c('Stop', 'stop') : '',
+          x.via ? c('Make private', 'private') : c('Make public', 'public'),
+          x.via === 'funnel' && s.network.domain ? c('Use domain', 'public') : '',
+          move(x),
+          button('New secret', 'hookSecret', x.name),
+          history(),
+        ],
+        [remove('hook', x)]
       )
-    )) || (waiting == null ? line('No report', x.on + ' has not told about its runs.') : line('No runs yet', 'Deliveries and output will appear here.'))) +
-    section('At the gateway, since it started', received(x)) +
-    section('Readme', markdown(x.readme)) +
-    separate(remove('hook', x))
+    ) +
+    state +
+    facts({
+      Address: url,
+      Access: hookAccess(x),
+      Verification: s.proofs[x.verify],
+      Machine: x.on + away(x.on),
+      Queue: x.queue === 'latest' ? 'Keep only the newest waiting' : 'Run every delivery',
+      Waiting: waiting != null ? String(waiting) : '',
+    }) +
+    section(
+      'Runs',
+      join(
+        [running, ...(last || [])]
+          .filter(Boolean)
+          .map(r => {
+            const st = r.end ? outcome(r) : 'Running';
+            const bad = !!r.end && st === 'Failed';
+            const meta = [time(r.start), spent(r), bad ? reason(r) : ''].filter(Boolean).join(' · ');
+            const end = [r.via ? cap(r.via) : 'Network', r.try > 1 && 'Try ' + r.try].filter(Boolean).join(' · ');
+            const actions = overflow(
+              button('What arrived', 'delivery', [x.name, r.id]),
+              x.paused ? '' : c('Repeat', 'run', '--id', r.id)
+            );
+            return runRow(['hook', x.name, r.id], st, bad, meta, r.delivery || '', end, actions);
+          })
+      ) || (waiting == null ? line('Waiting', x.on + ' has not told about its runs.') : line('No runs yet', 'Deliveries and output will appear here.'))
+    ) +
+    section('Command', `<pre>${e(x.command)}</pre>` + (x.only?.length ? line('Filters', x.only) : '')) +
+    (x.readme ? section('Readme', markdown(x.readme)) : '') +
+    section(
+      'Settings',
+      facts({
+        Project: x.project,
+        Folder: x.dir,
+        'Time limit': x.timeout,
+        'On failure': x.on_fail === 'nothing' ? 'Do nothing' : 'Notify me',
+      })
+    ) +
+    section('At the gateway, since it started', received(x))
   );
 }
 
+const taskProblem = x => (s.fixes || []).some(f => f.code === 'task_problem' && f.command.split(' ').at(-1) === x.name);
 const taskRows = items =>
   join(items.map(x =>
-    row('task:' + x.name, x.name, [x.kind || 'text', ...(x.sites || [])].join(' · '),
-      x.paused ? 'Stopped' : (x.a_day || 50) + ' a day')
+    row('task:' + x.name, x.name, [x.kind === 'agent' ? 'Full agent' : 'Locked text', ...(x.sites || [])].join(' · '),
+      x.paused ? 'Stopped' : taskProblem(x) ? 'Needs a look' : 'Ready', !x.paused && taskProblem(x))
   ));
 
 function taskPage(x) {
   const recent = (s.looks[s.network.hub]?.parts?.tasks || []).filter(r => r.task === x.name);
+  const mainActions =
+    (x.paused
+      ? run('Start', ['task', 'start', x.name], undefined, undefined, 'btn')
+      : button('Try it out', 'taskRun', x.name, 'btn')) + button('Edit', 'task', x.name, 'btn');
   return (
-    detail('tasks', x) +
-    line(x.kind === 'agent' ? 'Full agent · ' + x.project : 'Locked text', x.paused ? 'Stopped' : 'Ready',
-      button('Edit', 'task', x.name) + (x.paused ? run('Start', ['task', 'start', x.name]) :
-        button('Try it out', 'taskRun', x.name) + run('Stop', ['task', 'stop', x.name]))) +
+    detail(
+      'tasks',
+      x,
+      mainActions,
+      restMenu([!x.paused ? run('Stop', ['task', 'stop', x.name]) : ''], [remove('task', x)])
+    ) +
+    (x.paused ? status('Stopped') : taskProblem(x) ? status('Needs a look', 'A request below is without an answer.', true) : status('Ready')) +
     facts({
+      Kind: x.kind === 'agent' ? 'Full agent' : 'Locked text',
+      Project: x.kind === 'agent' ? x.project : '',
       Sites: x.sites?.join(', ') || 'Only commands',
       Limit: (x.a_day || 50) + ' in 24 hours',
       Timeout: x.timeout || (x.kind === 'agent' ? '4h' : '20m'),
       Model: x.model || 'Default',
     }) +
+    section(
+      'Recent requests',
+      join(
+        recent.map(r => {
+          const st = workState(r);
+          const bad = ['failed', 'unconfirmed'].includes(r.status);
+          return `<div class="entry"><div><b class="${bad ? 'warn' : ''}">${e(st)}</b><small>${e([r.key, r.site || r.by, r.machine, time(r.made)].filter(Boolean).join(' · '))}</small>${r.problem ? `<small class="warn">${e(r.problem)}</small>` : ''}</div>${r.link ? group(link(r.link, 'Open thread')) : ''}</div>`;
+        })
+      ) || line('No recent requests', 'Try the task or ask from an app.')
+    ) +
     section('Instructions', markdown(x.prompt)) +
-    files({ 'Answer shape': x.shape || '{"text":"…"}' }) +
-    section('Recent requests', join(recent.map(r =>
-      line(r.key, [[r.site || r.by, time(r.made), cap(r.status), r.machine].filter(Boolean).join(' · '), r.problem].filter(Boolean),
-        link(r.link, 'Open thread'))
-    )) || line('No recent requests', 'Try the task or ask from an app.')) +
-    separate(remove('task', x))
+    section('Technical details', files({ 'Answer shape': x.shape || '{"text":"…"}' }))
   );
 }
 
+const workState = w => ({ completed: 'Done', unconfirmed: 'Needs a look' })[w.status] || cap(w.status);
 const workRows = items =>
   join(items.map(w =>
-    line(
+    row(
+      'work:' + w.key,
       w.key,
-      [cap(w.status), w.project, w.machine + away(w.machine), w.commit?.slice(0, 12)].filter(Boolean).join(' · '),
-      go('Details', 'work:' + w.key) + link(w.link, 'Open thread')
+      [w.project, w.machine + away(w.machine), time(w.made)].filter(Boolean).join(' · '),
+      workState(w),
+      ['failed', 'unconfirmed'].includes(w.status)
     )
   ));
 
 function workPage(w) {
+  const bad = ['failed', 'unconfirmed'].includes(w.status);
+  const why = w.problem || (w.status === 'unconfirmed' ? 'Check T3 Code. The agent may already have started.' : '');
   return (
-    detail('work', w) +
-    line(cap(w.status), [w.project, w.machine + away(w.machine), time(w.made)].join(' · '), link(w.link, 'Open thread')) +
-    (w.problem || w.status === 'unconfirmed'
-      ? line(w.status === 'unconfirmed' ? 'Check T3 Code' : 'Needs a look', w.problem || 'The agent may already have started.')
-      : '') +
+    detail(
+      'work',
+      w,
+      openLink(w.link, 'Open thread'),
+      restMenu([button('Show attempts', 'attempts', w.key), run('Retry', ['work', 'retry', w.key])], [remove('work', w)])
+    ) +
+    status(workState(w), why, bad) +
     facts({
-      Folder: w.dir, Attempts: w.attempt, Base: w.base, Commit: w.commit, Model: w.model,
-      'Started by': w.by, Ended: time(w.ended), Repository: w.isolated ? 'Isolated' : 'Project worktree',
-      'When it ends': w.then,
+      Project: w.project,
+      Machine: w.machine + away(w.machine),
+      Started: time(w.made),
+      Ended: time(w.ended),
+      'Started by': w.by,
+      Attempts: w.attempt ? String(w.attempt) : '',
     }) +
-    group(button('Show attempts', 'attempts', w.key), run('Retry', ['work', 'retry', w.key])) +
-    separate(remove('work', w))
+    section(
+      'Details',
+      facts({
+        Folder: w.dir,
+        Repository: w.isolated ? 'Isolated' : 'Project worktree',
+        Base: w.base,
+        Commit: w.commit,
+        Model: w.model,
+        'When it ends': w.then,
+      })
+    )
   );
 }
 
@@ -714,9 +876,8 @@ function sitePage(x) {
     cmd = (label, verb, ...a) => run(label, ['site', verb, x.name, ...a]);
   const gateway = x.public ? s.network.gateway : x.on;
   const entry = !x.public ? 'Tailscale certificate' : s.network.route === 'tunnel' ? 'Cloudflare tunnel' : 'HTTPS';
-  const cert = st.cert
-    ? ' · Certificate valid until ' +
-      new Date(st.cert).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+  const certDate = st.cert
+    ? 'Valid until ' + new Date(st.cert).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
     : '';
   const steps = st.steps || [];
   const hops = [
@@ -724,10 +885,10 @@ function sitePage(x) {
     {
       what: gateway === x.on ? 'Gateway and machine' : 'Gateway',
       name: 'LYNK on ' + gateway,
-      text: entry + ' · Port ' + (x.public ? 443 : x.port) + cert,
+      text: entry + ' · Port ' + (x.public ? 443 : x.port),
     },
   ];
-  if (gateway !== x.on) hops.push({ what: 'Machine', name: x.on, text: 'HTTPS over Tailscale on port ' + x.port });
+  if (gateway !== x.on) hops.push({ what: 'Machine', name: x.on, text: 'Tailscale · Port ' + x.port });
   const live = st.versions?.find(v => v.n === x.version);
   const folder = x.kind === 'static';
   const target =
@@ -740,18 +901,16 @@ function sitePage(x) {
     st.state === 'live'
       ? st.answer
         ? 'HTTP ' + st.answer
-        : 'Passed'
+        : 'Live'
       : st.state === 'unhealthy'
         ? st.text || 'Failed'
-        : st.state;
+        : st.state
+          ? cap(st.state)
+          : 'Waiting';
   hops.push({
     what: folder ? 'Folder' : x.to ? 'Dev server' : 'Container',
     name: target,
-    text: [
-      x.health || (folder ? 'index.html' : '/'),
-      checked ? result + ' · ' + time(st.checked) : 'No check reported',
-      checked && st.took_ms ? st.took_ms + ' ms' : '',
-    ]
+    text: [x.health || (folder ? 'index.html' : '/'), checked ? result : 'Waiting', checked && st.took_ms ? st.took_ms + ' ms' : '']
       .filter(Boolean)
       .join(' · '),
   });
@@ -763,171 +922,204 @@ function sitePage(x) {
     `${p.files.toLocaleString()} of ${many(p.total_files, 'file')} · ${bytes(p.bytes)} of ${bytes(p.total_bytes)}`;
   const schedule = st.schedule?.trim().split(/\s+/) || [];
   const when = schedule.length === 6 ? schedule.slice(1).join(' ') : x.backup?.when;
-  return (
-    detail('sites', x) +
-    line(
-      address(x),
-      [
-        access(x),
-        st.state === 'live' ? 'Live' : st.state || 'Waiting',
-        st.failures ? many(st.failures, 'failed check') : '',
-        st.text,
-        x.until ? 'Expires ' + time(x.until) : 'No expiry',
-        st.disk_error ? badDisk : '',
-      ]
-        .filter(Boolean)
-        .join(' · '),
-      link(address(x)) + cmd('Logs', 'logs')
-    ) +
-    (x.repo
-      ? line('Repository', [x.repo + '#' + (x.ref || 'HEAD'), x.dir].filter(Boolean))
-      : x.source_folder && !x.to
-        ? line('Source folder', x.source_folder + ' on ' + x.source_machine)
-        : '') +
-    (live?.repo ? line('Live commit', [live.repo + '#' + live.ref, live.dir, live.commit].filter(Boolean)) : '') +
-    group(
-      cmd('Publish again', 'publish'),
-      button('Edit site', 'siteSettings', x.name),
-      cmd(x.public ? 'Make private' : 'Make public', x.public ? 'private' : 'public'),
-      button(s.passwords[x.name] ? 'Change password' : 'Password', 'password', x.name) +
-        (s.passwords[x.name] ? cmd('Remove password', 'set', '--no-password') : ''),
-      x.until ? cmd('Keep', 'keep') : button('Set expiry', 'expiry', x.name),
-      move(x),
-      st.undo ? cmd('Undo the restore', 'restore', '--undo') : '',
-      x.stopped || (st.state === 'waiting' && !st.undo) ? cmd('Start', 'start') : ''
-    ) +
-    join(copying.map(([on, p]) => line(p.action + ' on ' + on + (p.resumed ? ', went on where it was' : ''), done(p)))) +
-    section('Route', route(hops)) +
-    section(
-      'Last publish',
-      steps.length
-        ? route(
-            steps.map(t => ({
-              what: t.name,
-              name: t.state === 'done' ? spent(t) || 'Done' : t.state === 'failed' ? 'Failed' : 'Now',
-              text: t.state === 'done' ? '' : t.text,
-            }))
-          ) + (steps.some(t => t.state === 'failed') ? cmd('View log', 'logs') : '')
-        : ''
-    ) +
-    section(
-      'Containers',
-      join(
-        (st.containers || []).map(c =>
-          line(
-            c.service,
-            [c.image, c.state, c.health, c.memory ? bytes(c.memory) : '', ...(c.ports || [])]
-              .filter(Boolean)
-              .join(' · '),
-            cmd('Service logs', 'logs', c.service)
-          )
+  const stateLine = st.disk_error
+    ? status('Needs a look', badDisk(x).text, true)
+    : !x.stopped && ['failed', 'unhealthy'].includes(st.state)
+      ? status(
+          'Needs a look',
+          [st.text, st.failures ? many(st.failures, 'failed check') : ''].filter(Boolean).join(' · ') || 'Check the logs or publish again.',
+          true
         )
+      : !owner(x.on)?.online
+        ? status('Away', x.on + ' does not answer.', true)
+        : x.stopped
+          ? status('Stopped')
+          : st.state === 'live'
+            ? status('Live', st.failures ? many(st.failures, 'failed check') : '')
+            : status('Waiting', st.text || '');
+  const publishSteps = steps.length
+    ? `<ol class="route stages">${steps
+        .map(t => {
+          const failed = t.state === 'failed';
+          const name = t.state === 'done' ? spent(t) || 'Done' : failed ? 'Failed' : 'Running';
+          const text = t.state === 'done' ? '' : t.text || '';
+          return `<li><small>${e(t.name)}</small><b class="${failed ? 'warn' : ''}">${e(name)}</b>${text ? `<small>${e(text)}</small>` : ''}</li>`;
+        })
+        .join('')}</ol>` + (steps.some(t => t.state === 'failed') ? `<div class="tools">${cmd('View log', 'logs')}</div>` : '')
+    : '';
+  return (
+    detail(
+      'sites',
+      x,
+      openLink(address(x), 'Open') + button('Edit', 'siteSettings', x.name, 'btn'),
+      restMenu(
+        [
+          cmd('Publish again', 'publish'),
+          cmd('Logs', 'logs'),
+          x.stopped || (st.state === 'waiting' && !st.undo) ? cmd('Start', 'start') : '',
+          x.stopped ? '' : cmd('Stop', 'stop'),
+          cmd(x.public ? 'Make private' : 'Make public', x.public ? 'private' : 'public'),
+          button(s.passwords[x.name] ? 'Change password' : 'Password', 'password', x.name),
+          s.passwords[x.name] ? cmd('Remove password', 'set', '--no-password') : '',
+          x.until ? cmd('Keep', 'keep') : button('Set expiry', 'expiry', x.name),
+          move(x),
+          st.undo ? cmd('Undo the restore', 'restore', '--undo') : '',
+        ],
+        [remove('site', x)]
       )
     ) +
+    stateLine +
+    facts({
+      Address: address(x),
+      Access: access(x),
+      Machine: x.on + away(x.on),
+      Expires: x.until ? time(x.until) : 'No expiry',
+      Certificate: certDate,
+      Repository: x.repo ? [x.repo + '#' + (x.ref || 'HEAD'), x.dir].filter(Boolean).join(' · ') : '',
+      Source: !x.repo && x.source_folder && !x.to ? x.source_folder + ' on ' + x.source_machine : '',
+      'Live commit': live?.repo ? [live.repo + '#' + live.ref, live.dir, live.commit].filter(Boolean).join(' · ') : '',
+    }) +
+    section(
+      'In progress',
+      join(copying.map(([on, p]) => line(p.action + ' on ' + on + (p.resumed ? ', went on where it was' : ''), done(p))))
+    ) +
+    section('Last publish', publishSteps) +
     section(
       'Versions',
       join(
-        (st.versions || []).map(v =>
-          line(
+        (st.versions || []).map(v => {
+          const primary = [v.commit, v.dirty ? 'Local changes' : '', time(v.at)].filter(Boolean).join(' · ');
+          const extra = [v.by, v.note, v.copy && 'Backup before upgrade ' + v.copy].filter(Boolean).join(' · ');
+          return line(
             'Version ' + v.n,
-            [v.commit, v.dirty ? 'Local changes' : '', time(v.at), v.by, v.note, v.copy && 'Backup before upgrade ' + v.copy]
-              .filter(Boolean)
-              .join(' · '),
-            v.n === x.version ? 'Live' : cmd('Go back', 'rollback', String(v.n))
-          )
-        )
+            extra ? [primary, extra] : primary,
+            v.n === x.version ? '<span class="sub">Live</span>' : button('Go back', 'run', { argv: ['site', 'rollback', x.name, String(v.n)], title: `to version ${v.n} of ${x.name}` })
+          );
+        })
       )
     ) +
-    section(
-      'Environment',
-      line('Keys', (st.env || []).join(', ') || 'No keys', button('Set keys', 'siteKey', x.name)) +
-        join((st.keys || []).filter(k => !k.set).map(k => line(k.name, ['Missing · ' + k.need, k.why].filter(Boolean).join(' · '))))
-    ) +
+    section('Route', route(hops)) +
     section(
       'Storage',
       line(
-        bytes(st.data_size || 0),
+        st.data_size ? 'Data · ' + bytes(st.data_size) : 'Data and backups',
         [
-          x.backup?.to,
-          when ? words(when) + ' ' + (schedule[0] || s.network.zone || '') : '',
-          st.next_backup ? 'Next backup ' + time(st.next_backup) : '',
-          st.last_backup ? 'Last backup ' + time(st.last_backup) : 'No backup reported',
-        ]
-          .filter(Boolean)
-          .join(' · '),
+          [x.backup?.to, when ? words(when) + ' ' + (schedule[0] || s.network.zone || '') : ''].filter(Boolean).join(' · '),
+          [st.next_backup ? 'Next backup ' + time(st.next_backup) : '', st.last_backup ? 'Last backup ' + time(st.last_backup) : 'No backup reported']
+            .filter(Boolean)
+            .join(' · '),
+        ].filter(Boolean),
         button('Configure', 'backup', x.name) +
           (x.backup?.to ? cmd('Back up', 'backup') + button('Restore', 'restore', x.name) : '')
       ) +
         join((x.data || []).map(f => line(f.host, f.inside))) +
         join((st.left || []).map(f => line('Left on disk · ' + f.name, f.host + ' · Previously at ' + f.inside))) +
-        line(
+        opens(
+          `data-action="saved" data-value="${e(JSON.stringify(x.name))}"`,
           'Backups and saved copies',
           (st.before || []).length
             ? 'A restore or a move kept the files it replaced'
-            : 'What backups, restores and moves kept, on every machine',
-          button('View', 'saved', x.name)
+            : 'What backups, restores and moves kept, on every machine'
         )
+    ) +
+    section(
+      'Environment',
+      line('Keys', (st.env || []).join(', ') || 'No keys', button('Set keys', 'siteKey', x.name)) +
+        join((st.keys || []).filter(k => !k.set).map(k => line(k.name, ['Missing · ' + k.need, k.why].filter(Boolean), '', k.need === 'required')))
+    ) +
+    section(
+      'Containers',
+      join(
+        (st.containers || []).map(c => {
+          const bad = c.health === 'unhealthy' ? 'Its health check fails' : { restarting: 'It keeps restarting', dead: 'It stopped' }[c.state];
+          const state = bad ? 'Needs a look · ' + bad : c.state ? cap(c.state) : c.health === 'healthy' ? 'Ready' : '';
+          return line(
+            c.service,
+            [
+              [state, c.memory ? bytes(c.memory) : '', ...(c.ports || [])].filter(Boolean).join(' · '),
+              c.image,
+            ].filter(Boolean),
+            cmd('Service logs', 'logs', c.service),
+            !!bad
+          );
+        })
+      )
     ) +
     section(
       'Generated files',
       files(st.files) +
-        line(x.compose || x.docker || x.dir || x.kind, x.project, button('View files', 'files', x.name))
-    ) +
-    separate(x.stopped ? '' : cmd('Stop', 'stop'), remove('site', x))
+        line(x.compose || x.docker || x.dir || cap(x.kind), x.project, button('View files', 'files', x.name))
+    )
   );
 }
+
+// The machine whose folder of this project can't be used.
+const brokenOn = name => s.machines.find(m => m.online && m.parts.projects?.[name]?.problem);
 
 function projectPage(x) {
   const hasCheckout = m => {
     const co = m.parts.projects?.[x.name];
     return co && co.problem !== 'missing or different repository';
   };
+  const checkouts = s.machines.filter(hasCheckout);
   const missing = s.machines.filter(m => !hasCheckout(m));
+  const broken = brokenOn(x.name);
+  const absent = missing.filter(m => m.online && m.parts.projects?.[x.name]);
+  const state = broken
+    ? status('Needs a look', absent.includes(broken) ? `The folder on ${broken.name} is missing or holds another repository.` : broken.name + ': ' + broken.parts.projects[x.name].problem, true)
+    : x.live
+      ? status('Live', 'Its services run from the main checkout. Use a worktree for changes.')
+      : status('Ready', many(checkouts.length, 'checkout'));
   return (
-    detail('projects', x) +
-    line(
-      x.repo,
-      [x.dir, x.live ? 'Live services use the main checkout. Use a worktree for changes.' : '']
-        .filter(Boolean)
-        .join(' · '),
-      button('Edit', 'editProject', x.name) + run('Show', ['project', 'show', x.name])
+    detail(
+      'projects',
+      x,
+      button('Edit', 'editProject', x.name, 'btn'),
+      restMenu([run('Show', ['project', 'show', x.name])], [remove('project', x)])
     ) +
-    section(
-      'Services',
-      join(
-        (x.services || []).map(service =>
-          line(service.name, [service.port ? 'Port ' + service.port : '', service.env].filter(Boolean).join(' · '))
-        )
-      )
-    ) +
+    state +
+    facts({
+      Repository: x.repo,
+      Folder: x.dir,
+      Database: x.database?.image,
+    }) +
     join(
-      s.machines.filter(hasCheckout).map(m => {
+      checkouts.map(m => {
         const co = m.parts.projects?.[x.name],
           env = m.parts.env?.[x.name],
           copies = m.parts.databases?.[x.name] || [];
+        const gitChanges = [
+          co.ahead && co.ahead + ' ahead',
+          co.behind && co.behind + ' behind',
+          co.changed && co.changed + ' changed',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const keyParts = env
+          ? [
+              env.shared + ' shared',
+              ...['missing', 'differs', 'waiting'].map(k => (env[k]?.length ? cap(k) + ' ' + env[k].join(', ') : '')),
+            ].filter(Boolean)
+          : ['No shared keys'];
         return section(
           e(m.name) + away(m.name),
           line(
             co.dir,
-            co.problem ||
-              `${co.branch} · ${co.ahead} ahead · ${co.behind} behind · ${co.changed} changed · ${many(co.worktrees, 'worktree')}`,
+            co.problem
+              ? co.problem
+              : [[co.branch, many(co.worktrees, 'worktree')].join(' · '), gitChanges || 'Clean'],
             run('Sync', ['project', 'sync', '--here'], m.name) +
               (!co.problem ? run('Prepare', ['project', 'ready'], m.name, x.name) : '')
           ) +
             line(
               'Keys',
-              env
-                ? [
-                    env.shared + ' shared',
-                    ...['missing', 'differs', 'waiting'].map(k =>
-                      env[k]?.length ? k + ' ' + env[k].join(', ') : ''
-                    ),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : 'No shared keys',
-              (x.live ? '<small>Use a worktree to change keys on a live project.</small>' : '') +
-                button('Manage keys', 'keys', [m.name, x.name])
+              [
+                keyParts.slice(0, 2).join(' · '),
+                keyParts.slice(2).join(' · '),
+                x.live ? 'Use a worktree to change keys on a live project.' : '',
+              ].filter(Boolean),
+              button('Manage keys', 'keys', [m.name, x.name]),
+              !!env?.missing?.length
             ) +
             line(
               'Databases',
@@ -949,13 +1141,15 @@ function projectPage(x) {
                     .filter(Boolean)
                     .join(' · '),
                   allowed
-                    ? join(
-                        ['reset', 'rm'].map(v =>
+                    ? overflow(
+                        ...['reset', 'rm'].map(v =>
                           button(v === 'rm' ? 'Remove' : 'Reset', 'run', {
                             machine: m.name,
                             project: x.name,
                             copy: named ? undefined : c.name,
                             argv: ['db', v, ...(named ? [name] : [])],
+                            title: name,
+                            what: `The database copy ${name} of ${x.name} on ${m.name}`,
                           })
                         )
                       )
@@ -966,37 +1160,58 @@ function projectPage(x) {
         );
       })
     ) +
+    section(
+      'Services',
+      join(
+        (x.services || []).map(service =>
+          line(service.name, [service.port ? 'Port ' + service.port : '', service.env].filter(Boolean).join(' · '))
+        )
+      )
+    ) +
     (missing.length
-      ? line(
-          'Not on ' + missing.map(m => m.name).join(', '),
-          'Sync brings all eligible repositories to the machine.',
-          join(
-            missing
-              .filter(m => m.online && !x.not_on?.includes(m.name))
-              .map(m => run('Sync to ' + m.name, ['project', 'sync', '--here'], m.name))
+      ? section(
+          'Other machines',
+          line(
+            'Not on ' + missing.map(m => m.name).join(', '),
+            absent.length
+              ? `Look at ${x.dir} on ${absent.map(m => m.name).join(', ')} first. Sync clones all projects that are missing there.`
+              : 'Sync brings all eligible repositories to the machine.',
+            join(
+              missing
+                .filter(m => m.online && !x.not_on?.includes(m.name))
+                .map(m => run('Sync to ' + m.name, ['project', 'sync', '--here'], m.name))
+            )
           )
         )
-      : '') +
-    separate(remove('project', x))
+      : '')
   );
 }
 function serverPage(x) {
+  const act = (v, look) =>
+    v === 'move'
+      ? move(x, look)
+      : run(v === 'rm' ? 'Remove' : cap(v), ['server', v, x.name], x.machine, undefined, look);
+  const can = x.can || [];
+  const mainVerb = ['start', 'logs'].find(v => can.includes(v)) || '';
+  const last = ['stop', 'rm'];
+  const normal = can.filter(v => v !== mainVerb && !last.includes(v)).map(v => act(v));
+  const destructive = last.filter(v => can.includes(v)).map(v => act(v));
+  const state = !owner(x.machine)?.online
+    ? status('Away', x.machine + ' does not answer.', true)
+    : x.stopped
+      ? status('Stopped')
+      : status('Running');
   return (
-    detail('servers', x) +
-    line(
-      x.kind,
-      [x.machine + away(x.machine), x.memory ? bytes(x.memory) : '', ...(x.ports || [])]
-        .filter(Boolean)
-        .join(' · ')
-    ) +
-    line(x.command, x.dir || x.note) +
-    group(
-      ...(x.can || []).map(v =>
-        v === 'move'
-          ? move(x)
-          : run(v === 'rm' ? 'Remove' : v[0].toUpperCase() + v.slice(1), ['server', v, x.name], x.machine)
-      )
-    )
+    detail('servers', x, mainVerb ? act(mainVerb, 'btn') : '', restMenu(normal, destructive)) +
+    state +
+    facts({
+      Kind: x.kind ? cap(x.kind) : '',
+      Machine: x.machine + away(x.machine),
+      Memory: x.memory ? bytes(x.memory) : '',
+      Ports: x.ports?.join(', '),
+      Folder: x.dir,
+    }) +
+    section('Command', `<pre>${e(x.command)}</pre>` + (x.note ? `<p class="sub">${e(x.note)}</p>` : ''))
   );
 }
 const pages = {
@@ -1004,32 +1219,32 @@ const pages = {
   settings,
   add,
   projects: () =>
-    head('Projects', button('Add a project', 'project')) +
-    join(items('project').map(x => row('project:' + x.name, x.name, x.repo))) +
-    (s.projects.length ? '' : empty('No projects', 'Add a Git repository to get started.')),
-  servers: () => head('Servers') + (servers() || empty('No servers', 'Servers appear here when they start.')),
+    head('Projects', create('Add a project', 'project')) +
+    join(items('project').map(x => row('project:' + x.name, x.name, x.repo, brokenOn(x.name) ? 'Needs a look' : x.live ? 'Live' : 'Ready', !!brokenOn(x.name)))) +
+    (s.projects.length ? '' : empty('app-window', 'No projects', 'Add a Git repository to get started.')),
+  servers: () => head('Servers') + (servers() || empty('server', 'No servers', 'Servers appear here when they start.')),
   sites: () =>
-    head('Sites', group(button('Domain', 'domain'), button('Create a site', 'site'))) +
-    (siteRows(items('site')) || empty('No sites', alone('Sites') || 'Publish a folder, a repository, a project or a server.')),
+    head('Sites', create('Create a site', 'site')) +
+    (siteRows(items('site')) || empty('globe', 'No sites', alone('Sites') || 'Publish a folder, a repository, a project or a server.')),
   crons: () =>
-    head('Crons', button('Create a cron', 'cron')) +
-    (cronRows(items('cron')) || empty('No crons', alone('Crons') || 'Schedule a command to run here.')),
+    head('Crons', create('Create a cron', 'cron')) +
+    (cronRows(items('cron')) || empty('calendar-clock', 'No crons', alone('Crons') || 'Schedule a command to run here.')),
   hooks: () =>
-    head('Hooks', button('Create a hook', 'hook')) +
-    (hookRows(items('hook')) || empty('No hooks', alone('Hooks') || 'Run a command when something arrives.')),
+    head('Hooks', create('Create a hook', 'hook')) +
+    (hookRows(items('hook')) || empty('webhook', 'No hooks', alone('Hooks') || 'Run a command when something arrives.')),
   tasks: () =>
-    head('Tasks', button('Create a task', 'task')) +
-    (taskRows(items('task')) || empty('No tasks yet', 'Give an app a question it can ask an agent.')),
+    head('Tasks', create('Create a task', 'task')) +
+    (taskRows(items('task')) || empty('list', 'No tasks', 'Give an app a question it can ask an agent.')),
   work: () =>
     head('Work') +
-    (workRows(items('work')) || empty('No work yet', 'Tasks started with lynk work add will appear here.')),
+    (workRows(items('work')) || empty('message-square', 'No work', 'Tasks started with lynk work add will appear here.')),
   runners: () =>
-    head('Runners', button('Add a runner', 'runner')) +
+    head('Runners', create('Add a runner', 'runner')) +
     (runnerRows(items('runner')) ||
-      empty('No runners', 'Run the GitHub Actions jobs of your repositories on your own machines.')),
+      empty('workflow', 'No runners', 'Run the GitHub Actions jobs of your repositories on your own machines.')),
   commands: () =>
     head('Commands') +
-    (commandRows() || empty('No commands yet', 'Commands started here will appear as they run.')),
+    (commandRows() || empty('history', 'No commands', 'Commands started here will appear as they run.')),
 };
 const details = { cron: cronPage, hook: hookPage, task: taskPage, work: workPage, runner: runnerPage, site: sitePage, project: projectPage, server: serverPage };
 export const validPage = k =>

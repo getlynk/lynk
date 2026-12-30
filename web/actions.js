@@ -20,15 +20,20 @@ export function chooseExpiry(id) {
   dialog(
     'When should it expire?',
     `<p>Choose a date in UTC. A new version restarts the same interval.</p>
-      <input class="btn" type="date" aria-label="Expiry date"
+      <div class="tools"><button class="sb" data-days="7">7 days</button><button class="sb" data-days="30">30 days</button></div>
+      <input type="date" aria-label="Expiry date"
         min="${new Date(Date.now() + DAY).toISOString().slice(0, 10)}">`,
     [
       ['Cancel'],
-      ['7 days', 0, () => setExpiry(id, '7d')],
-      ['30 days', 0, () => setExpiry(id, '30d')],
       ['Set date', 1, () => setExpiry(id, $('#sure input').value)],
     ]
   );
+  for (const button of document.querySelectorAll('#sure [data-days]')) {
+    button.onclick = () => {
+      $('#sure').close();
+      setExpiry(id, button.dataset.days + 'd');
+    };
+  }
   const input = $('#sure input');
   const save = $('#sure .k');
   input.oninput = () => {
@@ -78,7 +83,6 @@ export function emptyTrash(id) {
       ],
     ]
   );
-  $('#sure button').focus();
 }
 
 async function trashArtifact(id, name) {
@@ -144,5 +148,6 @@ function itemActions(id) {
 }
 
 export function itemMenu(button, id) {
-  menu(button, itemActions(id), 0, id);
+  // Words are enough here. Icons are for a list of different things, such as machines.
+  menu(button, itemActions(id).map(x => (x.icon === 'trash-2' ? { ...x, icon: '', last: true } : x.icon ? { ...x, icon: '' } : x)), 0, id);
 }

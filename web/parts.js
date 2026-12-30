@@ -22,9 +22,7 @@ export const pictureUrl = (id, k) => {
 export const pagePicture = id => pictureUrl(id, phone.matches ? '.m' : '');
 const ICON = {
   simulator: 'smartphone',
-  docker: 'container',
-  service: 'app-window',
-  process: 'app-window',
+  project: 'app-window',
   site: 'globe',
   watch: 'calendar-clock',
   art: 'file-text',
@@ -32,7 +30,7 @@ const ICON = {
 
 export const symbol = id => {
   const item = thing(id);
-  return ICON[item.type === 'server' ? item.kind : item.type];
+  return ICON[item.type] || (item.type === 'server' ? ICON[item.kind] || 'server' : undefined);
 };
 const thumb = id =>
   thing(id).picture
@@ -103,8 +101,8 @@ export const card = id =>
 function row(id) {
   const item = thing(id);
   return `<div class="row ${newsFor(id) ? 'fresh' : ''}" data-k="${esc(id)}"><div class="line">
- <button class="go" data-open="${esc(id)}">${thumb(id)}<span><b class="cut">${esc(item.name)}</b><span class="sub cut">${badge(id)}${esc(subtitle(id))}</span></span></button>
- <span class="meta cut">Version ${item.version}</span>${dots(id)}</div></div>`;
+ <button class="go" data-open="${esc(id)}">${thumb(id)}<span><b class="cut">${esc(item.name)}</b><span class="sub cut">${badge(id)}${esc(subtitle(id))} · Version ${item.version}</span></span>${icon('chevron-right')}</button>
+ ${dots(id)}</div></div>`;
 }
 export const fact = (label, value) => (value ? `<dt>${label}</dt><dd>${value}</dd>` : '');
 
@@ -116,26 +114,19 @@ export const section = (title, body, to, first) =>
       </div>
       ${body}`
     : '';
-export const pageHeading = (title, placeholder, extra = '') =>
-  `<div class="head">
-      <h1>${esc(title)}</h1>
-      ${
-        extra ||
-        `<button class="find" data-find>
-            ${icon('search')}
-            <span>${placeholder}</span>
-            <kbd>${/Mac|iP/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
-          </button>`
-      }
-    </div>`;
+export const pageHeading = (title, actions = '') =>
+  `<div class="head"><h1>${esc(title)}</h1>${actions}</div>`;
+/** The rest of the actions, behind one button. They stay in the page, so that a menu item presses the real button. */
+export const overflow = (...actions) =>
+  `<button class="ib" data-more aria-label="More" aria-haspopup="menu">${icon('ellipsis')}</button><div hidden>${actions.join('')}</div>`;
 export const tabs = (k, items) =>
   `<div class="tabs">
       ${items.map(x => `<button class="tab" data-tab="${x}" aria-pressed="${ui.tab[k] === x}">${x}</button>`).join('')}
       <i></i>
-      ${[
+      ${(ui.tab[k] === 'Trash' ? [] : [
         ['grid', 'layout-grid', 'Previews'],
         ['list', 'list', 'List'],
-      ]
+      ])
         .map(
           ([layout, name, label]) =>
             `<button class="ib" data-as="${layout}" aria-pressed="${ui.view[k] === layout}"
@@ -201,12 +192,13 @@ export const nothing = (i, item, s) => `<div class="void">${icon(i)}<b>${item}</
 
 let menuButton;
 
-export const closeMenu = () => {
+export const closeMenu = (back = false) => {
   const popup = $('.menu');
   if (!popup) return;
   popup.remove();
   app.classList.remove('sheet');
   menuButton?.setAttribute('aria-expanded', 'false');
+  if (back === true) menuButton?.focus({ preventScroll: true });
   menuButton = null;
 };
 
@@ -214,6 +206,12 @@ export function menu(btn, items, side, id) {
   const was = menuButton === btn;
   closeMenu();
   if (was) return;
+  const destructive = items.filter(x => x.last || x.icon === 'trash-2' || /^(Remove|Delete|Forget|Reset|Clean up|Stop)\b/.test(x.label));
+  if (destructive.length) {
+    items = items.filter(x => !destructive.includes(x));
+    while (items.at(-1) === '-') items.pop();
+    items.push(...(items.length ? ['-'] : []), ...destructive);
+  }
   menuButton = btn;
   btn.setAttribute('aria-expanded', 'true');
   const popup = document.createElement('div');
@@ -222,7 +220,7 @@ export function menu(btn, items, side, id) {
   popup.innerHTML =
     (id
       ? `<header>
-          ${['cron', 'hook', 'task', 'work', 'runner'].includes(thing(id).type) ? '' : thumb(id)}
+          ${isArtifact(id) ? thumb(id) : ''}
           <b class="cut">${esc(thing(id).name)}</b>
         </header>`
       : '') +
@@ -248,7 +246,8 @@ export function menu(btn, items, side, id) {
   const left = by ? bounds.right + 10 : bounds.right - width;
   app.classList.add('sheet');
   popup.style.left = Math.max(8, Math.min(left, innerWidth - width - 8)) + 'px';
-  popup.style.top = (up ? Math.max(8, bounds.top - height - 6) : by ? bounds.top : bounds.bottom + 6) + 'px';
+  const top = up ? bounds.top - height - 8 : by ? bounds.top : bounds.bottom + 8;
+  popup.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + 'px';
   popup.style.setProperty('--o', (up ? 'bottom ' : 'top ') + (side ? 'left' : 'right'));
   popup.onclick = e => {
     const b = e.target.closest('[data-n]');

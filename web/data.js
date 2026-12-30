@@ -45,6 +45,12 @@ export const ago = time => {
           : date(time);
 };
 
+/** When something is due: today, tomorrow or on a day. */
+export const due = time => {
+  const d = (day(time) - day(Date.now())) / DAY;
+  return `${d < 0.5 ? 'today' : d < 1.5 ? 'tomorrow' : date(time)} at ${clock(time)}`;
+};
+
 export const size = b =>
   b >= 1000 * 2 ** 20
     ? `${(b / 2 ** 30).toFixed(1)} GB`
@@ -316,7 +322,7 @@ function prepare(data) {
       ...runner,
       dockerfile,
       type: 'runner',
-      state: { jobs: [], ...told[runner.name] },
+      state: { ...told[runner.name], jobs: told[runner.name]?.jobs || [] },
       runs: data.machines.flatMap(m =>
         m.online ? (m.parts.runners?.runs || []).filter(r => r.runner === runner.name) : []
       ),

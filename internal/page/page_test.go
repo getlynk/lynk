@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/site"
 	"github.com/getlynk/lynk/internal/testnet"
+	"github.com/getlynk/lynk/web"
 )
 
 func fixture(t *testing.T) *page {
@@ -353,5 +356,26 @@ func TestDetachedUpdate(t *testing.T) {
 	code, err := pageRunner(hub)(ctx, "hub", node.Call{Argv: []string{"admin", "update", "--all", "--back"}}, nil, &out, &out)
 	if err != nil || code != 0 || len(started) != 2 || <-started != "two" || <-started != "hub" || strings.Count(out.String(), "Installed previous") != 2 {
 		t.Errorf("update failed or hub was not last: %d, %v, %s", code, err, out.String())
+	}
+}
+
+// The page tells every kind of problem in its own words.
+func TestProblemsHaveStories(t *testing.T) {
+	report, err := os.ReadFile("../status/status.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, err := web.Files.ReadFile("issues.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := regexp.MustCompile(`r\.add\("(\w+)"`).FindAllSubmatch(report, -1)
+	if len(codes) == 0 {
+		t.Fatal("no problem codes found")
+	}
+	for _, code := range codes {
+		if !regexp.MustCompile(`(?m)^  ` + string(code[1]) + `[(:]|'` + string(code[1]) + `'`).Match(told) {
+			t.Errorf("web/issues.js has no story for %s", code[1])
+		}
 	}
 }
