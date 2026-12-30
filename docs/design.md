@@ -11,7 +11,7 @@ One Go program, `lynk`, on every machine.
 - **One pool.** No machine has a fixed job. Work goes to a machine that can do it and has the most room. No fixed orders.
 - **Every button runs a command.** The page calls the same command an agent would, through `POST /api/run`. There is no second API for actions.
 - **Nothing hidden.** What LYNK detects, decides and generates can be shown: why this machine, which route, which container, which file.
-- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, simulator, site, artifact, cron, hook, work, task, posthog, runner, machine, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
+- `lynk NOUN VERB [NAME]`, no aliases. Nouns: project, env, db, server, simulator, site, artifact, cron, hook, work, task, posthog, runner, machine, disk, phone, admin. Exit codes 0 fine, 1 failed, 2 wrong usage, 3 needs attention.
 - **T3's list of projects is the person's.** LYNK puts two things there: the owner's checkouts from `projects/`, and one project of its own, `Automations`, for all that it starts elsewhere. Its folder has the same Git origin on every machine, an address that leads nowhere, so T3 shows one row for all of them. Only `internal/t3` can register one. Any other folder that T3 needs is archived, so that the list does not show it.
 - No Python. The page is plain JavaScript without a build step. No owner names, addresses or projects in the code; tests use made-up ones.
 - Simple code. Few packages, few dependencies, comments only for what is surprising. Plain English in every message, and say what to do next.
@@ -52,7 +52,7 @@ All writes go through `PUT /settings` with the revision they started from; an ou
 
 ```
 network.yaml          name, hub, term, backup, owner, public domain, gateway, notifications, agents, telemetry, extensions
-machines/NAME.yaml    address, always on, groups, watched services, backup checks, process labels, note for agents
+machines/NAME.yaml    address, always on, groups, disk settings, watched services, backup checks, process labels, note for agents
 projects/NAME.yaml    repositories, install, services, database
 sites/NAME.yaml       a permanent or temporary site and where it runs
 crons/NAME.yaml       and crons/NAME.md, its readme
@@ -64,6 +64,8 @@ agents/AGENTS.md      the owner's own rules for agents, added after the short pa
 agents/MACHINE.md     more of them, for one machine
 skills/  bin/         the owner's own skills and scripts
 ```
+
+In `machines/NAME.yaml`, the `disk:` block holds `auto`, `floor_gb`, `warn_gb`, `warm_days`, `freeze` and `mounts`. The machine's `keep` and `all_images` stay at the top level. Set them with `lynk disk set NAME`.
 
 The owner's scripts, skills and the files beside a project (such as `projects/NAME.sql`) are also written to `~/.local/share/lynk/own/` on every machine.
 
@@ -86,7 +88,8 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/status` | fixes and suggestions from settings and machine reports, shared by the page and `admin status` |
 | `internal/settings` | the files above as Go types, the repository on the hub, the copy elsewhere |
 | `internal/node` | who this machine is, paths, peers, the daemon and what modules hook into |
-| `internal/machine` | facts, groups, placement, join, doctor, services, update, watching, cleanup |
+| `internal/machine` | facts, groups, placement, join, doctor, services, update, watching |
+| `internal/disk` | disk accounting, growth, guarded cleanup, sleep-safe schedule |
 | `internal/cron` | schedules, runs, history, notifications |
 | `internal/hook` | who may call, the ways in, Funnel, the queue and runs of hooks. Shares only the executor of a command with `cron` |
 | `internal/work` | tasks for agents, each once: the ledger in the hub's database, receipts on the machine that starts the thread, isolated repositories |
@@ -106,7 +109,7 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/testnet` | a network of several daemons on one computer, for tests |
 
 A module exports `Commands() []cli.Command` and `Start(*node.Daemon)`; `cmd/lynk` puts them together. Modules use each other only through exported functions.
-What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `runner.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, and the small pictures of simulators, nothing else.
+What a machine tells the others is one typed part per module: `machine.Facts`, `disk.Told`, `cron.Told`, `runner.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, and the small pictures of simulators, nothing else.
 
 ## The look of the page
 
@@ -136,6 +139,7 @@ A hook runs **at least once** for what it accepted, a work starts **at most once
 
 A site can ask LYNK for things, and LYNK can ask the site. Both use the **site key** (`site.Key`), worked out from the network key, the name and a salt in `sites/NAME.yaml`. It opens nothing else.
 
+- The MCP tool `look` reads `status`, `site`, `cron`, `hook`, `server`, `work` or `disk`.
 - **A site asks** at `https://HOST:8447`, on its own machine, answered by the gateway process: `Authorization: Bearer KEY`. The gateway checks that the key belongs to a live site on this machine and passes on with a token that opens `POST /task/site` and nothing else. The network key does not open that path, and the site key opens no other.
   `POST /ask` `{task, key, title, say, data, after}` answers 202 with `{key, status}`. `GET /ask/KEY?wait=SECONDS` answers `{key, status, thread, link, answer, problem}`. `status` is `waiting`, `running`, `question`, `done`, `failed` or `unconfirmed`. The same key never starts a second agent.
 - **What it may ask** is a task: `tasks/NAME.yaml` names the sites. `kind: text` is a locked agent: no tools, no files, only an answer in the task's shape. `kind: agent` is a full agent in a project, and only a private site may ask for one. `data` is always marked as text from outside. `say` is what a person typed in the app; it counts as an instruction only for `kind: agent`.
@@ -174,7 +178,8 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | task | `add NAME --prompt FILE [--kind text\|agent] [--project NAME] [--shape FILE] [--model] [--site NAME]… [--a-day N] [--timeout]` `set NAME …` `list` `show NAME [--key]` `run NAME [--key KEY] [--say TEXT] [--data FILE\|-] [--after KEY] [--wait]` `stop` `start` `rm` |
 | posthog | `add NAME --id N --key-file FILE [--region us\|eu \| --host URL]` `set` `list` `show` `query NAME [ENDPOINT] [--var K=V] [--sql FILE] [--fresh]` `rm` |
 | runner | `add NAME [--repo OWNER/NAME\|ORGANISATION] [--label] [--on] [--system linux\|mac] [--arch] [--most] [--cores] [--memory] [--dockerfile FILE] [--docker on\|off] [--public yes\|no]` `set NAME …` `list` `show` `fix NAME` `logs NAME [--id]` `stop` `start` `rm NAME [--now]` |
-| machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `clean (on) [--dry-run]` `rm NAME` |
+| machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `rm NAME` |
+| disk | `list` `show [NAME] [--scan]` `clean (on) [--dry-run] [--tier safe\|moderate] [--only CATEGORY] [--yes]` `set NAME [--auto safe\|off] [--floor-gb N] [--warn-gb N] [--warm-days N] [--freeze SPEC] [--keep ITEM] [--all-images yes\|no] [--mount PATH]` `fix NAME` |
 | phone | `send` `list` |
 | admin | `status` (machines, fixes in order of severity and up to three suggestions, exit 3 for fixes) `open` `update [--back]` `agents` `settings [FILE] [--write\|--rm]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |
 

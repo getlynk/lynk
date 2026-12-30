@@ -4,15 +4,12 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/getlynk/lynk/internal/cli"
 	"github.com/getlynk/lynk/internal/node"
-	"github.com/getlynk/lynk/internal/settings"
-	"github.com/getlynk/lynk/internal/testnet"
 )
 
 func isolated(t *testing.T) string {
@@ -27,40 +24,6 @@ func isolated(t *testing.T) string {
 	}
 	return dir
 }
-func TestCleanExceptions(t *testing.T) {
-	w := testnet.New(t, "one")
-	d := w.Start("one", nil)
-	if code, _ := command(t, d.Node, "", "machine", "set", "one", "--keep", "iamges"); code == 0 {
-		t.Fatal("unknown keep word")
-	}
-	if !keptPath(d.Home, filepath.Join(d.Home, "code/prj"), []string{"~/code/prj/a"}) || keptPath(d.Home, filepath.Join(d.Home, "code/prj2"), []string{"code/prj"}) {
-		t.Fatal("path boundary")
-	}
-	t.Setenv("HOME", d.Home)
-	t.Setenv("PATH", t.TempDir())
-	fake(t, "docker", `[ "$1" = info ] || exit 1`)
-	for _, k := range []string{"docker", "images", "uv", "./code"} {
-		// Change the local copy only. All cleanup calls are dry runs.
-		f := d.Settings()
-		m := d.Me()
-		m.Keep = []string{k}
-		f.Data = map[string]string{"machines/one.yaml": settings.Encode(m), "network.yaml": f.Data["network.yaml"]}
-		h := t.TempDir()
-		local := &node.Node{Home: h}
-		if e := local.Become(d.Identity); e != nil {
-			t.Fatal(e)
-		}
-		if e := node.WriteJSON(local.Data("settings.json"), f); e != nil {
-			t.Fatal(e)
-		}
-		t.Setenv("HOME", h)
-		_, s := command(t, local, "", "machine", "clean", "--dry-run")
-		if strings.Contains(s, "docker builder prune") != (k != "docker") || strings.Contains(s, "docker image prune") != (k != "docker" && k != "images") {
-			t.Fatalf("wrong plans for %s", k)
-		}
-	}
-}
-
 func TestFirstChoices(t *testing.T) {
 	t.Run("unattended setup", func(t *testing.T) {
 		h := isolated(t)

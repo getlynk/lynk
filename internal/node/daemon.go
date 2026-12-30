@@ -403,7 +403,7 @@ func (d *Daemon) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if err != nil {
 		if strings.Contains(err.Error(), "No space left on device") {
-			err = Fix("disk_full", "nothing was saved. The disk of the hub "+d.Name+" is full", "lynk machine clean --dry-run --on "+d.Name, false)
+			err = Fix("disk_full", "nothing was saved. The disk of the hub "+d.Name+" is full", "lynk disk clean --dry-run --on "+d.Name, false)
 		}
 		Reject(w, err, http.StatusUnprocessableEntity)
 		return

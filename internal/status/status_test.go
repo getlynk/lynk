@@ -38,6 +38,8 @@ func TestInspect(t *testing.T) {
 		{"older peer", "{}", ""},
 		{"sleeping and stopped", `{"sites":{"stopped":{"state":"failed"}},"watched":[{"name":"queue","hidden":true}],"hooks":{"build":{"hook":"old","problem":"stale"}}}`, ""},
 		{"machine", `{"machine":{"disk":100,"disk_free":2,"problems":[{"what":"disk"},{"what":"reach portable"},{"what":"Docker engine","fix":true}]},"watched":[{"name":"queue"}],"projects":{"shop":{"behind":2,"ahead":1}}}`, "disk_full service_down doctor project_conflict"},
+		{"disk", `{"machine":{"disk":100,"disk_free":2,"problems":[{"what":"disk"},{"what":"temporary folder"},{"what":"disk /data"}]},"disk":{"disks":[{"mount":"/","level":"emergency"},{"mount":"/tmp","level":"emergency"},{"mount":"/data","level":"tight"}],"growth":{"days_left":6.5}},"agents":[{"key":"disk/main/home","thread":"test","finished":true,"do":"tell"},{"key":"disk/main/tmp","thread":"test2","finished":true,"do":"tell"}]}`, "disk_full disk_tmp_full disk_regrowth disk_tight"},
+		{"temporary pressure", `{"machine":{"problems":[{"what":"disk"}]},"disk":{"disks":[{"mount":"/tmp","level":"tight"}],"growth":{"days_left":7}}}`, "disk_tight"},
 		{"hub conflict", `{"machine":{"problems":[{"what":"hub conflict"},{"what":"hub paused"}]},"move_problem":"in progress"}`, "hub_conflict"},
 		{"paused", `{"machine":{"problems":[{"what":"hub paused"}]}}`, "hub_paused"},
 		{"move", `{"move_problem":"waiting","machine":{"problems":[{"what":"hub move"}]}}`, "hub_move"},
@@ -58,6 +60,15 @@ func TestInspect(t *testing.T) {
 			for _, x := range report.Fixes {
 				if cli.Codes[x.Code] == "" || !strings.HasPrefix(x.Command, "lynk ") || (strings.Contains(x.Command, "--undo") || strings.Contains(x.Command, "--force")) && !x.Ask {
 					t.Fatal(x)
+				}
+				if tc.name == "disk" && (x.Code == "disk_full" || x.Code == "disk_tmp_full") {
+					wantKey := "disk/main/home"
+					if x.Code == "disk_tmp_full" {
+						wantKey = "disk/main/tmp"
+					}
+					if x.Key != wantKey || x.Agent != "looked" || x.Send != "lynk disk fix main" {
+						t.Fatal(x)
+					}
 				}
 				codes = append(codes, x.Code)
 			}

@@ -1,6 +1,6 @@
 // What needs a look, told so that a person knows what happened, what it means and what to do.
 // The hub finds the problems (internal/status). Its reports have the rest of the story.
-import { snapshot as s, ago, bytes, cap, due, many, thing } from './data.js';
+import { snapshot as s, ago, diskSize, cap, due, many, thing } from './data.js';
 import { esc as e } from './dom.js';
 import { icon } from './icons.js';
 import { button, follow, link, names, run, time } from './controls.js';
@@ -81,6 +81,16 @@ function reached(host, route) {
 }
 
 /* One story for each code. `to` is the page that has all of it. */
+function freeSpace(host) {
+  const m = on(host);
+  const primary = m?.disk?.disks?.[0];
+  const total = primary?.total ?? m?.facts.disk;
+  const free = primary?.free ?? m?.facts.disk_free;
+  return total && free != null ? `${diskSize(free)} of ${diskSize(total)} is free.` : '';
+}
+const previewDisk = host => run('See what can go', ['disk', 'clean', '--dry-run'], host);
+const cleanDisk = host => run('Clean up', ['disk', 'clean'], host);
+
 const stories = {
   cron_failed({ name }) {
     const x = thing('cron:' + name);
@@ -203,10 +213,33 @@ const stories = {
     text: 'It should always be on. What runs there is off or can’t be seen until it is back.',
     acts: [run('Check it', ['machine', 'doctor', host])],
   }),
-  disk_full: ({ host }) => ({
-    title: host + ' is almost full',
-    text: `Only ${bytes(on(host)?.facts.disk_free || 0)} of ${bytes(on(host)?.facts.disk || 0)} is free. Crons, sites and agents there soon fail.`,
-    acts: [run('See what can go', ['machine', 'clean', '--dry-run'], host), run('Clean up', ['machine', 'clean'], host)],
+  disk_full: ({ host, fix }) => {
+    const primary = on(host)?.disk?.disks?.[0];
+    const isHome = !primary || !fix.about?.includes(' is nearly full') || fix.about.startsWith(primary.mount + ' ');
+    return {
+      title: host + ' is almost full',
+      to: 'disk:' + host,
+      text: [sentence(fix.about), isHome ? freeSpace(host) : '', isHome ? 'Crons, sites and agents may fail.' : 'Automatic cleanup does not touch separate data disks.'].filter(Boolean).join(' '),
+      acts: isHome ? [previewDisk(host), cleanDisk(host)] : [],
+    };
+  },
+  disk_tmp_full: ({ host }) => ({
+    title: host + ': temporary folder is nearly full',
+    to: 'disk:' + host,
+    text: '/tmp is nearly full. Jobs that need temporary files may fail.',
+    acts: [previewDisk(host), cleanDisk(host)],
+  }),
+  disk_tight: ({ host, fix }) => ({
+    title: host + ' is getting low on disk space',
+    to: 'disk:' + host,
+    text: sentence(fix.about) || freeSpace(host),
+    acts: [previewDisk(host)],
+  }),
+  disk_regrowth: ({ host, fix }) => ({
+    title: host + ' is filling up quickly',
+    to: 'disk:' + host,
+    text: sentence(fix.about),
+    acts: [previewDisk(host)],
   }),
   doctor: ({ host, fix }) => ({
     title: [host, fix.what.split(' · ').slice(1).join(' · ')].filter(Boolean).join(': '),
@@ -266,10 +299,14 @@ function subject(fix) {
   const [, noun, verb, ...rest] = fix.command.split(' ');
   const i = rest.indexOf('--on');
   const name = (verb === 'watch' ? rest[1] : rest[0]?.startsWith('--') ? '' : rest[0]) || '';
+  if (noun === 'disk') {
+    const host = i >= 0 ? rest[i + 1] : name;
+    return { fix, noun, host, name: name || host };
+  }
   return { fix, noun, name, host: i >= 0 ? rest[i + 1] : noun === 'machine' ? name : '', site: noun === 'site' && thing('site:' + name) };
 }
 
-const ICONS = { cron: 'calendar-clock', hook: 'webhook', site: 'globe', runner: 'workflow', work: 'message-square', task: 'list', project: 'app-window' };
+const ICONS = { disk: 'hard-drive', cron: 'calendar-clock', hook: 'webhook', site: 'globe', runner: 'workflow', work: 'message-square', task: 'list', project: 'app-window' };
 const quiet = fix => fix.severity === 'warning';
 
 export function failureAgent(key, fix = s.fixes?.find(f => f.key === key) || s.muted?.find(f => f.key === key)) {

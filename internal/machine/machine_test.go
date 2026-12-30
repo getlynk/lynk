@@ -97,9 +97,9 @@ func TestNetworkSettings(t *testing.T) {
 		}
 		return out
 	}
-	run("", "machine", "set", "two", "--group", "sites=allow", "--always-on", "no", "--check", "copy=12", "--watch", "reports=report-*", "--label", "build=compiler", "--keep", "images")
+	run("", "machine", "set", "two", "--group", "sites=allow", "--always-on", "no", "--check", "copy=12", "--watch", "reports=report-*", "--label", "build=compiler")
 	m, _ := d.Find("two")
-	if m.AlwaysOn || m.Groups["sites"] != "allow" || m.Checks["copy"] != 12 || len(m.Watch) != 1 || len(m.Keep) != 1 || len(m.Labels) != 1 {
+	if m.AlwaysOn || m.Groups["sites"] != "allow" || m.Checks["copy"] != 12 || len(m.Watch) != 1 || len(m.Labels) != 1 {
 		t.Fatal(m)
 	}
 	if code, _ := command(t, d.Node, "", "machine", "set", "two", "--group", "madeup=allow"); code == 0 {
@@ -260,55 +260,6 @@ func TestSignedUpdate(t *testing.T) {
 		t.Fatal("missing fallback")
 	}
 }
-func TestWorktreeSafety(t *testing.T) {
-	home := t.TempDir()
-	main, tree := home+"/main", home+"/tree"
-	t.Setenv("HOME", home)
-	run := func(dir string, args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid"}, args...)...)
-		if e := cmd.Run(); e != nil {
-			t.Fatal(args, e)
-		}
-	}
-	run(home, "init", "-b", "main", main)
-	run(main, "commit", "--allow-empty", "-m", "one")
-	run(main, "update-ref", "refs/remotes/origin/main", "HEAD")
-	run(main, "worktree", "add", "-b", "topic", tree)
-	if _, ok := removable(t.Context(), tree); !ok {
-		t.Fatal("safe checkout refused")
-	}
-	os.WriteFile(tree+"/note", []byte("work"), 0600)
-	if _, ok := removable(t.Context(), tree); ok {
-		t.Fatal("uncommitted work")
-	}
-	run(tree, "add", "note")
-	run(tree, "commit", "-m", "two")
-	if _, ok := removable(t.Context(), tree); ok {
-		t.Fatal("unpushed work")
-	}
-	run(main, "update-ref", "refs/remotes/origin/topic", "topic")
-	for _, flag := range []string{"skip-worktree", "assume-unchanged"} {
-		run(tree, "update-index", "--"+flag, "note")
-		if _, ok := removable(t.Context(), tree); ok {
-			t.Fatal(flag)
-		}
-		run(tree, "update-index", "--no-"+flag, "note")
-	}
-	os.WriteFile(main+"/.git/info/exclude", []byte(".env\n"), 0600)
-	os.WriteFile(tree+"/.env", []byte("EXAMPLE=value\n"), 0600)
-	old := SavedEnv
-	defer func() { SavedEnv = old }()
-	SavedEnv = func(_ context.Context, _ *node.Node, root, name string) bool { return root == tree && name == ".env" }
-	if _, ok := removable(t.Context(), tree, &node.Node{}); !ok {
-		t.Fatal("ignored file in the vault blocked cleaning")
-	}
-	os.Remove(tree + "/.env")
-	run(main, "worktree", "lock", tree)
-	if _, ok := removable(t.Context(), tree); ok {
-		t.Fatal("locked worktree")
-	}
-}
 
 // Set the shared program before parallel tests resume so Net.Start never needs t.Setenv.
 func parallelNetwork(t *testing.T) {
@@ -441,49 +392,6 @@ func TestRetirementOutlivesAnnouncement(t *testing.T) {
 	}
 	if node.NewDaemon(n).IsHub() {
 		t.Fatal("retired hub reopened")
-	}
-}
-
-func TestCleanStoppedBuilds(t *testing.T) {
-	parallelNetwork(t)
-	w := testnet.New(t, "one")
-	n := w.Start("one", nil).Node
-	old, fresh, other := filepath.Join(n.Home, "tmp/go-build-left"), filepath.Join(n.Home, "tmp/lynk-test-1"), filepath.Join(n.Home, "tmp/letters")
-	past := time.Now().Add(-48 * time.Hour)
-	for _, dir := range []string{old, fresh, other} {
-		if e := os.MkdirAll(dir, 0700); e != nil {
-			t.Fatal(e)
-		}
-		if dir != fresh {
-			if e := os.Chtimes(dir, past, past); e != nil {
-				t.Fatal(e)
-			}
-		}
-	}
-	cache := filepath.Join(n.Home, ".cache/go-build")
-	if runtime.GOOS == "darwin" {
-		cache = filepath.Join(n.Home, "Library/Caches/go-build")
-	}
-	unused, recent, note := filepath.Join(cache, "0a/0a1-d"), filepath.Join(cache, "0a/0a2-d"), filepath.Join(cache, "trim.txt")
-	if e := os.MkdirAll(filepath.Dir(unused), 0700); e != nil {
-		t.Fatal(e)
-	}
-	past = past.Add(-time.Hour)
-	for _, file := range []string{unused, recent, note} {
-		if e := os.WriteFile(file, []byte("x"), 0600); e != nil {
-			t.Fatal(e)
-		}
-		if file != recent {
-			if e := os.Chtimes(file, past, past); e != nil {
-				t.Fatal(e)
-			}
-		}
-	}
-	_ = cleanup(t.Context(), n, false, func(string, ...any) {})
-	for dir, want := range map[string]bool{old: false, fresh: true, other: true, unused: false, recent: true, note: true} {
-		if _, e := os.Stat(dir); (e == nil) != want {
-			t.Error(dir, e)
-		}
 	}
 }
 

@@ -5,33 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/getlynk/lynk/internal/node"
 	"github.com/getlynk/lynk/internal/testnet"
 )
-
-func TestImageScope(t *testing.T) {
-	t.Parallel()
-	cut := time.Now()
-	i := imageInfo{RepoTags: []string{"example:tag"}, Created: cut.Add(-time.Hour)}
-	if i.eligible(false, cut) || !i.eligible(true, cut) {
-		t.Fatal("non-LYNK image")
-	}
-	i.Config.Labels = map[string]string{"com.docker.compose.project": "lynk-demo"}
-	if !i.eligible(false, cut) {
-		t.Fatal("owned image")
-	}
-	i.RepoTags = append(i.RepoTags, "ghcr.io/getlynk/lynk-convert:"+node.Version)
-	if i.eligible(true, cut) {
-		t.Fatal("converter")
-	}
-	i.RepoTags = nil
-	i.Config.Labels = nil
-	if !i.eligible(false, cut) {
-		t.Fatal("dangling")
-	}
-}
 
 func TestInterruptedUpdate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lynk")

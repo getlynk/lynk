@@ -1,6 +1,6 @@
 ---
 name: lynk-machines
-description: Choose a machine for heavy work, move work through T3 Code, and manage dev servers, services and containers, or get an iOS simulator.
+description: Choose a machine for heavy work, move work through T3 Code, check disk use, manage dev servers, services and containers, or get an iOS simulator.
 ---
 
 # Machines
@@ -12,6 +12,8 @@ Run `lynk admin status --json` for fixes in order of severity. Exit 3 means some
 To show the person how things stand, use the `look` tool: it draws a card.
 
 Use `lynk machine list` to see which machines answer, their versions, free memory, free disk and notes. Choose a reachable machine with the tools, disk and memory the job needs. Keep small edits here. Run long builds, installs and test suites as visible T3 tasks on a suitable server. Use a Mac for Xcode and iOS simulators.
+
+Compare free space with `lynk disk list`. Use `lynk disk show NAME` for growth and cleanup estimates. Add `--scan` for fresh sizes. Preview with `lynk disk clean --dry-run --on NAME`. Ask before confirming moderate cleanup. Use `lynk disk set NAME` for limits and exclusions, or `lynk disk fix NAME` to send an agent to inspect disk use with safety rules.
 
 Push the branch first. Use `lynk project sync` if the checkout is missing. Pass the branch, goal, constraints and checks to the destination. Run `lynk project ready` there after switching branches.
 

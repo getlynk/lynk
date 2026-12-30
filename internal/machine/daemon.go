@@ -24,7 +24,7 @@ var certificateWait = 5 * time.Second
 
 func diagnosis(ctx context.Context, n *node.Node, fix bool) checklist {
 	l := inspect(ctx, n, tailscale(ctx), fix)
-	l.add("disk", roomy(n.Home), "check lynk machine clean --dry-run", false)
+	l.add("disk", roomy(n.Home), "check lynk disk clean --dry-run", false)
 	for _, at := range otherDisks(n.Home) {
 		l.add("disk "+at, roomy(at), at+" is nearly full", false)
 	}
@@ -248,28 +248,6 @@ func Start(d *node.Daemon) {
 	})
 	d.Every("watched services", time.Minute, func(ctx context.Context) error { return watchGroups(ctx, d) })
 	d.Go(func(ctx context.Context) { watchSteps(ctx, d, &steps) })
-	d.Go(func(ctx context.Context) {
-		for {
-			now := time.Now()
-			next := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, time.Local)
-			if !next.After(now) {
-				next = next.AddDate(0, 0, 1)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Until(next)):
-			}
-			if home, _ := os.UserHomeDir(); home != d.Home {
-				continue
-			}
-			if e := cleanup(ctx, d.Node, false, func(string, ...any) {}); e != nil {
-				_ = notify.Report(ctx, d.Node, notify.Trouble{Key: "clean/" + d.Name, Title: "Cleanup needs attention on " + d.Name, Log: e.Error(), Do: "tell"})
-			} else {
-				_ = notify.Solved(ctx, d.Node, "clean/"+d.Name)
-			}
-		}
-	})
 }
 
 // watchSteps looks every hour, and every minute while something is left to do: the page shows these steps to somebody who
@@ -324,7 +302,7 @@ func watchSteps(ctx context.Context, d *node.Daemon, steps *atomic.Pointer[check
 }
 
 func urgent(v step) bool {
-	return !v.Done && (slices.Contains([]string{"lynk", "lynk-gateway", "T3 service", "Docker engine", "disk", "page certificate"}, v.Name) || v.Name == "temporary folder" || strings.HasPrefix(v.Name, "disk ") || strings.HasPrefix(v.Name, "clock with "))
+	return !v.Done && (slices.Contains([]string{"lynk", "lynk-gateway", "T3 service", "Docker engine", "page certificate"}, v.Name) || strings.HasPrefix(v.Name, "clock with "))
 }
 
 // The hub sees a continuous stream from each peer. An hourly probe alone

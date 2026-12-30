@@ -91,9 +91,9 @@ func (v *View) Take(r Row) { v.Title, v.State, v.Bad = r.Title, r.State, r.Bad }
 func lookTool() fields {
 	return fields{
 		"name":        "look",
-		"description": "See the state of this network and show it to the person: what needs a look and the machines (status), or sites, crons, hooks, servers and work. Give a name for one of them.",
+		"description": "See the state of this network and show it to the person: what needs a look and the machines (status), or sites, crons, hooks, servers, work and disks. Give a name for one of them.",
 		"inputSchema": fields{"type": "object", "required": []string{"noun"}, "additionalProperties": false, "properties": fields{
-			"noun": fields{"type": "string", "enum": []string{"status", "site", "cron", "hook", "server", "work"}},
+			"noun": fields{"type": "string", "enum": []string{"status", "site", "cron", "hook", "server", "work", "disk"}},
 			"name": fields{"type": "string", "description": "one of them. Without it, all"},
 			"log":  fields{"type": "boolean", "description": "with the end of its log"},
 		}},

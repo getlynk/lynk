@@ -52,15 +52,15 @@ const bars = host => {
     [
       'Disk',
       1 - usage.disk_free_gb / usage.disk_gb,
-      low === 'Disk almost full',
+      !!host.diskHot,
       `${usage.disk_free_gb} GB free`,
       `of ${usage.disk_gb} GB`,
     ],
   ];
 };
-const meter = (fraction, w) =>
+export const meter = (fraction, w, minimum = 2) =>
   `<span class="bar-t">
-      <i class="${w ? 'hot' : ''}" style="width:${Math.max(2, Math.min(100, fraction * 100)).toFixed(0)}%"></i>
+      <i class="${w ? 'hot' : ''}" style="width:${Math.max(minimum, Math.min(100, fraction * 100)).toFixed(2)}%"></i>
     </span>`;
 export const awake = host => (host.online ? host.flag?.[0] || 'Ready' : 'Away');
 function activity(host) {
@@ -218,6 +218,7 @@ export function drawSidebar() {
           ${nav('projects', 'app-window', 'Projects')}
           ${snapshot.machines.some(host => host.parts.simulators?.systems) ? nav('simulators', 'smartphone', 'Simulators') : ''}
           ${nav('servers', 'server', 'Servers')}
+          ${nav('disks', 'hard-drive', 'Disks')}
           ${nav('commands', 'history', 'Commands')}
         </nav>
         <div class="nav-title">Machines</div>

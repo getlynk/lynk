@@ -262,7 +262,7 @@ function editor(title, html, build, submit = 'Save', success, risky = false) {
     }
     if (!response.ok && !(response.exit === 3 && (req.argv[1] === 'domain' || hookEdit && success))) {
       status.classList.add('warn');
-      status.textContent = 'Failed';
+      status.textContent = response.exit === 3 ? 'Needs a look' : 'Failed';
       log.textContent = response.text;
       if (next.length) status.insertAdjacentHTML('beforeend', group(...next));
       status.scrollIntoView({ block: 'start' });
@@ -312,7 +312,7 @@ function start(req, label, ask = false) {
     const watch = verb === 'watch';
     const target = watch ? req.argv[3] : name;
     const x = thing(noun + ':' + target);
-    const on = watch ? req.machine : noun === 'runner' ? s.network.hub : x.on;
+    const on = watch ? req.machine : noun === 'disk' ? target : noun === 'runner' ? s.network.hub : x.on;
     const host = s.machines.find(m => m.name === on);
     const project = watch ? host?.watch?.[target]?.project : x?.project;
     const folder = ['cron', 'hook'].includes(noun) ? x.dir : '';
@@ -321,7 +321,9 @@ function start(req, label, ask = false) {
       : 'on ' + on + (folder ? ' in ' + folder : '');
     return editor(
       'Send an agent to ' + target + '?',
-      '<p>It looks into the failure and may change files ' + e(where) + '. You can follow it in T3 Code.</p>',
+      noun === 'disk'
+        ? '<p>It looks at disk use on ' + e(on) + ' without deleting files by hand. You can follow it in T3 Code.</p>'
+        : '<p>It looks into the failure and may change files ' + e(where) + '. You can follow it in T3 Code.</p>',
       () => req,
       'Send agent',
       response => {
@@ -388,7 +390,9 @@ function start(req, label, ask = false) {
     'site stop': 'Its address no longer answers until you start the site again.',
     'server stop': label === 'Turn off' ? 'What is on it stays.' : 'What runs there ends, and its address no longer answers.',
     'db reset': `${req.what} is replaced by a fresh copy. Changes made in it are lost.`,
-    'machine clean': 'Unused generated files go, and finished worktrees whose work is pushed. Active work stays.',
+    'disk clean': req.argv.includes('--tier') && req.argv.includes('moderate')
+      ? 'Removes package caches, native builds, merged or broken worktrees and, if enabled, unused tagged Docker images.'
+      : 'Unused generated files go, and finished worktrees whose work is pushed. Active work stays.',
     'db refresh': 'LYNK makes a new clean template from the source. Copies that exist keep their data.',
     'site clean': `${req.what} will be deleted for good. The data of the running site and folders of your own stay.`,
     'site backup': req.argv.includes('--rm')
@@ -412,7 +416,7 @@ function start(req, label, ask = false) {
     'hook private': `Make ${name} private?`,
     'site set': open && `Remove the password of ${name}?`,
     'site backup': !req.argv.includes('--rm') && `Back up ${name}?`,
-    'machine clean': req.machine && `Clean up ${req.machine}?`,
+    'disk clean': req.machine && `Clean up ${req.machine}?`,
     'db refresh': req.project && `Refresh the template of ${req.project}?`,
     'admin update': !req.argv.includes('--back') && `Update LYNK on ${every ? 'every machine' : req.machine || s.network.hub}?`,
   }[noun + ' ' + verb];
@@ -1288,6 +1292,32 @@ async function siteTools(panel, x, args = []) {
 }
 
 const actions = {
+  diskSettings: m => {
+    const d = m.diskSettings;
+    const number = 'type="number" min="0" placeholder="Default"';
+    editor(
+      'Disk settings · ' + m.name,
+      select('Nightly cleanup', 'auto', [['safe', 'Safe'], ['off', 'Off']], d.auto || 'safe') +
+        field('Emergency floor in GB', 'floor', d.floor_gb || '', number) +
+        field('Warn below this many GB', 'warn', d.warn_gb || '', number) +
+        field('Days to keep recent caches', 'warm', d.warm_days || '', number + ' max="90"') +
+        select('Remove unused Docker images during moderate cleanup', 'images', [['yes', 'Yes'], ['no', 'No']], m.all_images ? 'yes' : 'no') +
+        area('Keep · one item per line', 'keep', (m.keep || []).join('\n')) +
+        area('Pause cleanup · one HH:MM-HH:MM TZ per line', 'freeze', (d.freeze || []).join('\n')) +
+        area('Extra disks · one mount path per line', 'mount', (d.mounts || []).join('\n')),
+      v => order(
+        'disk', 'set', m.name,
+        '--auto', v.auto,
+        '--floor-gb', v.floor || '0',
+        '--warn-gb', v.warn || '0',
+        '--warm-days', v.warm || '0',
+        '--all-images', v.images,
+        ...list('keep', v.keep, m.keep),
+        ...list('freeze', v.freeze, d.freeze),
+        ...list('mount', v.mount, d.mounts)
+      )
+    );
+  },
   machineSettings: m => {
     const groups = Object.entries(m.watch || {});
     const now = {
@@ -1296,7 +1326,6 @@ const actions = {
       'watch-report': groups.filter(([, x]) => x.report).map(([name, x]) => name + '=' + x.report),
       check: Object.entries(m.checks || {}).map(x => x.join('=')),
       label: Object.entries(m.labels || {}).map(x => x.join('=')),
-      keep: m.keep || [],
     };
     const titles = {
       watch: 'Watch · name=service,service',
@@ -1304,7 +1333,6 @@ const actions = {
       'watch-report': 'Command that reports what is wrong · name=command',
       check: 'Check · mark=hours',
       label: 'Label · name=pattern',
-      keep: 'Keep during cleanup · one item per line',
     };
     const nameOf = x => x.split('=')[0];
     editor(
@@ -1323,7 +1351,6 @@ const actions = {
           m.name,
           ...flag('address', v.address !== m.address ? v.address : ''),
           ...Object.keys(now)
-            .filter(k => k !== 'keep')
             .flatMap(k => [
               ...lines(k, v[k]),
               ...now[k]
@@ -1331,8 +1358,7 @@ const actions = {
                 .filter(name => !v[k].split('\n').some(l => l.startsWith(name + '=')))
                 .filter(name => !k.startsWith('watch-') || kept.includes(name))
                 .flatMap(name => ['--' + k, name + '=']),
-            ]),
-          ...(v.keep.trim() ? lines('keep', v.keep) : ['--keep', ''])
+            ])
         );
       }
     );
@@ -1763,7 +1789,7 @@ document.addEventListener('click', event => {
   const action = b.dataset.action,
     value = JSON.parse(b.dataset.value);
   actions[action](
-    action === 'machineSettings'
+    ['machineSettings', 'diskSettings'].includes(action)
       ? s.machines.find(m => m.name === value)
       : ['siteSettings', 'restore'].includes(action)
         ? thing('site:' + value)

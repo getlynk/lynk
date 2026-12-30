@@ -545,7 +545,7 @@ func runSetup(c *cli.Ctx, g guide) error {
 	first, _ := n.Settings().Machine(n.Settings().Network().Hub)
 	page := "https://" + first.Host + ":8445"
 	c.Set("page", page)
-	c.Say("Nightly cleanup removes finished worktrees, old caches and eligible Docker images. Stop it with lynk machine set %s --keep all.", n.Name)
+	c.Say("Nightly cleanup removes finished worktrees, old caches and eligible Docker images. Stop it with lynk disk set %s --auto off.", n.Name)
 	if !l.done("lynk") || !l.done("lynk-gateway") || !l.done("HTTPS") {
 		c.Say("\nThe page will be at %s when the steps above are done.", page)
 		return nil
