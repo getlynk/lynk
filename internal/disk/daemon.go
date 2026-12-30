@@ -175,7 +175,7 @@ func check(ctx context.Context, d *node.Daemon) error {
 	if st.Next.IsZero() || st.Next.After(now.Add(day)) {
 		st.Next = three(now)
 	}
-	if !st.Poll.IsZero() && (now.Sub(st.Poll) > 10*time.Minute || now.Before(st.Poll)) {
+	if !st.Poll.IsZero() && (now.Sub(st.Poll) > 2*time.Hour || now.Before(st.Poll)) {
 		st.WakeAt = now
 	}
 	st.Poll = now
@@ -207,10 +207,10 @@ func check(ctx context.Context, d *node.Daemon) error {
 		}
 	}
 	if homeUrgent {
-		st.Backoff = now.Add(10 * time.Minute)
+		st.Backoff = now.Add(30 * time.Minute)
 	}
 	if tmpUrgent {
-		st.TmpBackoff = now.Add(10 * time.Minute)
+		st.TmpBackoff = now.Add(30 * time.Minute)
 	}
 	save := func() error { return node.WriteJSON(n.State("disk", "state.json"), st) }
 	_ = save()
@@ -243,8 +243,8 @@ func check(ctx context.Context, d *node.Daemon) error {
 							addWarn(w)
 						}
 						if homeUrgent && r.FreeAfter-r.FreeBefore < gb {
-							st.Backoff = now.Add(time.Hour)
-							addWarn("Cleanup freed less than 1 GB. Waiting one hour")
+							st.Backoff = now.Add(4 * time.Hour)
+							addWarn("Cleanup freed less than 1 GB. Waiting four hours")
 						}
 					}
 				}
@@ -267,8 +267,8 @@ func check(ctx context.Context, d *node.Daemon) error {
 							addWarn(w)
 						}
 						if tmpUrgent && tmpResult.FreeAfter-tmpResult.FreeBefore < 100e6 {
-							st.TmpBackoff = now.Add(time.Hour)
-							addWarn("Temporary cleanup freed less than 100 MB. Waiting one hour")
+							st.TmpBackoff = now.Add(4 * time.Hour)
+							addWarn("Temporary cleanup freed less than 100 MB. Waiting four hours")
 						}
 					}
 				}
@@ -357,5 +357,5 @@ func Start(d *node.Daemon) {
 	d.Mux.HandleFunc("GET /disk/show", func(w http.ResponseWriter, r *http.Request) {
 		node.Reply(w, report(r.Context(), d.Node, r.URL.Query().Get("scan") == "1"))
 	})
-	d.Every("disk", 5*time.Minute, func(ctx context.Context) error { return check(ctx, d) })
+	d.Every("disk", time.Hour, func(ctx context.Context) error { return check(ctx, d) })
 }
