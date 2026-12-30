@@ -303,7 +303,7 @@ func (p *page) snapshot() map[string]any {
 	looks := p.looks()
 	report := status.Inspect(f, looks, time.Now())
 	return map[string]any{
-		"fixes": report.Fixes, "next": report.Next,
+		"fixes": report.Fixes, "muted": report.Muted, "next": report.Next,
 		"runners": runners, "channels": channels, "network": n, "machines": f.Machines(), "looks": looks,
 		"groups": settings.Groups, "sites": sites, "addresses": addresses, "passwords": protected,
 		"projects": projects, "crons": crons, "descriptions": descriptions, "jobs": jobs, "rev": f.Rev, "origin": p.origin,

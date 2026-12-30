@@ -5,6 +5,8 @@ description: Choose a machine for heavy work, move work through T3 Code, and man
 
 # Machines
 
+`lynk machine watch fix NAME --on MACHINE` sends a repair agent to the last failure or returns its T3 link.
+
 Run `lynk admin status --json` for fixes in order of severity. Exit 3 means something needs attention. `next` names the command that comes next. Never run one with `ask: true` without asking the person. This also applies to `fixes`.
 
 Use `lynk machine list` to see which machines answer, their versions, free memory, free disk and notes. Choose a reachable machine with the tools, disk and memory the job needs. Keep small edits here. Run long builds, installs and test suites as visible T3 tasks on a suitable server. Use a Mac for Xcode and iOS simulators.

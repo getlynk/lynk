@@ -96,7 +96,7 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/t3` | the only place that knows T3 Code |
 | `internal/service` | background services on systemd and launchd |
 | `internal/docker` | the one way to Docker |
-| `internal/notify` | messages to a person, and agents that look into failures |
+| `internal/notify` | messages and failure agents, with T3 links and reasons in the local history and the `agents` report |
 | `internal/telemetry` | counting use, unless switched off |
 | `internal/testnet` | a network of several daemons on one computer, for tests |
 
@@ -114,7 +114,7 @@ One scale, as variables at the top of `web/style.css`. A new part uses these and
 - **A detail page** (`detail`): the way back, the name, at most two actions and `⋯` for the rest, with removing last. Then the state with its reason, the facts, the runs, the settings.
 - **States:** Running, Ready, Live, Waiting, Paused, Stopped, Done, Failed, Away, Needs a look.
 - **On or off** is a switch that acts at once. **A dialog** (`editor`) has × at the top, and Cancel and a button with its verb at the bottom.
-- **A problem** (`issues.js`) says what happened, since when, what it means and what can be done, in words and not as a command. A new code in `internal/status` gets its story there.
+- **A problem** (`issues.js`) says what happened, since when, what it means, whether an agent is working or has looked, and what can be done, in words and not as a command. A new code in `internal/status` gets its story there.
 - `index.html` lists every module as a script, not as `modulepreload`: Safari keeps preloaded files after an update and mixes old with new.
 
 ## Deliveries and work
@@ -122,7 +122,7 @@ One scale, as variables at the top of `web/style.css`. A new part uses these and
 A hook runs **at least once** for what it accepted, a work starts **at most once** by itself.
 
 - The daemon of the hook's machine stores a delivery and the sender's id in one transaction of `Data/hooks/hooks.db` before the sender hears yes. A run is counted before it starts. One that was cut off runs a second time, then never again.
-- What comes from outside is data: on standard input and in variables, never in a command line, a notice or a prompt.
+- What comes from outside is data: on standard input and in variables, never in a command line, a notice or a prompt. A hook failure sends no agent by itself. An agent sent by hand gets the command to read the log and treats it as outside information.
 - The hub reserves key and daily allowance of a work in one transaction. The machine writes a receipt before it asks T3. If nobody can tell whether the thread started, the work is `unconfirmed`, and only a person or a script that says `retry` starts another.
 
 ## Apps
@@ -158,14 +158,14 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | env (on) | `list` `set KEY` `share KEY…` `take KEY…` `keep KEY…` `local KEY…` `rm KEY…` `pull`, all with `--file` |
 | db (on) | `list` `add [NAME] [--days]` `reset [NAME]` `start` `rm [NAME]` `refresh [--from] [--to]` |
 | server (on) | `list` `show` `logs` `stop` `start` `move NAME MACHINE [--copy]` `rm` |
-| site | `publish NAME [FOLDER\|PORT\|OWNER/REPO[#REF]] [--dir PATH] [--trust] [--drop-data NAME] [--no-backup] [--on] [--dry-run] …` `list` `show` `logs` `env NAME [FILE\|-] [--ask] [--rm KEY]` `tools NAME [--allow TOOL] [--deny TOOL]` `call NAME TOOL [--data FILE\|-]` `public` `private` `keep` `set NAME [--who on\|off] [--drop-data NAME] [--no-backup] …` `rollback NAME [VERSION] [--drop-data NAME] [--no-backup]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start NAME [--drop-data NAME]` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
+| site | `publish NAME [FOLDER\|PORT\|OWNER/REPO[#REF]] [--dir PATH] [--trust] [--drop-data NAME] [--no-backup] [--on] [--dry-run] …` `list` `show` `fix NAME` `logs` `env NAME [FILE\|-] [--ask] [--rm KEY]` `tools NAME [--allow TOOL] [--deny TOOL]` `call NAME TOOL [--data FILE\|-]` `public` `private` `keep` `set NAME [--who on\|off] [--drop-data NAME] [--no-backup] …` `rollback NAME [VERSION] [--drop-data NAME] [--no-backup]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start NAME [--drop-data NAME]` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
 | artifact | `publish list show read diff get rollback rename keep asks answer rm restore` |
-| cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |
-| hook | `add NAME --readme FILE [--public] [--verify standard\|github\|url] [--only FIELD=VALUE] [--queue all\|latest] [--on] [--timeout] [--on-fail] [--secret-file] -- COMMAND` `set NAME … [--new-secret]` `public` `private` `list` `show NAME [--id]` `logs NAME [--id]` `run NAME [--id \| --data FILE --header K:V]` `stop` `start` `move NAME MACHINE [--gone]` `rm` |
+| cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `fix NAME` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |
+| hook | `add NAME --readme FILE [--public] [--verify standard\|github\|url] [--only FIELD=VALUE] [--queue all\|latest] [--on] [--timeout] [--on-fail] [--secret-file] -- COMMAND` `set NAME … [--new-secret]` `public` `private` `list` `show NAME [--id]` `fix NAME` `logs NAME [--id]` `run NAME [--id \| --data FILE --header K:V]` `stop` `start` `move NAME MACHINE [--gone]` `rm` |
 | work | `add KEY --project NAME --prompt FILE [--base REF \| --from KEY] [--model] [--on] [--isolated] [--then HOOK]` `list` `show KEY` `retry KEY` `rm KEY` |
 | task | `add NAME --prompt FILE [--kind text\|agent] [--project NAME] [--shape FILE] [--model] [--site NAME]… [--a-day N] [--timeout]` `set NAME …` `list` `show NAME [--key]` `run NAME [--key KEY] [--say TEXT] [--data FILE\|-] [--after KEY] [--wait]` `stop` `start` `rm` |
 | posthog | `add NAME --id N --key-file FILE [--region us\|eu \| --host URL]` `set` `list` `show` `query NAME [ENDPOINT] [--var K=V] [--sql FILE] [--fresh]` `rm` |
-| runner | `add NAME [--repo OWNER/NAME\|ORGANISATION] [--label] [--on] [--system linux\|mac] [--arch] [--most] [--cores] [--memory] [--dockerfile FILE] [--docker on\|off] [--public yes\|no]` `set NAME …` `list` `show` `logs NAME [--id]` `stop` `start` `rm NAME [--now]` |
+| runner | `add NAME [--repo OWNER/NAME\|ORGANISATION] [--label] [--on] [--system linux\|mac] [--arch] [--most] [--cores] [--memory] [--dockerfile FILE] [--docker on\|off] [--public yes\|no]` `set NAME …` `list` `show` `fix NAME` `logs NAME [--id]` `stop` `start` `rm NAME [--now]` |
 | machine | `setup` `join HUB` `list` `show [NAME]` `set NAME …` `watch logs|run|fix|hide|unhide NAME` `doctor [NAME] [--fix]` `clean (on) [--dry-run]` `rm NAME` |
 | phone | `send` `list` |
 | admin | `status` (machines, fixes in order of severity and up to three suggestions, exit 3 for fixes) `open` `update [--back]` `agents` `settings [FILE] [--write\|--rm]` `history` `undo REV` `notify` `telemetry [on\|off]` `hub MACHINE` `backup` `recover` `uninstall` `mcp`; hidden: `serve` `gateway` and what modules need |

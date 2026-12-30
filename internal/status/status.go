@@ -15,6 +15,7 @@ import (
 	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/notify"
 	"github.com/getlynk/lynk/internal/project"
 	"github.com/getlynk/lynk/internal/runner"
 	"github.com/getlynk/lynk/internal/service"
@@ -32,9 +33,16 @@ type Fix struct {
 	About    string `json:"about"`
 	Command  string `json:"command"`
 	Ask      bool   `json:"ask"`
+	Key      string `json:"key,omitempty"`
+	Agent    string `json:"agent,omitempty"`
+	Link     string `json:"link,omitempty"`
+	Why      string `json:"why,omitempty"`
+	At       string `json:"at,omitempty"`
+	Send     string `json:"send,omitempty"`
 }
 type Report struct {
 	Fixes []Fix
+	Muted []Fix // only on the detail page
 	Next  []cli.Next
 }
 
@@ -72,6 +80,19 @@ func run(c *cli.Ctx) error {
 				ask = " (ask first)"
 			}
 			c.Say("  %s: %s  %s%s", x.What, x.About, x.Command, ask)
+			switch x.Agent {
+			case "working":
+				c.Say("    An agent is on it  %s", x.Link)
+			case "looked":
+				at, _ := time.Parse(time.RFC3339, x.At)
+				c.Say("    An agent looked · %s  %s", at.Local().Format("2006-01-02 15:04"), strings.TrimSpace(x.Link+"  "+x.Send))
+			case "none":
+				text := "No agent was sent"
+				if x.Why != "" {
+					text += " · " + x.Why
+				}
+				c.Say("    %s · %s", text, x.Send)
+			}
 		}
 	}
 	if len(r.Next) > 0 {
@@ -83,12 +104,47 @@ func run(c *cli.Ctx) error {
 	return nil
 }
 
-func (r *Report) add(code, severity, what, about, command string, ask bool) {
+func (r *Report) add(code, severity, what, about, command string, ask bool) *Fix {
 	text := []rune(strings.Join(strings.Fields(about), " "))
 	if len(text) > 200 {
 		text = append(text[:199], '…')
 	}
-	r.Fixes = append(r.Fixes, Fix{code, severity, what, string(text), command, ask})
+	r.Fixes = append(r.Fixes, Fix{Code: code, Severity: severity, What: what, About: string(text), Command: command, Ask: ask})
+	return &r.Fixes[len(r.Fixes)-1]
+}
+func (r *Report) failure(muted bool, code, what, about, command string) *Fix {
+	if !muted {
+		return r.add(code, "error", what, about, command, false)
+	}
+	r.Muted = append(r.Muted, Fix{})
+	return &r.Muted[len(r.Muted)-1]
+}
+
+func (x *Fix) agent(l node.Look, run, key, send string) {
+	var agents notify.Told
+	if !l.Part("agents", &agents) {
+		return
+	}
+	x.Key, x.Agent, x.Send = key, "none", send
+	a := agents.Current(key)
+	if strings.HasPrefix(key, "site/") {
+		a = agents.SiteAgent(key)
+		x.Key = key[:strings.LastIndexByte(key, '/')]
+	}
+	if a == nil {
+		return
+	}
+	x.Why = a.Why
+	if a.Thread == "" {
+		return
+	}
+	x.Link, x.At, x.Agent = a.Link, a.Started.Format(time.RFC3339), "looked"
+	if !a.Finished {
+		x.Agent = "working"
+	}
+	if !a.CanFix(run) {
+		x.Send = ""
+	}
 }
 func (r *Report) suggest(command, why string) {
 	if len(r.Next) < 3 {
@@ -250,12 +306,12 @@ func (r *Report) machine(name string, l node.Look, online map[string]node.Look) 
 	var watched []machine.Watched
 	l.Part("watched", &watched)
 	for _, w := range watched {
-		if !w.OK && !w.Hidden {
+		if !w.OK {
 			var down []string
 			for _, d := range w.Down {
 				down = append(down, d.Name+" "+d.What)
 			}
-			r.add("service_down", "error", w.Name+" on "+name, cmp.Or(strings.Join(down, ", "), "watched services need attention"), "lynk machine watch logs "+w.Name+" --on "+name, false)
+			r.failure(w.Hidden, "service_down", w.Name+" on "+name, cmp.Or(strings.Join(down, ", "), "watched services need attention"), "lynk machine watch logs "+w.Name+" --on "+name).agent(l, "", "watch/"+name+"/"+w.Name, "lynk machine watch fix "+w.Name+" --on "+name)
 		}
 	}
 	var checkouts project.Projects
@@ -291,24 +347,24 @@ func (r *Report) sites(f settings.Files, online map[string]node.Look, now time.T
 		what := "Site " + s.Name
 		switch {
 		case st.Undo:
-			r.add("restore_interrupted", "critical", what, "restore interrupted. Undo replaces the restored data", "lynk site restore "+s.Name+" --undo", true)
+			r.add("restore_interrupted", "critical", what, "restore interrupted. Undo replaces the restored data", "lynk site restore "+s.Name+" --undo", true).agent(online[s.On], "", "site/"+s.Name+"/journal", "lynk site fix "+s.Name)
 			continue
 		case st.DiskError:
-			r.add("site_disk", "critical", what, "data could not be read", show, false)
+			r.add("site_disk", "critical", what, "data could not be read", show, false).agent(online[s.On], "", "site/"+s.Name+"/disk", "lynk site fix "+s.Name)
 			continue
 		case st.State == "waiting" && strings.Contains(st.Text, "switch"):
-			r.add("site_move", "error", what, "waiting for a switch to finish", show, false)
+			r.add("site_move", "error", what, "waiting for a switch to finish", show, false).agent(online[s.On], "", "site/"+s.Name+"/journal", "lynk site fix "+s.Name)
 			continue
 		case !s.Stopped.IsZero() || !s.Until.IsZero() && !s.Until.After(now):
 			continue
 		case slices.Contains([]string{"failed", "unhealthy", "waiting"}, st.State):
-			r.add("site_problem", "error", what, cmp.Or(st.Text, st.State), show, false)
+			r.add("site_problem", "error", what, cmp.Or(st.Text, st.State), show, false).agent(online[s.On], "", "site/"+s.Name+"/health", "lynk site fix "+s.Name)
 		}
 		if slices.ContainsFunc(st.Keys, func(k site.KeyNeed) bool { return k.Need == "required" && !k.Set }) {
 			r.add("keys_missing", "warning", what, "needs keys before the next version can start", show, false)
 		}
 		if !st.Cert.IsZero() && st.Cert.Before(now.Add(10*24*time.Hour)) {
-			r.add("certificate", "error", what, "certificate expires "+st.Cert.Format(time.DateOnly), show, false)
+			r.add("certificate", "error", what, "certificate expires "+st.Cert.Format(time.DateOnly), show, false).agent(online[s.On], "", "site/"+s.Name+"/certificate", "lynk site fix "+s.Name)
 		}
 		if s.Backup == nil || s.Backup.To == "" {
 			if len(s.Data) > 0 {
@@ -321,23 +377,34 @@ func (r *Report) sites(f settings.Files, online map[string]node.Look, now time.T
 		}
 		overdue := !st.NextBackup.IsZero() && st.NextBackup.Before(now.Add(-time.Minute)) && st.NextBackup.After(st.LastBackup)
 		if st.BackupFailed || overdue {
-			r.add("site_backup", "error", what, "backup failed or overdue", "lynk site backup "+s.Name, true)
+			r.add("site_backup", "error", what, "backup failed or overdue", "lynk site backup "+s.Name, true).agent(online[s.On], "", "site/"+s.Name+"/backup", "lynk site fix "+s.Name)
 		}
 	}
 }
 
 func (r *Report) jobs(f settings.Files, online map[string]node.Look, now time.Time) {
+	var runs []runner.Run
+	for _, l := range online {
+		var t runner.Told
+		l.Part("runners", &t)
+		runs = append(runs, t.Runs...)
+	}
+
 	for name, l := range online {
 		var crons cron.Told
 		l.Part("crons", &crons)
 		for id, x := range crons {
 			c, e := f.Cron(id)
-			if e != nil || c.Paused || c.On != name {
+			if e != nil || c.On != name {
 				continue
 			}
 			if x.Problem != "" || len(x.Last) > 0 && x.Last[0].Exit != 0 {
-				r.add("cron_failed", "error", "Cron "+id, cmp.Or(x.Problem, "last run failed"), "lynk cron show "+id, false)
-			} else if x.Running == nil && !x.Next.IsZero() && x.Next.Before(now.Add(-time.Minute)) {
+				var run string
+				if len(x.Last) > 0 && x.Last[0].Exit != 0 {
+					run = x.Last[0].ID
+				}
+				r.failure(c.Paused, "cron_failed", "Cron "+id, cmp.Or(x.Problem, "last run failed"), "lynk cron show "+id).agent(l, run, "cron/"+id, "lynk cron fix "+id)
+			} else if !c.Paused && x.Running == nil && !x.Next.IsZero() && x.Next.Before(now.Add(-time.Minute)) {
 				r.add("cron_missed", "warning", "Cron "+id, "scheduled run is overdue", "lynk cron show "+id, false)
 			}
 		}
@@ -345,11 +412,15 @@ func (r *Report) jobs(f settings.Files, online map[string]node.Look, now time.Ti
 		l.Part("hooks", &hooks)
 		for id, x := range hooks {
 			h, e := f.Hook(id)
-			if e != nil || h.Paused || h.On != name || x.Hook != "" && x.Hook != h.ID {
+			if e != nil || h.On != name || x.Hook != "" && x.Hook != h.ID {
 				continue
 			}
 			if x.Problem != "" || len(x.Last) > 0 && x.Last[0].Exit != 0 {
-				r.add("hook_failed", "error", "Hook "+id, cmp.Or(x.Problem, "last delivery failed"), "lynk hook show "+id, false)
+				var run string
+				if len(x.Last) > 0 && x.Last[0].Exit != 0 {
+					run = x.Last[0].ID
+				}
+				r.failure(h.Paused, "hook_failed", "Hook "+id, cmp.Or(x.Problem, "last delivery failed"), "lynk hook show "+id).agent(l, run, "hook/"+id, "lynk hook fix "+id)
 			}
 		}
 		var runners runner.Told
@@ -361,7 +432,7 @@ func (r *Report) jobs(f settings.Files, online map[string]node.Look, now time.Ti
 			}
 			told[id] = true
 			if def, e := f.Runner(id); e == nil && !def.Paused {
-				r.add("runner_problem", "error", "Runner "+id, cmp.Or(why, "last job failed"), "lynk runner show "+id, false)
+				r.add("runner_problem", "error", "Runner "+id, cmp.Or(why, "last job failed"), "lynk runner show "+id, false).agent(online[f.Network().Hub], runner.LastFailure(runs, id), "runner/"+id, "lynk runner fix "+id)
 			}
 		}
 		for id, x := range runners.States {

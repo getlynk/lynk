@@ -124,6 +124,9 @@ func TestProjectReport(t *testing.T) {
 		}
 		return groups[0]
 	}
+	if trouble(d.Node, Watched{Name: "farm"}, "tell").Project != dir {
+		t.Fatal("missing project folder")
+	}
 	say(`[]`)
 	look()
 	say(`[{"name":"plums","what":"stopped by its own check","since":"2026-12-01T10:00:00Z"}]`)

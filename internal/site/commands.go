@@ -23,6 +23,8 @@ import (
 	"github.com/getlynk/lynk/internal/cron"
 	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/notify"
+	"github.com/getlynk/lynk/internal/project"
 	"github.com/getlynk/lynk/internal/settings"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -55,6 +57,7 @@ func Commands() []cli.Command {
 	add("show", "explain a site", name)
 	add("tools", "review the lookups this app offers", name, opt("--allow", "TOOL", "allow the current description and input").Several(), opt("--deny", "TOOL", "remove a lookup").Several(), opt("--expect", "HASH", "allow only the declaration shown by tools --json"))
 	add("call", "run a read-only lookup", name, cli.Word("tool", "TOOL", "allowed lookup"), opt("--data", "FILE|-", "JSON object, default {}"))
+	add("fix", "send an agent to the last failure", name)
 	add("logs", "show recent logs", name, cli.Word("service", "SERVICE", "").Maybe(), num("--lines", "lines to show").Or("80"))
 	add("env", "list, set or remove keys", name, cli.Word("file", "FILE|-", "").Maybe().Several(), yes("--ask", "enter missing values without echo"), opt("--on", "MACHINE", "before the first publish"), opt("--rm", "KEY", "remove a key").Several())
 	add("public", "make a site public", name, pass, host)
@@ -396,6 +399,8 @@ type response struct {
 	Text   string
 }
 
+func siteShow(name string) string { return "lynk site show " + name + " and lynk site logs " + name }
+
 func run(c *cli.Ctx, verb string) error {
 	if verb == "env" {
 		for _, arg := range append(append(slices.Clone(c.All("file")), c.All("--rm")...), c.Text("name"), c.Text("--on")) {
@@ -416,7 +421,7 @@ func run(c *cli.Ctx, verb string) error {
 	f, err := c.Node.Newest(c)
 	reading := verb == "list" || verb == "show"
 	if err != nil {
-		if !reading && verb != "logs" && !c.Has("--undo") {
+		if !reading && verb != "logs" && verb != "fix" && !c.Has("--undo") {
 			return err
 		}
 		f = c.Node.Settings()
@@ -429,6 +434,35 @@ func run(c *cli.Ctx, verb string) error {
 		}
 	}
 	s, err := Get(f, name)
+	if verb == "fix" {
+		if err != nil {
+			return err
+		}
+		if s.On != c.Node.Name {
+			return c.Remote(s.On, "site", "fix", name)
+		}
+		looks, err := c.Node.Looks(c)
+		if err != nil {
+			return err
+		}
+		var sites Told
+		looks[s.On].Part("sites", &sites)
+		st := sites[name]
+		overdue := !st.NextBackup.IsZero() && st.NextBackup.Before(time.Now().Add(-time.Minute)) && st.NextBackup.After(st.LastBackup)
+		expiring := !st.Cert.IsZero() && st.Cert.Before(time.Now().Add(10*24*time.Hour))
+		if !slices.Contains([]string{"failed", "unhealthy", "waiting"}, st.State) && !st.DiskError && !st.Undo && !st.BackupFailed && !overdue && !expiring {
+			return errors.New("nothing is failing")
+		}
+		kind := "health"
+		if st.State == "failed" {
+			kind = "publish"
+		}
+		var dir string
+		if s.Project != "" {
+			dir, _ = project.Folder(c.Node, s.Project)
+		}
+		return notify.FixCommand(c, notify.Trouble{Project: dir, Key: "site/" + name + "/" + kind, Title: "Site " + name + " needs attention", Show: siteShow(name)})
+	}
 	if verb == "clean" || (verb == "restore" && c.Has("--undo") && (err != nil || c.Has("--on"))) {
 		on := c.Text("--on")
 		if on == "" {

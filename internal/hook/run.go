@@ -190,7 +190,11 @@ func run(c *cli.Ctx) error {
 		if err != nil {
 			return errors.Join(errStopped, err, lock.Truncate(1), lock.Sync())
 		}
-		if tell {
+		if r.Exit == 0 {
+			if err := notify.Solved(c, n, "hook/"+current.Name); err != nil {
+				c.Note("%s", err)
+			}
+		} else if tell {
 			if err := notify.Send(context.WithoutCancel(c), n, failure(current.Name, r)); err != nil {
 				c.Note("%s", err)
 			}

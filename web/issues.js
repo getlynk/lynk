@@ -114,7 +114,6 @@ const stories = {
       proof: lastWords(last),
       acts: [
         button('Show output', 'output', ['hook', name, last.id]),
-        button('What arrived', 'delivery', [name, last.id]),
         run('Repeat', ['hook', 'run', name, '--id', last.id]),
       ],
     };
@@ -125,10 +124,9 @@ const stories = {
     return {
       title: down.length === 1 ? `${down[0].name.replace(/\.service$/, '')} is down` : `${down.length || 'Some'} parts of ${name} are down`,
       when: since(down.map(d => d.since).sort()[0]),
-      text: `${name} runs on ${host}. An agent can look for the cause and repair it.`,
+      text: `${name} runs on ${host}.`,
       list: down.map(d => [d.name.replace(/\.service$/, ''), [stopped(d.what), d.detail].filter(Boolean).join(': '), since(d.since)]),
       acts: [
-        run('Start an agent', ['machine', 'watch', 'fix', name], host),
         run('Show logs', ['machine', 'watch', 'logs', name], host),
         run('Mute', ['machine', 'watch', 'hide', name], host),
       ],
@@ -156,7 +154,7 @@ const stories = {
         w.status === 'unconfirmed'
           ? [sentence(w.problem), 'Check T3 Code first. The agent may be at work already.'].filter(Boolean).join(' ')
           : sentence(w.problem) || (w.status === 'waiting' ? 'The agent has a question. Answer it in its thread.' : 'Open the thread to see how far the agent got.'),
-      acts: [link(w.link, 'Open thread') || button('Show attempts', 'attempts', w.key), w.status === 'waiting' ? '' : run('Retry', ['work', 'retry', name])],
+      acts: [link(w.link, 'Open in T3') || button('Show attempts', 'attempts', w.key), w.status === 'waiting' ? '' : run('Retry', ['work', 'retry', name])],
     };
   },
   task_problem({ name }) {
@@ -165,7 +163,7 @@ const stories = {
       title: name + (last.status === 'question' ? ' has a question' : last.status === 'failed' ? ' gave no answer' : ' may not have started'),
       when: since(last.made),
       text: [sentence(last.problem) || 'The app that asked is still without a result.', { failed: '', question: 'Answer it in its thread.' }[last.status] ?? 'Check T3 Code first. The agent may be at work already.'].filter(Boolean).join(' '),
-      acts: [link(last.link, 'Open thread')],
+      acts: [link(last.link, 'Open in T3')],
     };
   },
   site_disk: ({ name, site }) => ({
@@ -274,6 +272,26 @@ function subject(fix) {
 const ICONS = { cron: 'calendar-clock', hook: 'webhook', site: 'globe', runner: 'workflow', work: 'message-square', task: 'list', project: 'app-window' };
 const quiet = fix => fix.severity === 'warning';
 
+export function failureAgent(key, fix = s.fixes?.find(f => f.key === key) || s.muted?.find(f => f.key === key)) {
+  if (!key || !fix?.agent) return;
+  const [noun, name, group] = key.split('/');
+  let act = link(fix.link, 'Open in T3');
+  if (fix.send) {
+    const argv = noun === 'watch' ? ['machine', 'watch', 'fix', group] : [noun, 'fix', name];
+    act += run('Send an agent', argv, noun === 'watch' ? name : undefined);
+  }
+  if (fix.agent === 'none') return { title: 'No agent was sent', why: sentence(fix.why), act };
+  let title = fix.agent === 'working' ? 'An agent is on it' : 'An agent looked · ' + time(fix.at);
+  if (noun === 'cron' && fix.agent === 'looked') {
+    const x = thing('cron:' + name);
+    const runs = x?.state.last || [];
+    const a = on(x?.on)?.parts.agents?.find(a => a.key === key && !a.solved);
+    if (a?.run && runs[0]?.exit && runs[0].id !== a.run)
+      title = 'An agent looked at an earlier failure · ' + time(runs.find(r => r.id === a.run)?.start || a.since);
+  }
+  return { title, why: '', act };
+}
+
 function issue(fix) {
   const about = subject(fix);
   const { noun, name, host } = about;
@@ -282,6 +300,14 @@ function issue(fix) {
     text: sentence(fix.about),
     acts: [follow(fix, {}, 'Look into it') || `<code>${e(fix.command)}</code>`],
   };
+  const agent = fix.agent && failureAgent(fix.key, fix);
+  if (agent) {
+    story.agent = [agent.title, agent.why].filter(Boolean).join(' · ');
+    const acts = story.acts ||= [];
+    if (fix.agent !== 'none') acts.unshift(agent.act);
+    else if (fix.code === 'service_down') acts.splice(1, 0, agent.act);
+    else acts.push(agent.act);
+  }
   const id = noun + ':' + name;
   return { key: fix.code + ' ' + fix.what, icon: ICONS[noun] || (on(host)?.always === false ? 'laptop' : 'server'), quiet: quiet(fix), to: thing(id) ? id : on(host)?.id, ...story };
 }
@@ -327,6 +353,7 @@ export const issueMarkup = x => `<article class="issue ${x.quiet ? 'quiet' : ''}
               .join('')}</ul>`
           : ''
       }
+      ${x.agent ? `<small>${e(x.agent)}</small>` : ''}
       ${x.acts?.some(Boolean) ? `<div class="tools">${x.acts.join('')}</div>` : ''}
     </div>
   </article>`;

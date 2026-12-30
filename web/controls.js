@@ -307,6 +307,29 @@ function editor(title, html, build, submit = 'Save', success, risky = false) {
 
 function start(req, label, ask = false) {
   const [noun, verb, name] = req.argv;
+  if (verb === 'fix' || (verb === 'watch' && name === 'fix')) {
+    const watch = verb === 'watch';
+    const target = watch ? req.argv[3] : name;
+    const x = thing(noun + ':' + target);
+    const on = watch ? req.machine : noun === 'runner' ? s.network.hub : x.on;
+    const host = s.machines.find(m => m.name === on);
+    const project = watch ? host?.watch?.[target]?.project : x?.project;
+    const folder = ['cron', 'hook'].includes(noun) ? x.dir : '';
+    const where = project
+      ? 'in a new worktree of ' + project + ' on ' + on
+      : 'on ' + on + (folder ? ' in ' + folder : '');
+    return editor(
+      'Send an agent to ' + target + '?',
+      '<p>It looks into the failure and may change files ' + e(where) + '. You can follow it in T3 Code.</p>',
+      () => req,
+      'Send agent',
+      response => {
+        const [title, url] = response.out.trim().split('\n');
+        box(title, '<p>Follow it or talk to it in T3 Code.</p>' + group(link(url, 'Open in T3')));
+      },
+      true
+    );
+  }
   const addressChange = noun === 'hook' && ['public', 'private'].includes(verb);
   if (noun === 'site' && verb === 'rm' && !req.argv.includes('--gone'))
     return editor(
@@ -643,8 +666,8 @@ function cron(name, duplicate = false) {
         'On failure',
         'failure',
         [
-          ['tell', 'Notify me'],
-          ['fix', 'Start an agent'],
+          ['tell', 'Let an agent explain it'],
+          ['fix', 'Let an agent fix it'],
           ['nothing', 'Do nothing'],
         ],
         x.on_fail
@@ -1443,7 +1466,7 @@ const actions = {
           attempts.map(a => line(
             'Attempt ' + a.attempt + ' · ' + a.status,
             [time(a.made), a.machine, a.problem, a.dir, a.commit].filter(Boolean),
-            link(a.link, 'Open thread')
+            link(a.link, 'Open in T3')
           )).join('')
         );
       }

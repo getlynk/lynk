@@ -5,6 +5,8 @@ description: Run GitHub Actions jobs of a repository on the user's own machines,
 
 # GitHub Actions on LYNK machines
 
+`lynk runner fix NAME` sends a repair agent to the last failure or returns its T3 link.
+
 A runner says which jobs come here: those of one repository, or of all repositories of an organisation, that ask for its label. A machine with room starts a fresh runner for each job. Nothing runs in between.
 
 ```sh

@@ -85,7 +85,16 @@ async function walk(browser, width) {
     await shot('empty');
     await page.goto(url);
     await page.locator('h1').waitFor();
+    await page.getByText('An agent is on it', { exact: true }).waitFor();
+    await page.getByText(/An agent looked ·/).waitFor();
+    await page.getByText('No agent was sent', { exact: true }).first().waitFor();
     await shot('home');
+    await click('orchard-monthly-production-report-01 failed');
+    await page.getByText(/An agent looked ·/).waitFor();
+    await page.getByRole('link', { name: 'Open in T3' }).waitFor();
+    assert.equal(await page.locator('.run [hidden] a').getAttribute('href'), 't3-thread://v2/hub/monthly');
+    await page.getByRole('button', { name: 'Send an agent', exact: true }).waitFor();
+    await shot('failed-cron');
     await nav('Hooks');
     await shot('hooks');
     await resource('deploy-orchard');
@@ -197,7 +206,7 @@ async function walk(browser, width) {
     await nav('Tasks');
     await shot('tasks');
     await resource('draft-reply');
-    await page.locator('a[href="t3-thread://v2/hub/draft"]').waitFor();
+    await page.locator('a[href="t3-thread://v2/hub/draft"]').filter({ hasText: 'Open in T3' }).waitFor();
     await shot('task-detail');
     await click('Try it out');
     await field('data').fill('An order for apples');
@@ -212,7 +221,7 @@ async function walk(browser, width) {
     await shot('work');
     await page.locator('[data-go="work:harvest/check-42"]').click();
     await page.getByText('worktrees/harvest').waitFor();
-    await page.locator('a[href="t3-thread://v2/hub/harvest"]').waitFor();
+    await page.locator('a[href="t3-thread://v2/hub/harvest"]').filter({ hasText: 'Open in T3' }).waitFor();
     await shot('work-detail');
     await more('Show attempts');
     await page.locator('#edit').getByText('Attempt 1 · completed').waitFor();
@@ -267,9 +276,19 @@ async function walk(browser, width) {
     await page.getByText('Stopped by its own check: two sources differ').waitFor();
     await click('2 parts of reports are down');
     await page.getByText('Stopped by its own check').scrollIntoViewIfNeeded();
-    for (const name of ['Start an agent', 'Mute', 'Run again'])
+    for (const name of ['Send an agent', 'Mute', 'Run again'])
       await page.getByRole('button', { name, exact: true }).waitFor();
+    if (process.env.PAGE_SHOTS) await page.locator('.toast.on').waitFor({ state: 'detached' });
     await shot('watched');
+    await click('Send an agent');
+    await page.getByRole('heading', { name: 'Send an agent to reports?' }).waitFor();
+    assert(await page.locator('#edit [data-cancel]').evaluate(el => el === document.activeElement));
+    await shot('agent-confirm');
+    await submit('Send agent');
+    await page.locator('#edit').getByText('An agent is on it').waitFor();
+    assert.equal(await page.locator('#edit').getByRole('link', { name: 'Open in T3' }).getAttribute('href'), 't3-thread://v2/studio/reports');
+    await shot('agent-sent');
+    await close();
     await nav('hub');
     await shot('machine');
     const heading = page.locator('main h1').first();

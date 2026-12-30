@@ -19,6 +19,8 @@ Or **Create a cron** on the page, which shows the next runs while you type the s
 
 You get one message, not one per run. After it worked again, the next failure is a new message. With `--on-fail tell` (normal) an agent reads the output and the readme and tells you what is wrong. `fix` lets it repair the cause. `nothing` only shows it on the page. `lynk admin notify` sets where messages go (T3 Code, ntfy, a webhook) and which agent looks, or switches agents off.
 
+Use `lynk cron show NAME` to see the T3 link or why no agent started. `lynk cron fix NAME` sends an agent to the last failure or returns the existing link. If the agent has finished, you can send another after an explanation or a newer failure. Follow up in T3 Code.
+
 ## See and change
 
 ```sh

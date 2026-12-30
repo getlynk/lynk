@@ -42,7 +42,9 @@ Docker images older than 14 days are eligible only if dangling or labelled by LY
 
 **Watching.** The page and your phone tell when a disk fills up, a service stops, a certificate runs out, a cron fails or a machine that should be on is gone. 
 
-To have LYNK watch services it did not start: `lynk machine set NAME --watch "shop=shop-*"`. A message comes when something was down for over an hour, at most one a day for each group, and it names everything. The page shows each failure with its log. From there you can run it again, start an agent in the project (`--watch-project shop=PROJECT`) or hide it until something else fails. `--watch-protect shop=yes` keeps LYNK from ever stopping these services.
+To have LYNK watch services it did not start: `lynk machine set NAME --watch "shop=shop-*"`. A message comes when something was down for over an hour, at most one a day for each group, and it names everything. The page shows each failure with its log. From there you can run it again, send an agent (`lynk machine watch fix shop --on NAME`, with the project set by `--watch-project shop=PROJECT`) or hide it until something else fails. `--watch-protect shop=yes` keeps LYNK from ever stopping these services.
+
+The page and `lynk admin status` show the T3 link or why no agent started. Each machine starts up to three agents automatically in ten minutes. Others wait. A manual request skips the wait. While an agent works, follow its link. Once it finishes, you can send another if it only explained the failure or a later run failed. If a repair times out at startup, check T3 before sending another agent.
 
 **A project can say itself what is wrong**, where the system sees nothing: `--watch-report "shop=./scripts/wrong.sh"`. LYNK runs the command in the project every ten minutes. It prints a JSON list, empty when all is well:
 

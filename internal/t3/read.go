@@ -200,3 +200,20 @@ func ProjectBusy(ctx context.Context, n *node.Node, dir string) (bool, error) {
 		func(r *sql.Rows) error { busy = true; return nil }, dir)
 	return busy, err
 }
+
+// InProject reports whether T3 can start a thread in dir.
+func InProject(ctx context.Context, n *node.Node, dir string) (bool, error) {
+	if !filepath.IsAbs(dir) {
+		return false, nil
+	}
+	list, _, err := projects(ctx, n)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range list {
+		if rel, err := filepath.Rel(p.Dir, dir); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}

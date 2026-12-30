@@ -291,7 +291,7 @@ func (j *job) report(ctx context.Context, kind string, err error) {
 		notify.Solved(ctx, j.Node, key)
 		return
 	}
-	reportTrouble(ctx, j.Node, notify.Trouble{Key: key, Title: j.name + " " + kind, Log: err.Error(), Do: "tell"})
+	reportTrouble(ctx, j.Node, notify.Trouble{Key: key, Title: j.name + " " + kind, Show: siteShow(j.name), Log: err.Error(), Do: "tell"})
 }
 func (j *job) run(ctx context.Context, q request, r io.Reader) (ans response, err error) {
 	if q.Action == "copies" {

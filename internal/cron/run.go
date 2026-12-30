@@ -87,8 +87,11 @@ func (j job) report(ctx context.Context, r Run) error {
 	if r.Exit == 0 {
 		return notify.Solved(ctx, j.n, key)
 	}
+	return notify.Report(ctx, j.n, j.trouble(r))
+}
+func (j job) trouble(r Run) notify.Trouble {
 	dir, _ := Folder(j.n, j.Project, j.Dir)
-	return notify.Report(ctx, j.n, notify.Trouble{Key: key, Title: j.Name + " failed on " + j.n.Name, Project: dir, Do: j.OnFail, Readme: j.Readme, Log: fmt.Sprintf("Exit %d. %s\n%s", r.Exit, r.Why, r.Tail)})
+	return notify.Trouble{Key: "cron/" + j.Name, Run: r.ID, Title: j.Name + " failed on " + j.n.Name, Project: dir, Do: j.OnFail, Readme: j.Readme, Log: fmt.Sprintf("Exit %d. %s\n%s", r.Exit, r.Why, r.Tail)}
 }
 
 // A surviving runner owns the file lock across daemon restarts. Only an

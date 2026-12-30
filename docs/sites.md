@@ -10,7 +10,7 @@ lynk site publish preview 3000                 # what listens on port 3000 here
 
 LYNK detects what the folder is, sends it to the machine that will run it, builds and starts it there, waits until it answers, and only then lets visitors in. If the new version does not answer, the old one stays. Publishing again under the same name is an update.
 
-The page shows all of it for each site: the route from the address to the container, the steps of the last publish, the containers, logs, versions, keys, storage, and the files LYNK generated.
+The page shows all of it for each site: the route from the address to the container, the steps of the last publish, the containers, logs, versions, keys, storage, and the files LYNK generated. For a failure, `lynk site fix NAME` sends an agent on the site machine or returns its T3 link.
 
 ## Publish from Git
 

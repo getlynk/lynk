@@ -211,7 +211,7 @@ func (b *boss) keep(ctx context.Context, r settings.Runner) {
 			bad = time.Now()
 		}
 		if time.Since(bad) > 15*time.Minute {
-			_ = notify.Report(ctx, b.d.Node, notify.Trouble{Key: key, Title: "The runner " + r.Name + " takes no jobs", Log: text, Do: "tell"})
+			_ = notify.Report(ctx, b.d.Node, notify.Trouble{Key: key, Title: "The runner " + r.Name + " takes no jobs", Show: "lynk runner show " + r.Name, Log: text, Do: "tell"})
 		}
 		select {
 		case <-ctx.Done():
@@ -309,7 +309,6 @@ func (e notPrivate) Error() string {
 // heard writes down which jobs began and ended.
 func (b *boss) heard(r settings.Runner, n news) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	s := b.state(r.Name)
 	s.Listening, s.Problem = true, ""
 	for _, j := range n.Started {
@@ -333,6 +332,10 @@ func (b *boss) heard(r settings.Runner, n news) {
 	}
 	if len(n.Started)+len(n.Finished) > 0 {
 		b.save()
+	}
+	b.mu.Unlock()
+	if len(n.Started) > 0 {
+		_ = notify.Solved(b.ctx, b.d.Node, "runner/"+r.Name)
 	}
 }
 

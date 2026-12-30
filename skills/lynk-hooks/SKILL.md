@@ -5,6 +5,8 @@ description: Run a command when a webhook arrives (GitHub, PostHog, Stripe and o
 
 # Hooks, work and PostHog
 
+`lynk hook fix NAME` sends a repair agent to the last failure or returns its T3 link. Hook failures never start one automatically.
+
 By the clock: use a cron. When something arrives: use a hook.
 
 ```sh

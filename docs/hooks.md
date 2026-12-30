@@ -64,7 +64,7 @@ branch=$(jq -r .ref)
 
 ## When it goes wrong
 
-You get a message, one an hour at most, with the name, the run and the exit code. No agent looks at it, because the output can hold text from outside. A failed command is not repeated by itself:
+You get a message, one an hour at most, with the name, the run and the exit code. Only `lynk hook fix NAME` sends an agent. It gets the command to read the log and treats the output as outside information. Follow the link to T3 Code. A failed command is not repeated by itself:
 
 ```sh
 lynk hook show redeploy-shop             # state, refusals, the last 30 runs

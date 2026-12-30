@@ -54,4 +54,4 @@ lynk runner stop app         # new jobs wait at GitHub, up to a day. start goes 
 lynk runner rm app
 ```
 
-If GitHub can't be reached or refuses for a quarter of an hour, you get one message.
+If GitHub can't be reached or refuses for a quarter of an hour, you get one message. Use `lynk runner fix NAME` to send an agent on the hub or get its T3 link.

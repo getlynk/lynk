@@ -201,6 +201,7 @@ func watchGroups(ctx context.Context, d *node.Daemon) error {
 	quiet := hidden(d.Node)
 	for _, w := range list {
 		m := memory[w.Name]
+		previous := len(m.Told) > 0
 		news, solved := m.tell(time.Now(), quiet[w.Name])
 		if still := slices.DeleteFunc(slices.Clone(quiet[w.Name]), func(k string) bool { return m.Since[k].IsZero() }); len(still) < len(quiet[w.Name]) {
 			quiet[w.Name] = still
@@ -208,14 +209,11 @@ func watchGroups(ctx context.Context, d *node.Daemon) error {
 		}
 		memory[w.Name] = m
 		t := trouble(d.Node, w, "tell")
-		if news || solved {
+		if w.OK || solved || news && previous {
 			e = errors.Join(e, notify.Solved(ctx, d.Node, t.Key))
 		}
 		if news {
 			e = errors.Join(e, notify.Report(ctx, d.Node, t))
-		}
-		if w.OK {
-			e = errors.Join(e, notify.Solved(ctx, d.Node, t.Key+"/fix"))
 		}
 	}
 	return errors.Join(e, node.WriteJSON(path, memory), d.Tell("watched", list))
@@ -248,7 +246,13 @@ func trouble(n *node.Node, w Watched, action string) notify.Trouble {
 		}
 		text = strings.Join(parts, "\n")
 	}
-	return notify.Trouble{Key: "watch/" + n.Name + "/" + w.Name, Title: w.Name + " needs attention on " + n.Name, Project: n.Me().Watch[w.Name].Project, Log: text, Do: action}
+	var dir string
+	if project := n.Me().Watch[w.Name].Project; project != "" && ProjectFolder != nil {
+		if path, err := ProjectFolder(n, project); err == nil {
+			dir = path
+		}
+	}
+	return notify.Trouble{Key: "watch/" + n.Name + "/" + w.Name, Title: w.Name + " needs attention on " + n.Name, Project: dir, Log: text, Do: action}
 }
 
 func watchCommand(c *cli.Ctx) error {
@@ -283,9 +287,7 @@ func watchCommand(c *cli.Ctx) error {
 		}
 		for _, w := range groups {
 			if w.Name == name && !w.OK {
-				t := trouble(n, w, "fix")
-				t.Key += "/fix"
-				return notify.Report(c, n, t)
+				return notify.FixCommand(c, trouble(n, w, "fix"))
 			}
 		}
 		return errors.New("nothing is failing")

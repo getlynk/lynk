@@ -3,7 +3,7 @@ import { awake, tile, usageMeters } from './pages.js';
 import { section, pageHeading, card, asks, nothing, overflow } from './parts.js';
 import { esc as e, toast, trouble, copyBox } from './dom.js';
 import { icon } from './icons.js';
-import { badDisk, hubCopy, issues, issueMarkup, failure, lasted, lastWords, stopped } from './issues.js';
+import { badDisk, hubCopy, issues, issueMarkup, failureAgent, failure, lasted, lastWords, stopped } from './issues.js';
 import { button, run, execute, line, group, time, files, route, address, markdown, words, link } from './controls.js';
 
 const join = list => list.join('');
@@ -118,6 +118,10 @@ const detail = (type, x, main = '', rest = []) =>
   head(x.name, main + (rest.some(Boolean) ? overflow(...rest.filter(Boolean)) : ''));
 const status = (state, text = '', warn = false) =>
   `<p class="status"><b class="${warn ? 'warn' : ''}">${e(state)}</b>${text ? `<span>${e(text)}</span>` : ''}</p>`;
+const agentLine = x => {
+  const agent = failureAgent(x.type + '/' + x.name);
+  return agent ? line(agent.title, agent.why || [], agent.act) : '';
+};
 const toggle = (label, on, onArgv, offArgv) =>
   `<button type="button" class="sw" role="switch" aria-checked="${!!on}" aria-label="${e(label)}" data-toggle="${e(JSON.stringify({ on: onArgv, off: offArgv }))}"></button>`;
 const runRow = (outputArgs, state, bad, meta, more = '', end = '', actions = '') => {
@@ -430,29 +434,27 @@ function machinePage(m) {
   const watchedSection = section(
     'Watched services',
     join(
-      m.watched.flatMap(w => [
-        line(
-          w.name,
-          needs(w),
-          w.ok
-            ? ''
-            : run('Start an agent', ['machine', 'watch', 'fix', w.name], m.name) +
-                (w.hidden
-                  ? run('Unmute', ['machine', 'watch', 'unhide', w.name], m.name)
-                  : run('Mute', ['machine', 'watch', 'hide', w.name], m.name))
-        ),
-        ...(w.down || []).map(v =>
-          line(
-            v.name,
-            [stopped(v.what), v.detail, 'Since ' + time(v.since)].filter(Boolean).join(' · '),
-            v.service
-              ? run('Logs', ['machine', 'watch', 'logs', v.name], m.name) +
-                  run('Run again', ['machine', 'watch', 'run', v.name], m.name)
-              : '',
-            true
-          )
-        ),
-      ])
+      m.watched.flatMap(w => {
+        const agent = !w.ok && failureAgent('watch/' + m.name + '/' + w.name);
+        const state = agent && [agent.title, agent.why].filter(Boolean).join(' · ');
+        const mute = w.hidden
+          ? run('Unmute', ['machine', 'watch', 'unhide', w.name], m.name)
+          : run('Mute', ['machine', 'watch', 'hide', w.name], m.name);
+        return [
+          line(w.name, [needs(w), state].filter(Boolean), w.ok ? '' : (agent?.act || '') + mute),
+          ...(w.down || []).map(v =>
+            line(
+              v.name,
+              [stopped(v.what), v.detail, 'Since ' + time(v.since)].filter(Boolean).join(' · '),
+              v.service
+                ? run('Logs', ['machine', 'watch', 'logs', v.name], m.name) +
+                    run('Run again', ['machine', 'watch', 'run', v.name], m.name)
+                : '',
+              true
+            )
+          ),
+        ];
+      })
     )
   );
   const mainActions =
@@ -566,6 +568,7 @@ function runnerPage(x) {
       )
     ) +
     state +
+    agentLine(x) +
     facts({
       Repository: x.repo,
       Machines: x.on?.join(', ') || 'Any machine with room',
@@ -653,6 +656,7 @@ function cronPage(x) {
       )
     ) +
     state +
+    agentLine(x) +
     facts({
       Schedule: words(x.when),
       'Next run': x.paused ? 'Paused' : x.state.next ? time(x.state.next) : '',
@@ -671,7 +675,11 @@ function cronPage(x) {
             const bad = !!r.end && st === 'Failed';
             const dur = r.duration ? lasted(r.duration) : '';
             const meta = [time(r.start), dur, bad ? reason(r) : ''].filter(Boolean).join(' · ');
-            return runRow(['cron', x.name, r.id], st, bad, meta, bad ? lastWords(r) : r.tail || '', r.by ? cap(r.by) : '');
+            const agent = owner(x.on)?.parts.agents?.find(a => a.key === 'cron/' + x.name && a.run === r.id);
+            return runRow(
+              ['cron', x.name, r.id], st, bad, meta, bad ? lastWords(r) : r.tail || '', r.by ? cap(r.by) : '',
+              agent?.link ? overflow(link(agent.link, 'Open in T3')) : ''
+            );
           })
       ) || line('No runs yet', 'Output will appear here.')
     ) +
@@ -682,7 +690,7 @@ function cronPage(x) {
       facts({
         'Time limit': x.timeout,
         'Missed runs': x.missed === 'run' ? 'Run once when back' : 'Skip',
-        'On failure': { nothing: 'Do nothing', fix: 'Start an agent' }[x.on_fail] || 'Notify me',
+        'On failure': { nothing: 'Do nothing', fix: 'Let an agent fix it' }[x.on_fail] || 'Let an agent explain it',
       })
     )
   );
@@ -741,6 +749,7 @@ function hookPage(x) {
       )
     ) +
     state +
+    agentLine(x) +
     facts({
       Address: url,
       Access: hookAccess(x),
@@ -817,7 +826,7 @@ function taskPage(x) {
         recent.map(r => {
           const st = workState(r);
           const bad = ['failed', 'unconfirmed'].includes(r.status);
-          return `<div class="entry"><div><b class="${bad ? 'warn' : ''}">${e(st)}</b><small>${e([r.key, r.site || r.by, r.machine, time(r.made)].filter(Boolean).join(' · '))}</small>${r.problem ? `<small class="warn">${e(r.problem)}</small>` : ''}</div>${r.link ? group(link(r.link, 'Open thread')) : ''}</div>`;
+          return `<div class="entry"><div><b class="${bad ? 'warn' : ''}">${e(st)}</b><small>${e([r.key, r.site || r.by, r.machine, time(r.made)].filter(Boolean).join(' · '))}</small>${r.problem ? `<small class="warn">${e(r.problem)}</small>` : ''}</div>${r.link ? group(link(r.link, 'Open in T3')) : ''}</div>`;
         })
       ) || line('No recent requests', 'Try the task or ask from an app.')
     ) +
@@ -845,7 +854,7 @@ function workPage(w) {
     detail(
       'work',
       w,
-      openLink(w.link, 'Open thread'),
+      openLink(w.link, 'Open in T3'),
       restMenu([button('Show attempts', 'attempts', w.key), run('Retry', ['work', 'retry', w.key])], [remove('work', w)])
     ) +
     status(workState(w), why, bad) +
@@ -969,6 +978,7 @@ function sitePage(x) {
       )
     ) +
     stateLine +
+    agentLine(x) +
     facts({
       Address: address(x),
       Access: access(x),

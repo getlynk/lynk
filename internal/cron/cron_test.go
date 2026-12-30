@@ -3,6 +3,7 @@ package cron
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -436,5 +437,61 @@ func TestUndoPause(t *testing.T) {
 	w.Stop("one")
 	if err = undoPause(t.Context(), d.Node, paused, c, "one", cause); !strings.Contains(err.Error(), "lynk cron start batch") {
 		t.Fatal(err)
+	}
+}
+
+func TestFix(t *testing.T) {
+	d := testnet.New(t, "one").Start("one", nil)
+	_, err := d.Node.Save(t.Context(), "one", "daily", func(settings.Files) (map[string]string, error) {
+		return map[string]string{"crons/daily.yaml": settings.Encode(settings.Cron{On: "one", When: "0 9 * * *", Command: "echo ok"}), "crons/daily.md": guide}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LYNK_HOME", d.Home)
+	t.Chdir(d.Home)
+	call := func(want int, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if code := cli.Commands(Commands()).Main(t.Context(), append([]string{"cron"}, args...), nil, &out, &out); code != want {
+			t.Fatal(code, out.String())
+		}
+		return out.String()
+	}
+	// Only the recorded outcome matters.
+	path := d.State("crons", "daily", "history.json")
+	if err := node.WriteJSON(path, history{Last: []Run{{ID: "good"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(call(1, "fix", "daily"), "the last run worked") {
+		t.Fatal("accepted good run")
+	}
+	if err := node.WriteJSON(path, history{Last: []Run{{ID: "bad", Exit: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(d.Home, ".t3/bin/t3")
+	if err := node.WriteFile(bin, []byte("#!/bin/sh\necho '{\"threadId\":\"abc\",\"link\":\"t3-thread://test\"}'\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(d.Home, ".t3/userdata")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "statev2.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE projection_projects(project_id,title,workspace_root,scripts_json,auto_pull,deleted_at)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO projection_projects VALUES ('a','Daily',?,'[]',0,NULL)", d.Home); err != nil {
+		t.Fatal(err)
+	}
+	if out := call(0, "fix", "daily"); !strings.Contains(out, "t3-thread://test") {
+		t.Fatal(out)
 	}
 }

@@ -5,6 +5,8 @@ description: Publish, inspect, move, back up or restore a website, app, Compose 
 
 # Sites
 
+`lynk site fix NAME` sends a repair agent to the last failure or returns its T3 link.
+
 Use a site for a website or a program. Use an artifact for a single page, report or file to read.
 
 ```sh

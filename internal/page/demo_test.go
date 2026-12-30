@@ -26,6 +26,7 @@ import (
 	"github.com/getlynk/lynk/internal/hook"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/notify"
 	"github.com/getlynk/lynk/internal/project"
 	"github.com/getlynk/lynk/internal/runner"
 	"github.com/getlynk/lynk/internal/settings"
@@ -133,7 +134,7 @@ func demoData(p *page, setup bool) *demo {
 			break
 		}
 		f["machines/"+name+".yaml"] = settings.Encode(settings.Machine{Name: name, Address: fmt.Sprintf("100.64.0.%d", i+1), Host: name + ".example.test", T3: name, AlwaysOn: i == 0, About: "Use for builds and tests."})
-		facts := machine.Facts{System: "Linux", Model: "Mini PC", Processor: "Example 7", Cores: 8, Arch: "amd64", Memory: 16 << 30, MemFree: 10 << 30, Disk: 256 << 30, DiskFree: 85 << 30, Busy: 0.22, Since: now.Add(-time.Hour), T3: t3.Status{Running: !setup}, Groups: map[string]machine.Fits{}, Tools: map[string]machine.Tool{"Git": {OK: true, Version: "2.48"}}, Threads: []t3.Running{{Title: "Check the orchard reports", Since: now}}, Programs: []machine.Program{{Name: "Editor", Memory: 1 << 30}}}
+		facts := machine.Facts{System: "Linux", Model: "Mini PC", Processor: "Example 7", Cores: 8, Arch: "amd64", Memory: 16 << 30, MemFree: 10 << 30, Disk: 256 << 30, DiskFree: 85 << 30, Busy: 0.22, Since: now.Add(-time.Hour), T3: t3.Status{Running: !setup}, Groups: map[string]machine.Fits{}, Tools: map[string]machine.Tool{"Git": {OK: true, Version: "2.48"}}, Threads: []t3.Running{{ID: "runner", Title: "Check the orchard reports", Since: now}}, Programs: []machine.Program{{Name: "Editor", Memory: 1 << 30}}}
 		for _, group := range settings.Groups {
 			facts.Groups[group] = machine.Fits{Can: true, Use: i == 0, Set: "auto", Why: "tools ready and always on"}
 		}
@@ -150,12 +151,17 @@ func demoData(p *page, setup bool) *demo {
 		}
 		if !setup {
 			add("watched", groups)
+			add("agents", notify.Told{})
 		}
 		if i == 0 {
 			add("servers", project.Servers{Running: []project.Server{{Name: "orchard", Kind: "dev", Command: "go run .", Ports: []int{3030}, Can: []string{"stop", "move", "logs"}}}})
 			add("projects", project.Projects{"orchard": {Dir: "code/orchard", Branch: "main", Ahead: 2}, "greenhouse": {Dir: "code/greenhouse", Branch: "main", Ahead: 1, Behind: 53, Changed: 2}})
 			add("env", project.Env{"orchard": {Shared: 3, Missing: []string{"REGION"}}})
 			add("databases", project.Databases{"orchard": {{Name: "lynk_named_spring_copy", Size: 12 << 20, From: now}, {Name: "lynk_tree_test", For: "/demo/worktrees/harvest", Dir: "worktrees/harvest", From: now}, {Name: "lynk_base", From: now}}})
+			add("agents", notify.Told{
+				{Key: "runner/phone", Do: "tell", Started: now, Thread: "runner", Link: "t3-thread://v2/hub/runner"},
+				{Key: "cron/orchard-monthly-production-report-01", Run: "failed", Do: "tell", Finished: true, Started: now.Add(-4 * time.Hour), Thread: "monthly", Link: "t3-thread://v2/hub/monthly"},
+			})
 			add("crons", cron.Told{
 				"daily-report":                         {Next: now.Add(time.Hour), Last: []cron.Run{{ID: "last", Start: now.Add(-time.Hour), End: now, By: "schedule"}}},
 				"orchard-monthly-production-report-01": {Next: now.Add(20 * time.Hour), Last: []cron.Run{{ID: "failed", Start: now.Add(-4 * time.Hour), End: now.Add(-4 * time.Hour), Duration: 51 * time.Second, Exit: 1, By: "schedule", Tail: "Reading 14 orchards\nconnect weather.example.test: connection refused\nexit status 1"}}},
@@ -252,6 +258,11 @@ func (d *demo) command(ctx context.Context, m string, c node.Call, in io.Reader,
 	n := f.Network()
 	jsonOut := func(v any) { json.NewEncoder(out).Encode(v) }
 	switch a[0] + " " + a[1] {
+	case "machine watch":
+		if name == "fix" {
+			fmt.Fprintln(out, "An agent is on it\nt3-thread://v2/studio/reports")
+			return 0, nil
+		}
 	case "task add", "task set", "task start", "task stop", "task rm":
 		x, _ := f.Task(name)
 		base := "tasks/" + name

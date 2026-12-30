@@ -98,10 +98,10 @@ func Commands() []cli.Command {
 		{Noun: "cron", Verb: "list", Summary: "show all crons and their last results", Run: show},
 		{Noun: "cron", Verb: "show", Summary: "show a cron, its readme and recent and upcoming runs", Args: []cli.Arg{cli.Name}, Run: show},
 		{Noun: "admin", Verb: "cron-run", Hidden: true, Args: []cli.Arg{cli.Name}, Run: run},
-		{Noun: "admin", Verb: "cron-local", Hidden: true, Args: []cli.Arg{cli.Name, cli.Word("action", "ACTION", "").Among("logs", "run"), cli.Option("--id", "ID", "run id")}, Run: local},
+		{Noun: "admin", Verb: "cron-local", Hidden: true, Args: []cli.Arg{cli.Name, cli.Word("action", "ACTION", "").Among("logs", "run", "fix"), cli.Option("--id", "ID", "run id")}, Run: local},
 	}
 	for _, item := range []struct{ verb, summary string }{
-		{"run", "run now and stream the output"}, {"logs", "read output from the latest run or --id ID"},
+		{"fix", "send an agent to the last failure"}, {"run", "run now and stream the output"}, {"logs", "read output from the latest run or --id ID"},
 		{"stop", "pause future runs"}, {"start", "resume on the next scheduled date"}, {"move", "move to another machine"}, {"rm", "remove a cron and keep its history"},
 	} {
 		args := []cli.Arg{cli.Name}
@@ -115,7 +115,7 @@ func Commands() []cli.Command {
 			args = append(args, cli.Option("--id", "ID", "run from cron show"))
 		}
 		list = append(list, cli.Command{Noun: "cron", Verb: item.verb, Summary: item.summary, Args: args, Run: func(c *cli.Ctx) error {
-			if item.verb == "run" || item.verb == "logs" {
+			if item.verb == "fix" || item.verb == "run" || item.verb == "logs" {
 				return route(c, item.verb)
 			}
 			return edit(c, item.verb)
@@ -393,6 +393,20 @@ func show(c *cli.Ctx) error {
 		c.Set("state", s)
 		c.Set("away", !ok || look.Away)
 		c.Say("%s\n%s\n%s", status, settings.Encode(def), def.Readme)
+		var agents notify.Told
+		if look.Part("agents", &agents) {
+			if a := agents.Current("cron/" + def.Name); a != nil {
+				c.Set("agent", a)
+				if a.Thread != "" {
+					c.Say("Agent: %s", a.Link)
+				} else {
+					c.Say("No agent was sent. %s", a.Why)
+				}
+			} else if len(s.Last) > 0 && s.Last[0].Exit != 0 {
+				c.Set("agent", nil)
+				c.Say("No agent was sent")
+			}
+		}
 		if err := upcoming(c, def, f); err != nil {
 			return err
 		}
@@ -436,10 +450,19 @@ func local(c *cli.Ctx) error {
 
 func perform(c *cli.Ctx, def settings.Cron, action string) error {
 	j := job{c.Node, def}
-	if action == "logs" {
+	if action == "logs" || action == "fix" {
 		var h history
 		if err := read(j.path("history.json"), &h); err != nil {
 			return err
+		}
+		if action == "fix" {
+			if len(h.Last) == 0 {
+				return errors.New("no runs yet")
+			}
+			if h.Last[0].Exit == 0 {
+				return errors.New("the last run worked")
+			}
+			return notify.FixCommand(c, j.trouble(h.Last[0]))
 		}
 		id := c.Text("--id")
 		if id == "" {

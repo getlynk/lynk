@@ -43,6 +43,11 @@ insert into orchestration_v2_projection_runs values ('1','running','2026-01-02T0
 func TestRead(t *testing.T) {
 	n, db := fixture(t)
 	ctx := t.Context()
+	for dir, want := range map[string]bool{"/shop": true, "/shop/src": true, "/shopping": false} {
+		if got, err := InProject(ctx, n, dir); err != nil || got != want {
+			t.Fatal(dir, got, err)
+		}
+	}
 	if r, e := Threads(ctx, n); e != nil || len(r) != 1 || r[0].ID != "1" || r[0].Dir != "/tree" {
 		t.Fatal(r, e)
 	}

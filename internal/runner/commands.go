@@ -15,6 +15,7 @@ import (
 	"github.com/getlynk/lynk/internal/docker"
 	"github.com/getlynk/lynk/internal/machine"
 	"github.com/getlynk/lynk/internal/node"
+	"github.com/getlynk/lynk/internal/notify"
 	"github.com/getlynk/lynk/internal/project"
 	"github.com/getlynk/lynk/internal/settings"
 )
@@ -39,6 +40,7 @@ func Commands() []cli.Command {
 		{Noun: "runner", Verb: "set", Summary: "change any part of a runner", Args: append([]cli.Arg{cli.Name}, options...), Run: change("set")},
 		{Noun: "runner", Verb: "list", Summary: "show all runners and what they do now", Run: list},
 		{Noun: "runner", Verb: "show", Summary: "show a runner, its jobs and which machines can take them", Args: []cli.Arg{cli.Name}, Run: show},
+		{Noun: "runner", Verb: "fix", Summary: "send an agent to the last failure", Args: []cli.Arg{cli.Name}, Run: fix},
 		{Noun: "runner", Verb: "logs", Summary: "read what the latest run printed. The steps of a job are on GitHub", Args: []cli.Arg{cli.Name, cli.Option("--id", "ID", "run from runner show")}, Run: logs},
 		{Noun: "runner", Verb: "stop", Summary: "take no new jobs. They wait at GitHub", Args: []cli.Arg{cli.Name}, Run: change("stop")},
 		{Noun: "runner", Verb: "start", Summary: "take jobs again", Args: []cli.Arg{cli.Name}, Run: change("start")},
@@ -334,6 +336,38 @@ func show(c *cli.Ctx) error {
 	c.Set("ready", ready)
 	c.Set("next_job", why)
 	return nil
+}
+
+// LastFailure identifies the same run on the page and in the command.
+func LastFailure(runs []Run, name string) string {
+	var last Run
+	for _, r := range runs {
+		if r.Runner == name && (r.State == "failed" || r.Problem != "") && (last.ID == "" || r.Since.After(last.Since)) {
+			last = r
+		}
+	}
+	return last.ID
+}
+
+func fix(c *cli.Ctx) error {
+	name := c.Text("name")
+	f := c.Node.Settings()
+	if _, err := f.Runner(name); err != nil {
+		return err
+	}
+	if hub := f.Network().Hub; hub != c.Node.Name {
+		return c.Remote(hub, "runner", "fix", name)
+	}
+	states, runs, _, err := told(c, c.Node)
+	if err != nil {
+		return err
+	}
+	t := notify.Trouble{Key: "runner/" + name, Title: "Runner " + name + " needs attention", Show: "lynk runner show " + name}
+	t.Run = LastFailure(runs, name)
+	if states[name].Problem == "" && t.Run == "" {
+		return errors.New("nothing is failing")
+	}
+	return notify.FixCommand(c, t)
 }
 
 func logs(c *cli.Ctx) error {

@@ -5,6 +5,8 @@ description: Schedule a command on a LYNK machine, inspect its runs, handle fail
 
 # Scheduled commands
 
+`lynk cron fix NAME` sends a repair agent to the last failure or returns its T3 link.
+
 Run from the project folder. Push the code first and check that the target has the program and its inputs. LYNK chooses a machine unless you give `--on MACHINE`.
 
 ## Let a script decide

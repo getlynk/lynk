@@ -133,6 +133,7 @@ func Commands() []cli.Command {
 		{Noun: "hook", Verb: "private", Summary: "accept requests from the tailnet only", Args: []cli.Arg{cli.Name}, Run: change("private")},
 		{Noun: "hook", Verb: "list", Summary: "show hooks, addresses and queues", Run: show},
 		{Noun: "hook", Verb: "show", Summary: "show the hook and recent runs, or a delivery with --id", Args: []cli.Arg{cli.Name, id}, Run: show},
+		{Noun: "hook", Verb: "fix", Summary: "send an agent to the last failure", Args: []cli.Arg{cli.Name}, Run: fix},
 		{Noun: "hook", Verb: "logs", Summary: "show output from the latest run or --id ID", Args: []cli.Arg{cli.Name, id}, Run: func(c *cli.Ctx) error { return manual(c, true) }},
 		{Noun: "hook", Verb: "run", Summary: "queue a delivery without checking proof or filters and follow its output", Args: []cli.Arg{cli.Name, id, cli.Option("--data", "FILE", "body, - for stdin"), cli.Option("--header", "K:V", "header to pass to the command").Several()}, Run: func(c *cli.Ctx) error { return manual(c, false) }},
 		{Noun: "hook", Verb: "stop", Summary: "take nothing more and run nothing more. What waits stays", Args: []cli.Arg{cli.Name}, Run: change("stop")},
@@ -709,6 +710,34 @@ func getDelivery(c *cli.Ctx, h settings.Hook) (Delivery, error) {
 	var d Delivery
 	err := c.Node.JSON(c, h.On, "POST", "/hook/read", readRequest{Hook: h.ID, ID: c.Text("--id"), Payload: true}, &d)
 	return d, err
+}
+
+func fix(c *cli.Ctx) error {
+	h, err := c.Node.Settings().Hook(c.Text("name"))
+	if err != nil {
+		return err
+	}
+	if h.On != c.Node.Name {
+		return c.Remote(h.On, "hook", "fix", h.Name)
+	}
+	q, err := openQueue(c.Node)
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+	s, err := q.state(h.ID)
+	if err != nil {
+		return err
+	}
+	if len(s.Last) == 0 {
+		return errors.New("no runs yet")
+	}
+	r := s.Last[0]
+	if r.Exit == 0 {
+		return errors.New("the last run worked")
+	}
+	dir, _ := cron.Folder(c.Node, h.Project, h.Dir)
+	return notify.FixCommand(c, notify.Trouble{Key: "hook/" + h.Name, Run: r.ID, Title: "Hook " + h.Name + " failed", Project: dir, Readme: h.Readme, Show: "lynk hook logs " + h.Name + " --id " + r.ID})
 }
 
 func manual(c *cli.Ctx, logs bool) error {
