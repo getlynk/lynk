@@ -274,7 +274,8 @@ func TestDue(t *testing.T) {
 		{"pressure", State{}, false, 31, "tight", false, true},
 		{"freeze", State{Freeze: []string{"23:00-10:00 UTC"}}, true, 80, "emergency", false, false},
 		{"pressure backoff", State{Next: missed, Backoff: now.Add(time.Hour)}, true, 100, "tight", true, false},
-		{"far future next", State{Next: now.Add(30 * day)}, true, 100, "fine", true, false},
+		{"fresh install", State{}, true, 100, "fine", false, false},
+		{"far future next", State{Next: now.Add(30 * day)}, true, 100, "fine", false, false},
 		{"busy", State{Busy: true}, true, 80, "fine", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -283,6 +284,13 @@ func TestDue(t *testing.T) {
 				t.Fatal(night, urgent)
 			}
 		})
+	}
+	wantNext := time.Date(2026, 1, 8, 3, 0, 0, 0, time.UTC)
+	if got := nextThree(now); !got.Equal(wantNext) {
+		t.Fatalf("nextThree(%v) = %v, want %v", now, got, wantNext)
+	}
+	if night, _, _ := Due(State{Next: wantNext}, wantNext.Add(time.Minute), true, 100, "fine"); !night {
+		t.Fatal("expected nightly run after scheduled 03:00")
 	}
 }
 func TestGrowth(t *testing.T) {
