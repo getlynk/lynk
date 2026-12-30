@@ -347,7 +347,7 @@ func TestTidy(t *testing.T) {
 	watched = ""
 	look := s.exists
 	s.exists = func(ctx context.Context) (map[string]bool, error) { // meanwhile somebody keeps it
-		if _, err := s.keep("watched", func(time.Time) time.Time { return time.Now().Add(time.Hour) }); err != nil {
+		if _, err := s.keep("watched", func(h *Held) { h.Until = time.Now().Add(time.Hour) }); err != nil {
 			t.Error(err)
 		}
 		return look(ctx)
@@ -366,25 +366,26 @@ func TestTidy(t *testing.T) {
 		t.Fatal(err, r.names())
 	}
 
-	// It goes soon after its thread is finished. One that somebody wanted after that stays.
-	for _, thread := range []string{"works", "just finished", "finished", "kept"} {
+	// It goes soon after its thread is finished. One that somebody wanted after that stays, and one that somebody kept.
+	for _, thread := range []string{"works", "just finished", "finished", "wanted", "kept"} {
 		if _, err := s.make(t.Context(), Ask{Name: thread, Hours: 1, Thread: Thread{ID: thread}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
-	over["just finished"], over["finished"], over["kept"] = ago(time.Minute), ago(time.Hour), ago(time.Hour)
+	over["just finished"], over["finished"], over["wanted"], over["kept"] = ago(time.Minute), ago(time.Hour), ago(time.Hour), ago(time.Hour)
 	if err := s.change(func(all []Held) []Held {
 		for i, h := range all {
-			if h.Name != "kept" {
+			if h.Name != "wanted" {
 				all[i].Asked = ago(2 * time.Hour)
 			}
+			all[i].Kept = h.Name == "kept"
 		}
 		return all
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.tidy(t.Context()); err != nil || !slices.Equal(r.names(), []string{"Somebody's own", "just finished", "kept", "new", "works"}) {
+	if err := s.tidy(t.Context()); err != nil || !slices.Equal(r.names(), []string{"Somebody's own", "just finished", "kept", "new", "wanted", "works"}) {
 		t.Fatal(err, r.names())
 	}
 }

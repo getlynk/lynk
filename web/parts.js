@@ -30,7 +30,7 @@ const ICON = {
 
 export const symbol = id => {
   const item = thing(id);
-  return ICON[item.type] || (item.type === 'server' ? ICON[item.kind] || 'server' : undefined);
+  return ICON[item.type] || (item.type === 'server' ? 'server' : undefined);
 };
 const thumb = id =>
   thing(id).picture
@@ -123,7 +123,7 @@ export const tabs = (k, items) =>
   `<div class="tabs">
       ${items.map(x => `<button class="tab" data-tab="${x}" aria-pressed="${ui.tab[k] === x}">${x}</button>`).join('')}
       <i></i>
-      ${(ui.tab[k] === 'Trash' ? [] : [
+      ${(ui.tab[k] === 'Trash' || !ui.view[k] ? [] : [
         ['grid', 'layout-grid', 'Previews'],
         ['list', 'list', 'List'],
       ])

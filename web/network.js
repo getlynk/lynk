@@ -1,9 +1,10 @@
 import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, many, newsFor, cap } from './data.js';
 import { awake, tile, usageMeters } from './pages.js';
-import { section, pageHeading, card, asks, nothing, overflow } from './parts.js';
+import { section, pageHeading, card, asks, nothing, overflow, tabs } from './parts.js';
 import { esc as e, toast, trouble, copyBox } from './dom.js';
 import { icon } from './icons.js';
 import { badDisk, hubCopy, issues, issueMarkup, failureAgent, failure, lasted, lastWords, stopped } from './issues.js';
+import { simulators } from './simulators.js';
 import { button, run, execute, line, group, time, files, route, address, markdown, words, link } from './controls.js';
 
 const join = list => list.join('');
@@ -13,7 +14,7 @@ const owner = name => s.machines.find(m => m.name === name);
 const away = name => (owner(name)?.online ? '' : ' · Away');
 const opens = (attrs, title, more, end = '', bad = false) =>
   `<button class="resource" ${attrs}><span><b>${e(title)}</b><small>${e(more)}</small></span><span class="end ${bad ? 'warn' : ''} ${end.length > 14 ? 'long' : ''}">${e(end)}</span>${icon('chevron-right')}</button>`;
-const row = (id, ...rest) => opens(`data-go="${e(id)}" data-k="${e(id)}"`, ...rest);
+export const row = (id, ...rest) => opens(`data-go="${e(id)}" data-k="${e(id)}"`, ...rest);
 const empty = nothing;
 const create = (label, action) => button(label, action, '', 'btn k');
 const alone = what =>
@@ -92,27 +93,39 @@ const runnerState = x => {
 const runnerRows = items =>
   join(items.map(x => row('runner:' + x.name, x.name, x.repo + ' · runs-on: ' + x.label, runnerState(x), /^(Needs|Failed)/.test(runnerState(x)))));
 const items = type => idsOf(type).map(thing);
-const servers = () =>
-  join(
-    items('server').map(x =>
-      row(
-        `server:${x.machine}:${x.name}`,
-        x.name,
-        [x.machine, x.kind, x.held && x.held.thread?.title, ...(x.ports || []), !x.stopped && x.memory && bytes(x.memory)].filter(Boolean).join(' · '),
-        !owner(x.machine)?.online ? 'Away' : x.stopped ? 'Stopped' : 'Running'
-      )
-    )
+// Apps of the computer, and what comes with a site or a project: nobody looks for them among the servers.
+const beside = x =>
+  /^(com\.apple|application)\./.test(x.name) ||
+  x.name.startsWith('lynk-db-') ||
+  s.sites.some(site => x.project === 'lynk-' + site.name) ||
+  (x.kind === 'dev' && !x.project && /^\/(Users|home)\/[^/]+(\/\.t3\/device\/.*)?$/.test(x.dir));
+const shortName = x => x.name.replace(/\.service$/, '').replace(/^application\.(.+?)(\.\d+)+$/, '$1');
+const serverRow = x => {
+  const ports = (x.ports || []).filter(p => !x.name.endsWith('-' + p));
+  return row(
+    `server:${x.machine}:${x.name}`,
+    shortName(x),
+    [x.machine, !x.name.includes(x.project) && x.project, ports.length && `Port${ports[1] ? 's' : ''} ${ports.join(', ')}`, !x.stopped && x.memory && bytes(x.memory)].filter(Boolean).join(' · '),
+    !owner(x.machine)?.online ? 'Away' : x.stopped ? 'Stopped' : 'Running'
   );
-const waiting = () =>
-  join(
-    (machine('machine:' + s.network.hub)?.parts.simulators?.waiting || []).map(w =>
-      line(
-        w.name,
-        [w.machine ? 'Starts on ' + w.machine : 'Waits for a Mac', w.device || 'simulator', w.thread?.title, !w.machine && w.why].filter(Boolean).join(' · '),
-        w.machine ? '' : run('Stop waiting', ['simulator', 'rm', w.name], s.network.hub)
-      )
-    )
+};
+function servers() {
+  const all = items('server').sort((a, b) => (a.project || a.name).localeCompare(b.project || b.name) || a.name.localeCompare(b.name));
+  const on = s.machines.map(m => m.name).filter(name => all.some(x => x.machine === name));
+  if (!on.includes(ui.tab.servers)) ui.tab.servers = 'All';
+  const here = all.filter(x => ui.tab.servers === 'All' || x.machine === ui.tab.servers);
+  const main = here.filter(x => !beside(x));
+  const rest = here.filter(beside);
+  const kinds = [['Dev servers', 'dev'], ['Services', 'service'], ['Containers', 'container']];
+  return (
+    head('Servers') +
+    (on.length > 1 ? tabs('servers', ['All', ...on]) : '') +
+    join(kinds.map(([title, kind]) => section(title, join(main.filter(x => x.kind === kind && !x.stopped).map(serverRow))))) +
+    section('Stopped', join(main.filter(x => x.stopped).map(serverRow))) +
+    (rest.length ? `<details data-k="beside"><summary>Apps, databases and parts of sites (${rest.length})</summary>${join(rest.map(serverRow))}</details>` : '') +
+    (here.length ? '' : empty('server', 'No servers', 'Servers appear here when they start.'))
   );
+}
 const move = (x, look) => button('Move', 'move', { type: x.type, name: x.name, machine: x.on || x.machine }, look);
 const openLink = (url, label = 'Open') => link(url, label).replace('class="sb"', 'class="btn"');
 const restMenu = (normal, destructive = []) => {
@@ -1210,18 +1223,12 @@ function serverPage(x) {
   const act = (v, look) =>
     v === 'move'
       ? move(x, look)
-      : v === 'open'
-        ? `<a class="${look || 'sb'}" href="/simulator/?${e(new URLSearchParams({ on: x.machine, name: x.name }))}">Open</a>`
       : run(v === 'rm' ? 'Remove' : cap(v), ['server', v, x.name], x.machine, undefined, look);
   const can = x.can || [];
-  const mainVerb = ['start', 'open', 'logs'].find(v => can.includes(v)) || '';
+  const mainVerb = ['start', 'logs'].find(v => can.includes(v)) || '';
   const last = ['stop', 'rm'];
   const normal = can.filter(v => v !== mainVerb && !last.includes(v)).map(v => act(v));
   const destructive = last.filter(v => can.includes(v)).map(v => act(v));
-  if (x.held) {
-    normal.push(link(x.held.thread?.link, 'Open its thread'), run('Keep 4 more hours', ['simulator', 'keep', x.name, '--hours', '4'], x.machine));
-    destructive.push(run('Remove', ['simulator', 'rm', x.name], x.machine));
-  }
   const state = !owner(x.machine)?.online
     ? status('Away', x.machine + ' does not answer.', true)
     : x.stopped
@@ -1236,9 +1243,6 @@ function serverPage(x) {
       Memory: x.memory ? bytes(x.memory) : '',
       Ports: x.ports?.join(', '),
       Folder: x.dir,
-      Device: x.held && x.held.device + ', iOS ' + x.held.system,
-      For: x.held && (x.held.thread?.title || x.held.by),
-      Until: x.held && time(x.held.until),
     }) +
     section('Command', `<pre>${e(x.command)}</pre>` + (x.note ? `<p class="sub">${e(x.note)}</p>` : ''))
   );
@@ -1251,9 +1255,8 @@ const pages = {
     head('Projects', create('Add a project', 'project')) +
     join(items('project').map(x => row('project:' + x.name, x.name, x.repo, brokenOn(x.name) ? 'Needs a look' : x.live ? 'Live' : 'Ready', !!brokenOn(x.name)))) +
     (s.projects.length ? '' : empty('app-window', 'No projects', 'Add a Git repository to get started.')),
-  servers: () =>
-    head('Servers', s.machines.some(m => m.parts.simulators?.systems) ? create('Add a simulator', 'simulator') : '') +
-    (waiting() + servers() || empty('server', 'No servers', 'Servers appear here when they start.')),
+  simulators,
+  servers,
   sites: () =>
     head('Sites', create('Create a site', 'site')) +
     (siteRows(items('site')) || empty('globe', 'No sites', alone('Sites') || 'Publish a folder, a repository, a project or a server.')),

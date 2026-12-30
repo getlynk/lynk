@@ -66,9 +66,9 @@ export const awake = host => (host.online ? host.flag?.[0] || 'Ready' : 'Away');
 function activity(host) {
   if (!host.online) return host.seen ? `Last seen ${ago(host.seen * 1e3)}` : 'Not heard from yet';
   const agents = host.threads.length ? `${many(host.threads.length, 'agent')} working` : 'No agents working';
-  const running = idsOf('server', item => item.machine === host.name && !item.stopped && !item.scratch);
+  const running = type => idsOf(type, item => item.machine === host.name && !item.stopped).length;
   return (
-    [host.threads.length && agents, running.length && many(running.length, 'server')].filter(Boolean).join(', ') ||
+    [host.threads.length && agents, ...['server', 'simulator'].map(type => running(type) && many(running(type), type))].filter(Boolean).join(', ') ||
     'Idle'
   );
 }
@@ -216,6 +216,7 @@ export function drawSidebar() {
           ${nav('work', 'message-square', 'Work')}
           ${nav('runners', 'workflow', 'Runners')}
           ${nav('projects', 'app-window', 'Projects')}
+          ${snapshot.machines.some(host => host.parts.simulators?.systems) ? nav('simulators', 'smartphone', 'Simulators') : ''}
           ${nav('servers', 'server', 'Servers')}
           ${nav('commands', 'history', 'Commands')}
         </nav>

@@ -77,12 +77,17 @@ private final class Input: @unchecked Sendable {
 
 @main enum Engine {
     static func main() async {
-        guard CommandLine.arguments.count == 2, let id = UUID(uuidString: CommandLine.arguments[1]) else {
+        let arguments = CommandLine.arguments
+        guard arguments.count == 2 || arguments.count == 3 && arguments[2] == "still", let id = UUID(uuidString: arguments[1]) else {
             fputs("Give the ID of a simulator\n", stderr)
             exit(2)
         }
         do {
             let display = try Display(id)
+            if arguments.count == 3 {
+                try FileHandle.standardOutput.write(contentsOf: still(display))
+                exit(0)
+            }
             let input = Input(send: try await touchSender(display, id))
             let pipeline = Pipeline(queue: display.queue) { input.queue.async { input.stop(1) } }
             signal(SIGPIPE, SIG_IGN)

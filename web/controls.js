@@ -1,5 +1,6 @@
-import { $, esc as e, toast, dialogHeader, setupDialog, copyBox } from './dom.js';
+import { $, esc as e, toast, trouble, dialogHeader, setupDialog, copyBox } from './dom.js';
 import { snapshot as s, thing, bytes } from './data.js';
+import { macs, waiting } from './simulators.js';
 const capital = text => text.replace(/^./, c => c.toUpperCase());
 export const words = when => capital(s.descriptions[when] || when);
 const modal = document.createElement('dialog');
@@ -385,7 +386,7 @@ function start(req, label, ask = false) {
       ? 'Every machine goes back to the LYNK it had before the last update.'
       : (every ? 'Every machine' : req.machine || s.network.hub) + ' installs the newest LYNK. Publishing or moving a site finishes first.',
     'site stop': 'Its address no longer answers until you start the site again.',
-    'server stop': 'What runs there ends, and its address no longer answers.',
+    'server stop': label === 'Turn off' ? 'What is on it stays.' : 'What runs there ends, and its address no longer answers.',
     'db reset': `${req.what} is replaced by a fresh copy. Changes made in it are lost.`,
     'machine clean': 'Unused generated files go, and finished worktrees whose work is pushed. Active work stays.',
     'db refresh': 'LYNK makes a new clean template from the source. Copies that exist keep their data.',
@@ -1030,19 +1031,35 @@ function keys([machine, name]) {
   f.verb.onchange();
 }
 
+const hours = field('Hours from now', 'hours', 4, 'type="number" min="1" max="72" required');
 function simulator() {
-  const devices = new Set(s.machines.flatMap(m => Object.values(m.parts.simulators?.systems || {}).flat()));
-  const macs = s.machines.filter(m => m.parts.simulators?.systems).map(m => m.name);
-  editor(
+  const devices = new Set(macs().flatMap(m => Object.values(m.parts.simulators.systems).flat()));
+  const taken = [...waiting(), ...Object.values(s.resources).filter(x => x.type === 'simulator')].map(x => x.name);
+  let free = 'phone';
+  for (let i = 2; taken.includes(free); i++) free = 'phone-' + i;
+  const build = v => order('simulator', 'add', v.name, '--hours', v.hours, ...(v.device ? ['--device', v.device] : []), ...(v.on ? ['--on', v.on] : []));
+  const form = editor(
     'Add a simulator',
-    nameField() +
+    nameField(free) +
       select('Device', 'device', [['', 'The newest iPhone'], ...devices]) +
-      select('Machine', 'on', [['', 'The one with the most room'], ...macs]) +
-      field('Hours', 'hours', 4, 'type="number" min="1" max="72" required') +
-      '<p>When the hours are over it is removed with everything on it. If no Mac has room now, it waits for its turn.</p>',
-    v => order('simulator', 'add', v.name, '--hours', v.hours, ...(v.device ? ['--device', v.device] : []), ...(v.on ? ['--on', v.on] : [])),
+      select('Machine', 'on', [['', 'The one with the most room'], ...macs().map(m => m.name)]) +
+      hours +
+      '<p>Then it is removed with everything on it. If no Mac has room now, it waits for its turn.</p>',
+    build,
     'Add'
   );
+  // Its card shows how it goes, and that can take minutes.
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const { argv } = build(Object.fromEntries(new FormData(form)));
+    modal.close();
+    const { ok, out, text } = await execute(order(...argv, '--json'));
+    let why = text;
+    try {
+      why = JSON.parse(out).error;
+    } catch {}
+    if (!ok && !why?.includes('was withdrawn')) trouble(argv[2], why);
+  };
 }
 
 function runner(name) {
@@ -1555,6 +1572,13 @@ const actions = {
   replay,
   runner,
   simulator,
+  keep: name =>
+    editor(
+      `Keep ${name} longer`,
+      hours + '<p>It stays until then, also when its thread is finished.</p>',
+      v => order('simulator', 'keep', name, '--hours', v.hours),
+      'Keep'
+    ),
   cron: name => cron(name),
   duplicate: name => cron(name, true),
   site,

@@ -98,7 +98,7 @@ func network(t *testing.T) *node.Daemon {
 			}
 			return phone, nil
 		},
-		engine: func(context.Context, string) (*exec.Cmd, error) {
+		engine: func(context.Context, string, ...string) (*exec.Cmd, error) {
 			cmd := exec.Command(os.Args[0])
 			cmd.Env = append(os.Environ(), "LYNK_TEST_ENGINE=1")
 			return cmd, nil

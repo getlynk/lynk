@@ -119,12 +119,12 @@ func built(ctx context.Context) (dir, xcode string, err error) {
 	return dir, xcode, os.Rename(work, dir)
 }
 
-func engine(ctx context.Context, id string) (*exec.Cmd, error) {
+func engine(ctx context.Context, id string, args ...string) (*exec.Cmd, error) {
 	dir, xcode, err := built(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(filepath.Join(dir, "show"), id)
+	cmd := exec.Command(filepath.Join(dir, "show"), append([]string{id}, args...)...)
 	cmd.Env = append(os.Environ(), "DEVELOPER_DIR="+xcode)
 	return cmd, nil
 }

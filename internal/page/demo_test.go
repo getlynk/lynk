@@ -1,10 +1,15 @@
 package page
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"io"
 	"maps"
 
@@ -71,6 +76,7 @@ func serveDemo(t *testing.T, setup bool) string {
 	}
 	p.looks = d.looks
 	p.run = d.command
+	p.picture = demoScreen
 	controls.Config.Handler, content.Config.Handler = p.handlers(demoStore(t, p))
 	controls.Start()
 	content.Start()
@@ -81,6 +87,25 @@ func serveDemo(t *testing.T, setup bool) string {
 		content.Close()
 	})
 	return p.origin
+}
+
+// A made-up screen: a sky, and a few rows of apps.
+func demoScreen(_ context.Context, _ *node.Node, _, name string) ([]byte, error) {
+	w, h := 332, 720
+	if name == "checkout" { // an iPhone Duo is wider
+		w = 494
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		draw.Draw(img, image.Rect(0, y, w, y+1), image.NewUniform(color.RGBA{uint8(40 + len(name)*12), uint8(90 + y/8), uint8(200 - y/6), 255}), image.Point{}, draw.Src)
+	}
+	for i := range 16 {
+		at := image.Pt(28+i%4*(w-28)/4, 120+i/4*96)
+		draw.Draw(img, image.Rectangle{at, at.Add(image.Pt(48, 48))}, image.NewUniform(color.RGBA{uint8(250 - i*9), uint8(120 + i*8), uint8(90 + i*10), 255}), image.Point{}, draw.Src)
+	}
+	var b bytes.Buffer
+	err := jpeg.Encode(&b, img, nil)
+	return b.Bytes(), err
 }
 
 // Use real signed addresses, version comparisons and search in the disposable store.
@@ -157,12 +182,27 @@ func demoData(p *page, setup bool) *demo {
 		if i == 1 {
 			held := simulator.Held{ID: "A1", Name: "checkout", Machine: name, Device: "iPhone Duo", System: "27.3", By: "studio", Until: now.Add(3 * time.Hour),
 				Thread: simulator.Thread{ID: "t1", Title: "Pay with one tap", Link: "t3-thread://v1/t1", Machine: name}}
-			add("simulators", simulator.Told{Systems: map[string][]string{"27.3": {"iPhone 18 Pro", "iPhone Duo"}}, Held: []simulator.Held{held}})
-			add("servers", project.Servers{Running: []project.Server{{Name: "checkout", Kind: "simulator", Command: "com.apple.CoreSimulator.SimRuntime.iOS-27-3", Can: []string{"stop", "open"}}}})
+			off := simulator.Held{ID: "A2", Name: "tasting", Machine: name, Device: "iPhone 18 Pro", System: "27.3", By: "page", Until: now.Add(25 * time.Minute)}
+			add("simulators", simulator.Told{Systems: map[string][]string{"27.3": {"iPhone 18 Pro", "iPhone Duo"}, "26.5": {"iPhone 17"}}, Held: []simulator.Held{held, off}})
+			ios := "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
+			add("servers", project.Servers{Running: []project.Server{
+				{Name: "checkout", Kind: "simulator", Command: ios, Can: []string{"stop", "open"}},
+				{Name: "iPhone 17", Kind: "simulator", Command: ios, Can: []string{"stop", "open"}},
+				{Name: "Pixel_9", Kind: "simulator", Command: "Android emulator", Can: []string{"stop"}},
+				{Name: "greenhouse-5173", Kind: "dev", Project: "greenhouse", Command: "npm run dev", Ports: []int{5173}, Memory: 210 << 20, Can: []string{"stop", "move", "logs"}},
+				{Name: "application.com.example.notes.38841.38849", Kind: "service", Command: "notes", Ports: []int{7265}, Can: []string{"stop"}},
+				{Name: "com.apple.rapportd", Kind: "service", Command: "com.apple.rapportd", Ports: []int{49156}, Note: "protected"},
+			}})
 		}
 		if i == 0 {
 			add("simulators", simulator.Told{Waiting: []simulator.Waiting{{Ask: simulator.Ask{Name: "basket", Device: "iPhone Duo"}, Why: "studio: too little free memory"}}})
-			add("servers", project.Servers{Running: []project.Server{{Name: "orchard", Kind: "dev", Command: "go run .", Ports: []int{3030}, Can: []string{"stop", "move", "logs"}}}})
+			add("servers", project.Servers{Running: []project.Server{
+				{Name: "orchard", Kind: "dev", Project: "orchard", Command: "go run .", Ports: []int{3030}, Memory: 64 << 20, Can: []string{"stop", "move", "logs"}},
+				{Name: "irrigation.service", Kind: "service", Command: "irrigation.service", Ports: []int{4317, 4318}, Memory: 120 << 20, Can: []string{"stop", "logs"}},
+				{Name: "greenhouse-postgres-1", Kind: "container", Project: "greenhouse", Command: "postgres", Ports: []int{5433}, Can: []string{"stop", "logs"}},
+				{Name: "lynk-orchard-web-k2m4-1", Kind: "container", Project: "lynk-orchard", Command: "orchard", Ports: []int{41353}, Can: []string{"stop", "logs"}},
+				{Name: "lynk-db-greenhouse", Kind: "container", Command: "postgres", Ports: []int{40167}, Can: []string{"stop", "logs"}},
+			}, Stopped: []project.Server{{Name: "greenhouse-4000", Kind: "dev", Project: "greenhouse", Command: "npm start", Ports: []int{4000}, Can: []string{"start", "rm"}}}})
 			add("projects", project.Projects{"orchard": {Dir: "code/orchard", Branch: "main", Ahead: 2}, "greenhouse": {Dir: "code/greenhouse", Branch: "main", Ahead: 1, Behind: 53, Changed: 2}})
 			add("env", project.Env{"orchard": {Shared: 3, Missing: []string{"REGION"}}})
 			add("databases", project.Databases{"orchard": {{Name: "lynk_named_spring_copy", Size: 12 << 20, From: now}, {Name: "lynk_tree_test", For: "/demo/worktrees/harvest", Dir: "worktrees/harvest", From: now}, {Name: "lynk_base", From: now}}})

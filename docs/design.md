@@ -32,6 +32,7 @@ Both are user services: systemd user units with lingering, LaunchAgents on macOS
 - **The page** is on the hub at `https://HOST:8445`, published content on `:8444`, another origin. Any device on the tailnet may use it, without signing in.
   One exception keeps containers out: a request that comes from a machine which hosts sites or runs GitHub jobs needs the network key or the cookie that `lynk admin open` sets.
   Writes need the header `X-Lynk: 1` and an Origin of the page itself.
+- **The small picture** of a simulator on its card is a JPEG through the hub, `GET /api/simulator/MACHINE/NAME`, a new one two seconds after the last while somebody looks. The hub takes only names of its machines there, because it sends the network key.
 - **A simulator's picture** goes from the Mac to the browser itself, by WebTransport on a random UDP port of the Mac's tailnet address. The page asks for a pass with `simulator pass`: a token for one
   connection within 30 seconds, and the hash of the certificate the Mac made for it. The listener takes only requests with the Origin of the page, and is gone with the connection. Only `/simulator/` may connect to other machines (its `connect-src`).
 - **T3 Code** of each machine is on `https://HOST:8443`, tailnet only, with its own pairing. Browsers send cookies to every port of a machine, so the gateway keeps
@@ -104,7 +105,7 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/testnet` | a network of several daemons on one computer, for tests |
 
 A module exports `Commands() []cli.Command` and `Start(*node.Daemon)`; `cmd/lynk` puts them together. Modules use each other only through exported functions.
-What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `runner.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, nothing else.
+What a machine tells the others is one typed part per module: `machine.Facts`, `cron.Told`, `runner.Told`, `site.Told`, `project.Projects/Servers/Env/Databases`. The page reads those and the settings, and the small pictures of simulators, nothing else.
 
 ## The look of the page
 
@@ -114,6 +115,8 @@ One scale, as variables at the top of `web/style.css`. A new part uses these and
 - **Controls:** `--h` for buttons, fields and menus, `--hs` for small buttons in rows. Both are larger on touch, at least 40 px. Icons are 16 in text and 18 in controls.
 - **Space:** 4, 8, 12, 16, 24, 32.
 - **A list** (`opens` and `row` in `network.js`): the whole row opens, with a name, one line of facts, the state in words and an arrow.
+- **Cards** (`grid`) are for what one knows by its look: artifacts and simulators. A simulator has no detail page. Pressing its card opens the simulator itself, and `⋯` has the rest.
+- **Servers** shows what somebody started, by kind. Apps, databases and parts of sites are folded away below (`beside`).
 - **A detail page** (`detail`): the way back, the name, at most two actions and `⋯` for the rest, with removing last. Then the state with its reason, the facts, the runs, the settings.
 - **States:** Running, Ready, Live, Waiting, Paused, Stopped, Done, Failed, Away, Needs a look.
 - **On or off** is a switch that acts at once. **A dialog** (`editor`) has × at the top, and Cancel and a button with its verb at the bottom.

@@ -171,6 +171,18 @@ func TestStreams(t *testing.T) {
 	if res.StatusCode != 503 || len(p.jobs) != 0 || !strings.Contains(res.Header.Get("X-Lynk-Problem"), "lynk machine list") {
 		t.Fatal("accepted an order for an away machine")
 	}
+	p.picture = func(_ context.Context, _ *node.Node, on, name string) ([]byte, error) {
+		return []byte(on + " " + name), nil
+	}
+	for on, want := range map[string]int{"hub": 200, "away": 502, "elsewhere.example:80": 502} { // the network key never goes there
+		res, err := client.Get(p.origin + "/api/simulator/" + on + "/phone")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Body.Close(); res.StatusCode != want {
+			t.Fatal(on, res.StatusCode)
+		}
+	}
 	res = post("")
 	defer res.Body.Close()
 	var id struct{ ID string }

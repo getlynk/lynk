@@ -18,7 +18,7 @@ export const ui = {
   at: 'home',
   trash: null,
   open: null,
-  tab: { sites: 'All', artifacts: 'All' },
+  tab: { sites: 'All', artifacts: 'All', servers: 'All' },
   view: readSetting('view', { sites: 'list', artifacts: 'grid' }),
 
   recent: readSetting('recent', []),
@@ -283,15 +283,14 @@ function prepare(data) {
         disk_free_gb: gb(facts.disk_free),
       },
     });
+    // Those that LYNK made are there also when they are off.
+    for (const held of parts.simulators?.held || [])
+      resources[`simulator:${m.name}:${held.name}`] = { name: held.name, type: 'simulator', machine: m.name, stopped: true, held };
     for (const kind of ['running', 'stopped'])
       for (const server of parts.servers?.[kind] || []) {
-        resources[`server:${m.name}:${server.name}`] = {
-          ...server,
-          type: 'server',
-          machine: m.name,
-          stopped: kind === 'stopped',
-          held: server.kind === 'simulator' && parts.simulators?.held?.find(h => h.name === server.name),
-        };
+        const type = server.kind === 'simulator' ? 'simulator' : 'server';
+        const id = `${type}:${m.name}:${server.name}`;
+        resources[id] = { ...resources[id], ...server, type, machine: m.name, stopped: kind === 'stopped' };
       }
   }
   for (const type of ['site', 'cron', 'hook', 'task', 'project'])

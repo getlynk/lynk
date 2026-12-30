@@ -91,6 +91,9 @@ final class Display {
         at = Place(screen: panels[lit].screen, turns: turns)
     }
 
+    // What it shows now, as it stands in the panel.
+    var surface: IOSurface? { panels[lit].surface }
+
     private static func runs(_ device: NSObject) -> Bool { device.value(forKey: "stateString") as? String == "Booted" }
     var runs: Bool { Self.runs(device) }
 
