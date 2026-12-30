@@ -1,6 +1,6 @@
 import { pointers } from './touch.js';
 import { Pacer } from './pace.js';
-import { layout, pixels } from './layout.js';
+import { layout, blurred, pixels } from './layout.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'),
@@ -43,7 +43,15 @@ function place() {
     height = innerHeight,
     ratio = size ? size.width / size.height : 402 / 874;
   const at = layout(
-    { width, height, left: inset('left'), right: inset('right'), top: inset('top'), bottom: inset('bottom') },
+    {
+      width,
+      height,
+      left: inset('left'),
+      right: inset('right'),
+      top: inset('top'),
+      bottom: inset('bottom'),
+      blurred: blurred(navigator.userAgent, width, height, outerWidth),
+    },
     ratio,
     strip.querySelectorAll(':scope > :not([hidden])').length
   );

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { Pictures, codec } from '../../../web/simulator/pictures.js';
 import { Input } from '../../../web/simulator/input.js';
 import { Pacer, Beat } from '../../../web/simulator/pace.js';
-import { layout, button, pixels } from '../../../web/simulator/layout.js';
+import { layout, blurred, button, pixels } from '../../../web/simulator/layout.js';
 import { pointers } from '../../../web/simulator/touch.js';
 import * as w from '../../../web/simulator/wire.js';
 
@@ -505,7 +505,7 @@ test('it follows the page to another phase and stops with it', t => {
 
 const none = { left: 0, right: 0, top: 0, bottom: 0 };
 const pages = {
-  'Duo, Safari': { ...none, width: 382, height: 580 },
+  'Duo, Safari': { ...none, width: 382, height: 580, blurred: 70 },
   'Duo, home screen': { ...none, width: 466, height: 678, right: 84, bottom: 34 },
   'open Duo, Safari': { ...none, width: 951, height: 585, bottom: 34 },
   'open Duo, home screen': { ...none, width: 951, height: 669, right: 84, bottom: 34 },
@@ -529,14 +529,27 @@ test('nothing leaves the page and the controls cover the simulator only when the
         x >= -0.01 && y >= -0.01 && x + width <= page.width + 0.01 && y + height <= page.height + 0.01;
       assert.ok(inside(l.x, l.y, l.width, l.height), what + ': simulator ' + JSON.stringify(l));
       assert.ok(inside(l.strip.x, l.strip.y, w, h), what + ': controls ' + JSON.stringify(l));
+      assert.ok(Math.min(l.y, l.strip.y) >= (page.blurred ?? 0), what + ': blurred ' + JSON.stringify(l));
       const apart = l.strip.x >= l.x + l.width || l.strip.y >= l.y + l.height;
       assert.equal(apart, l.mode !== 'over', what + ' ' + JSON.stringify(l));
     }
 });
 
+test('only Safari on a folded iPhone Duo blurs the top of the page', () => {
+  assert.equal(blurred('iPhone', 382, 580, 466), 70);
+  for (const [name, ...page] of [
+    ['Duo, home screen', 'iPhone', 466, 678, 466],
+    ['open Duo', 'iPhone', 951, 537, 951],
+    ['iPhone', 'iPhone', 402, 714, 402],
+    ['iPhone on its side', 'iPhone', 750, 402, 874],
+    ['computer with a sidebar', 'Macintosh', 700, 900, 1000],
+  ])
+    assert.equal(blurred(...page), 0, name);
+});
+
 test('an iPhone is as tall as the page, and the same model fills it', () => {
   const { iPhone, Duo } = shapes;
-  assert.equal(layout(pages['Duo, Safari'], iPhone, 3).height, 580);
+  assert.equal(layout(pages['Duo, Safari'], iPhone, 3).height, 510);
   assert.equal(layout(pages['Duo, home screen'], iPhone, 3).height, 678);
   assert.equal(layout(pages['iPhone, Safari'], iPhone, 3).height, 714);
   const same = layout(pages['Duo, home screen'], Duo, 5);

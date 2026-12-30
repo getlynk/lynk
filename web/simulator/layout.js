@@ -17,14 +17,23 @@ function share(free) {
 // which must not change the size again: `now` stays a little longer.
 export const pixels = (n, now) => [1392, 1740].find(size => size >= n * (size === now ? 0.96 : 0.97)) ?? 2034;
 
+// Safari on a folded iPhone Duo blurs the top of the page and reports no inset for it.
+// Its clock is beside the page then, which makes the page narrower than the window. An iPhone on its side
+// has that too, but its page is wide.
+const blur = 70;
+export const blurred = (agent, width, height, window) =>
+  /iPhone/.test(agent) && height > width && window - width >= least ? blur : 0;
+
 // `page` has width, height and what the phone keeps for its clock and bars on each side.
+// Nothing may lie under the first `blurred` pixels, also when the simulator could fill the page.
 export function layout(page, ratio, buttons) {
-  const { width: W, height: H, left, right, top, bottom } = page;
+  const { width: W, height: H, left, right, bottom, blurred = 0 } = page;
+  const top = Math.max(page.top, blurred);
   const long = buttons * strip - gap;
   let height = Math.min(H, W / ratio),
     width = height * ratio;
   // It has about the shape of the page, as on the same model of phone.
-  if (W - width < least && H - height < least)
+  if (!blurred && W - width < least && H - height < least)
     return {
       mode: 'over',
       width,
