@@ -29,4 +29,6 @@ Check the machine and copy with `lynk db list`. Copies can contain personal data
 
 Ready creates copies in worktrees. Main checkouts keep their own address. Migration and companion commands stop if any database key, including the dump source, may reach a different database. Check that key before adding a read-only exception to `database.allow_remote`.
 
+A worktree nobody used for seven days loses its copy. If its `lynk_tree_…` database does not exist, run `lynk project ready`. Never point `.env` elsewhere.
+
 Use `lynk db start` for the checkout's companion service. `lynk db reset` replaces this checkout's copy. `lynk db add NAME` makes a separate seven-day copy. Choose another lifetime with `--days N`.

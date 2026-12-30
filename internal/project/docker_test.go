@@ -128,6 +128,7 @@ func TestPostgres(t *testing.T) {
 		t.Fatal("expiry lost original address")
 	}
 	companionExpiry(t, g, root)
+	parked(t, g)
 	child, stop := context.WithCancel(ctx)
 	g.ctx = child
 	if e := g.fresh(record{Copy: Copy{Name: base}}, func(string) error { stop(); return child.Err() }); e == nil {
@@ -220,5 +221,56 @@ esac
 	}
 	if oid, e := g.oid(r.Name); e != nil || oid != "" {
 		t.Fatal("copy not removed")
+	}
+}
+
+// The original address could be production. Whoever comes back to an unused worktree must not reach it by surprise.
+func parked(t *testing.T, g *postgres) {
+	work := filepath.Join(t.TempDir(), "unused")
+	gitOK(t, g.p.dir(g.n), "worktree", "add", "--detach", work)
+	const original = "LOCAL_DB=postgres://example.invalid/production\n"
+	put(t, work, ".env", original)
+	put(t, work, ".env.local", "")
+	must(t, g.makeCopy(work, "", "ready", 0))
+	must(t, g.makeCopy(work, "", "start", 0))
+	local := read(t, work, ".env")
+	id := copyName(work, "")
+	r := g.Copies[id]
+	oldUse := inUse
+	defer func() { inUse = oldUse }()
+	inUse = func(context.Context, string) bool { return true }
+	if g.park(r) == nil {
+		t.Fatal("dropped a copy in use")
+	}
+	inUse = func(context.Context, string) bool { return false }
+	later := r
+	later.Until = time.Now().Add(time.Hour)
+	g.Copies[id] = later
+	if g.park(later) == nil {
+		t.Fatal("dropped a copy that was asked to stay")
+	}
+	g.Copies[id] = r
+	busy := dockerCmd(g.ctx, g.n, "exec", g.box, "psql", "-U", "postgres", "-d", id, "-c", "SELECT pg_sleep(60)")
+	must(t, busy.Start())
+	defer busy.Process.Kill()
+	for g.quiet(r) == nil && g.ctx.Err() == nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if g.park(r) != errCopyBusy {
+		t.Fatal("dropped a connected copy")
+	}
+	_, e := g.sql("postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datid="+r.OID+";")
+	must(t, e)
+	must(t, g.park(r))
+	if oid, e := g.oid(id); e != nil || oid != "" || read(t, work, ".env") != local || missing(filepath.Join(work, "companion-stopped")) {
+		t.Fatal("copy not parked")
+	}
+	must(t, g.makeCopy(work, "", "ready", 0))
+	if read(t, work, ".env") != local {
+		t.Fatal("came back at another address")
+	}
+	must(t, g.makeCopy(work, "", "rm", 0))
+	if read(t, work, ".env") != original || g.Previous[id].Original != nil {
+		t.Fatal("lost the original address")
 	}
 }

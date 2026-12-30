@@ -70,7 +70,8 @@ func main() {
 		}
 	}
 	// These need each other the other way round.
-	machine.SavedEnv, machine.ProjectFolder = project.SavedEnv, project.Folder
+	machine.SavedEnv, machine.ProjectFolder, machine.Idle = project.SavedEnv, project.Folder, project.Idle
+	artifact.Looking = status.Look(commands())
 	machine.Handover, page.JoinHandler = artifact.Handover, machine.JoinHandler
 	for _, k := range []string{"HOME", "LYNK_HOME"} { // for what starts from here too
 		if v := os.Getenv(k); v != "" {

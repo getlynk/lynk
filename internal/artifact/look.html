@@ -1,0 +1,66 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>LYNK</title>
+<style>:root{color-scheme:light dark;--line:var(--color-border-primary,#8884);--soft:var(--color-text-secondary,#777);--bad:var(--color-text-danger,#c4302b)}*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{display:flex;flex-direction:column;font:14px/1.4 var(--font-sans,system-ui,sans-serif);color:var(--color-text-primary,CanvasText);background:var(--color-background-primary,Canvas)}
+header{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.5rem .75rem;border-bottom:1px solid var(--line)}
+header div{min-width:9rem;flex:1}b,small{display:block;overflow-wrap:anywhere}b{font-weight:600}small{color:var(--soft)}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:.4rem;padding:.35rem .7rem;min-height:2rem;cursor:pointer;flex:none}button:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:2px solid var(--color-ring-primary,Highlight);outline-offset:-2px}
+main{flex:1;overflow:auto;min-height:0}h2{font-size:12px;font-weight:600;color:var(--soft);margin:0;padding:.75rem .75rem .25rem}
+.row{display:flex;gap:.75rem;width:100%;text-align:left;border:0;border-radius:0;padding:.4rem .75rem;align-items:baseline}.row>span{flex:1;min-width:0}.row>i{font-style:normal;text-align:right;flex:none;max-width:45%}
+button.row:hover{background:var(--color-background-secondary,#8881)}#about.bad,.bad>i,.bad>i small{color:var(--bad)}
+pre{margin:0;padding:.25rem .75rem .75rem;font:12px/1.5 var(--font-mono,ui-monospace,monospace);white-space:pre-wrap;overflow-wrap:anywhere}p{margin:0;padding:.75rem;color:var(--soft)}[hidden]{display:none!important}</style>
+<header><button id=back aria-label=Back hidden>←</button><div><b id=title>LYNK</b><small id=about>&nbsp;</small></div><button id=log hidden>Log</button><button id=again hidden>Refresh</button><button id=large hidden>Larger</button><button id=open hidden>Open in LYNK</button></header>
+<main><div id=all><p id=note role=status>Loading</p><div id=body></div></div></main>
+<script>
+const $=id=>document.getElementById(id),waiting={},before=[];let n=0,view,mode="inline",modes=[]
+const tell=m=>parent.postMessage({jsonrpc:"2.0",...m},"*")
+const ask=(method,params)=>new Promise((yes,no)=>{const id=++n;waiting[id]=m=>m.error?no(m.error):yes(m.result);tell({id,method,params});if(method=="tools/call")setTimeout(()=>no({}),40000)})
+const make=(tag,text,name)=>{const x=document.createElement(tag);if(text)x.textContent=text;if(name)x.className=name;return x}
+const time=at=>new Date(at).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})
+const url=x=>/^https?:\/\//.test(x||"")
+function theme(c){if(!c)return
+ if(c.theme)document.documentElement.style.colorScheme=c.theme
+ for(const[k,v]of Object.entries(c.styles?.variables||{}))v&&document.documentElement.style.setProperty(k,v)
+ if(c.availableDisplayModes)modes=c.availableDisplayModes
+ if(c.displayMode)mode=c.displayMode
+ $("large").hidden=!modes.includes("fullscreen")||!view;$("large").textContent=mode=="fullscreen"?"Smaller":"Larger"
+ size()}
+function size(){if(mode=="inline")tell({method:"ui/notifications/size-changed",params:{height:Math.min(560,Math.max(80,Math.ceil(document.querySelector("header").offsetHeight+$("all").offsetHeight+2)))}})}
+function note(text){$("note").textContent=text||"";$("note").hidden=!text;size()}
+function row(r){const more=r.noun&&r.name&&!(r.noun==view.noun&&r.name==view.name),x=make(more||url(r.link)?"button":"div","","row"+(r.bad?" bad":"")),l=make("span"),s=make("i",r.state)
+ l.append(make("b",r.title));if(r.text)l.append(make("small",r.text))
+ if(r.at)s.append(make("small",time(r.at)))
+ x.append(l,s);if(more)x.onclick=()=>look({noun:r.noun,name:r.name});else if(url(r.link))x.onclick=()=>go(r.link)
+ return x}
+const go=url=>ask("ui/open-link",{url}).catch(()=>note("This link could not be opened."))
+function draw(v){view=v;$("title").textContent=v.title;$("about").className=v.bad?"bad":"";$("about").textContent=[v.state,"as of "+time(v.at)].filter(Boolean).join(" · ")
+ $("back").hidden=!before.length;$("again").hidden=false;$("open").hidden=!url(v.link);$("large").hidden=!modes.includes("fullscreen")
+ $("log").hidden=!v.name||v.noun=="work"||!!v.log
+ const b=$("body");b.replaceChildren()
+ if(v.log)b.append(make("h2","Log"),make("pre",v.log.replace(/^<outside>\n|\n<\/outside>$/g,"")))
+ for(const s of v.sections||[])b.append(make("h2",s.title),...s.rows.map(row))
+ note(b.childNodes.length?"":"Nothing here yet.");document.querySelector("main").scrollTop=0}
+function read(r){let x=r.structuredContent;if(!x)try{x=JSON.parse(r.content.find(c=>c.type=="text").text)}catch{}
+ if(r.isError||!x?.noun)throw{message:r.content?.find(c=>c.type=="text")?.text||"Nothing to show."}
+ return x}
+// Without a running agent session T3 cannot ask LYNK. What is shown stays, with its time.
+async function look(args,same){const buttons=[...document.querySelectorAll("#body button,#again,#log")];buttons.forEach(b=>b.disabled=true);note("Looking")
+ try{const v=read(await ask("tools/call",{name:"look",arguments:args}));if(!same&&view)before.push(view);draw(v)}
+ catch(e){note(/session|stopped|disconnected/i.test(e?.message||"")||!e?.message?"LYNK can't be asked now. Send a message in this thread, then try again.":e.message)}
+ finally{buttons.forEach(b=>b.disabled=false)}}
+const self=()=>({noun:view.noun,...(view.name?{name:view.name}:{})})
+addEventListener("message",e=>{const m=e.data
+ if(e.source!=parent||m?.jsonrpc!="2.0")return
+ if(m.id&&!m.method&&waiting[m.id]){waiting[m.id](m);delete waiting[m.id]}
+ else if(m.method=="ui/notifications/tool-result")try{draw(read(m.params))}catch(x){note(x.message)}
+ else if(m.method=="ui/notifications/tool-cancelled")note("Stopped.")
+ else if(m.method=="ui/notifications/host-context-changed")theme(m.params)
+ else if(m.id&&m.method)tell({id:m.id,result:{}})})
+$("back").onclick=()=>draw(before.pop())
+$("again").onclick=()=>look({...self(),...(view.log?{log:true}:{})},true)
+$("log").onclick=()=>look({...self(),log:true},true)
+$("open").onclick=()=>go(view.link)
+$("large").onclick=()=>ask("ui/request-display-mode",{mode:mode=="fullscreen"?"inline":"fullscreen"}).then(r=>theme({displayMode:r?.mode}),()=>{})
+new ResizeObserver(size).observe($("all"))
+ask("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"lynk",version:"1"},appCapabilities:{availableDisplayModes:["inline","fullscreen"]}}).then(r=>{theme(r?.hostContext);tell({method:"ui/notifications/initialized",params:{}})},()=>{})
+</script>

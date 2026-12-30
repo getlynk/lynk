@@ -340,11 +340,15 @@ func (g *postgres) remove(r record) error {
 	if e := g.restore(r); e != nil {
 		return e
 	}
+	delete(g.Previous, r.Name)
+	return g.drop(r)
+}
+
+func (g *postgres) drop(r record) error {
 	if _, e := g.sql("postgres", "DROP DATABASE "+r.Name+";"); e != nil {
 		return e
 	}
 	delete(g.Copies, r.Name)
-	delete(g.Previous, r.Name)
 	return g.save()
 }
 
@@ -723,10 +727,17 @@ func dbReport(ctx context.Context, n *node.Node, sweep bool) Databases {
 		if e != nil || len(g.Copies) == 0 && g.Stage == "" {
 			return
 		}
-		info, _ := g.run(nil, nil, "inspect", "--type", "container", "--format", `{{index .Config.Labels "lynk.database"}} {{.State.Running}}`, g.box)
-		running := info == g.Owner+" true"
+		running := g.running()
 		if sweep && running && g.Stage != "" {
 			_ = withDB(ctx, n, p, func(*postgres) error { return nil })
+		}
+		for id, r := range g.Previous { // of a worktree that is gone too
+			if _, exists := g.Copies[id]; sweep && running && !exists && g.expired(r) {
+				_ = withDB(ctx, n, p, func(current *postgres) error {
+					delete(current.Previous, id)
+					return current.save()
+				})
+			}
 		}
 		sizes := map[string]int64{}
 		if running {
@@ -754,6 +765,11 @@ func dbReport(ctx context.Context, n *node.Node, sweep bool) Databases {
 		}
 	})
 	return out
+}
+
+func (g *postgres) running() bool {
+	info, _ := g.run(nil, nil, "inspect", "--type", "container", "--format", `{{index .Config.Labels "lynk.database"}} {{.State.Running}}`, g.box)
+	return info == g.Owner+" true"
 }
 
 func missing(path string) bool { _, e := os.Stat(path); return os.IsNotExist(e) }
@@ -849,9 +865,19 @@ func (g *postgres) expire(r record) error {
 			return err
 		}
 	}
-	busy, err := g.sql("postgres", "SELECT count(*) FROM pg_stat_activity WHERE datid="+r.OID+";")
-	if err != nil || busy != "0" {
-		return errors.New("copy still in use")
+	if err := g.quiet(r); err != nil {
+		return err
 	}
 	return g.remove(now)
+}
+
+var errCopyBusy = errors.New("copy still in use")
+
+// quiet fails while a program is connected to the copy.
+func (g *postgres) quiet(r record) error {
+	busy, e := g.sql("postgres", "SELECT count(*) FROM pg_stat_activity WHERE datid="+r.OID+";")
+	if e != nil || busy != "0" {
+		return errCopyBusy
+	}
+	return nil
 }

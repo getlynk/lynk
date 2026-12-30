@@ -551,14 +551,7 @@ func serverCommand(operation string) func(*cli.Ctx) error {
 				return errAction
 			}
 		}
-		if (s.Kind == "dev" || s.Kind == "service" && len(s.Args) > 0) && s.At.IsZero() {
-			for _, kv := range arguments(s.PID, true) {
-				k, _, _ := strings.Cut(kv, "=")
-				if slices.Contains([]string{"PORT", "HOST", "NODE_ENV", "BIND_ADDR", "BROWSER"}, k) {
-					s.Env = append(s.Env, kv)
-				}
-			}
-		}
+		keepEnv(&s)
 		if verb == "move" {
 			if e = move(c, s); e != nil {
 				return e
@@ -568,27 +561,47 @@ func serverCommand(operation string) func(*cli.Ctx) error {
 			}
 			verb = "stop"
 		}
-		path := n.State("servers.json")
-		prior := slices.Clone(stopped)
-		stopped = slices.DeleteFunc(stopped, func(x instance) bool { return x.Name == s.Name && x.Dir == s.Dir })
-		if verb == "stop" {
-			s.At = time.Now()
-			stopped = append(stopped, s)
-			if e = node.WriteJSON(path, stopped); e != nil {
-				return e
-			}
+		if e = apply(c, n, s, verb, stopped); e == nil {
+			c.Say("%s  %s", verb, s.Name)
 		}
-		if verb != "rm" {
-			if e = action(c, n, s, verb); e != nil {
-				if verb == "stop" {
-					_ = node.WriteJSON(path, prior)
-				}
-				return e
-			}
-		}
-		c.Say("%s  %s", verb, s.Name)
-		return node.WriteJSON(path, stopped)
+		return e
 	}
+}
+
+// keepEnv remembers the few settings a stopped server needs to start again.
+func keepEnv(s *instance) {
+	if s.Kind != "dev" && (s.Kind != "service" || len(s.Args) == 0) || !s.At.IsZero() {
+		return
+	}
+	for _, kv := range arguments(s.PID, true) {
+		k, _, _ := strings.Cut(kv, "=")
+		if slices.Contains([]string{"PORT", "HOST", "NODE_ENV", "BIND_ADDR", "BROWSER"}, k) {
+			s.Env = append(s.Env, kv)
+		}
+	}
+}
+
+// apply starts, stops or forgets a server and keeps the list of stopped ones. The caller holds the lock.
+func apply(ctx context.Context, n *node.Node, s instance, verb string, stopped []instance) error {
+	path := n.State("servers.json")
+	prior := slices.Clone(stopped)
+	stopped = slices.DeleteFunc(stopped, func(x instance) bool { return x.Name == s.Name && x.Dir == s.Dir })
+	if verb == "stop" {
+		s.At = time.Now()
+		stopped = append(stopped, s)
+		if e := node.WriteJSON(path, stopped); e != nil {
+			return e
+		}
+	}
+	if verb != "rm" {
+		if e := action(ctx, n, s, verb); e != nil {
+			if verb == "stop" {
+				_ = node.WriteJSON(path, prior)
+			}
+			return e
+		}
+	}
+	return node.WriteJSON(path, stopped)
 }
 
 func registerServers(d *node.Daemon) {
@@ -601,6 +614,10 @@ func registerServers(d *node.Daemon) {
 			return e
 		}
 		return d.Tell("servers", public(discover(ctx, d.Node), stopped))
+	})
+	d.Every("idle", 5*time.Minute, func(ctx context.Context) error {
+		_, e := idleTrees(ctx, d.Node, discover(ctx, d.Node), time.Now())
+		return e
 	})
 	d.Mux.HandleFunc("POST /server/move", func(w http.ResponseWriter, r *http.Request) {
 		if e := receive(r.Context(), d.Node, r.Body); e != nil {

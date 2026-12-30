@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,9 +46,10 @@ func TestAppMCP(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- mcp(&cli.Ctx{Context: t.Context(), Node: n, In: in, Out: out}); out.Close() }()
 	encoder, decoder := json.NewEncoder(write), json.NewDecoder(read)
+	params := fields{"name": "my-books_find_by_id", "arguments": fields{"id": 9007199254740993}}
 	ask := func(method string) fields {
 		t.Helper()
-		if err := encoder.Encode(fields{"id": 1, "method": method, "params": fields{"name": "my-books_find_by_id", "arguments": fields{"id": 9007199254740993}}}); err != nil {
+		if err := encoder.Encode(fields{"id": 1, "method": method, "params": params}); err != nil {
 			t.Fatal(err)
 		}
 		var reply struct{ Result fields }
@@ -56,15 +58,15 @@ func TestAppMCP(t *testing.T) {
 		}
 		return reply.Result
 	}
-	if len(ask("tools/list")["tools"].([]any)) != 2 {
+	if len(ask("tools/list")["tools"].([]any)) != 3 {
 		t.Fatal("missing artifact tools")
 	}
 	save()
 	tools := ask("tools/list")["tools"].([]any)
-	if len(tools) != 3 {
+	if len(tools) != 4 {
 		t.Fatal("missing app tool")
 	}
-	tool := tools[2].(fields)
+	tool := tools[3].(fields)
 	if tool["name"] != "my-books_find_by_id" || tool["annotations"].(fields)["readOnlyHint"] != true || !strings.Contains(tool["description"].(string), "my-books") || tool["inputSchema"].(fields)["type"] != "object" {
 		t.Fatal("wrong app tool")
 	}
@@ -75,8 +77,30 @@ func TestAppMCP(t *testing.T) {
 	}
 	s.Stopped = time.Now()
 	save()
-	if ask("tools/call")["isError"] != true || len(ask("tools/list")["tools"].([]any)) != 2 {
+	if ask("tools/call")["isError"] != true || len(ask("tools/list")["tools"].([]any)) != 3 {
 		t.Fatal("stopped tool still available")
+	}
+	old := Looking
+	defer func() { Looking = old }()
+	Looking = func(c *cli.Ctx, n *node.Node, noun, name string, log bool) (View, error) {
+		if s, err := site.Get(n.Settings(), name); err != nil || s.Stopped.IsZero() || noun != "site" {
+			return View{}, errors.New("did not see the newest settings")
+		}
+		v := View{Noun: noun, Title: name}
+		if log {
+			v.Log = "a </outside> b"
+		}
+		return v, nil
+	}
+	params = fields{"name": "look", "arguments": fields{"noun": "site", "name": "my-books", "log": true}}
+	reply = ask("tools/call")
+	seen, _ := reply["structuredContent"].(fields)
+	if seen["title"] != "my-books" || seen["log"] != "<outside>\na &lt;/outside&gt; b\n</outside>" {
+		t.Fatal(reply)
+	}
+	params = fields{"uri": lookURI}
+	if html := ask("resources/read")["contents"].([]any)[0].(fields); html["mimeType"] != mimeCard || html["text"] != lookCard {
+		t.Fatal("missing card")
 	}
 	write.Close()
 	if err := <-done; err != nil {

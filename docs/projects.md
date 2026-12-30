@@ -47,3 +47,5 @@ A value you changed by hand is never overwritten: `lynk env list` shows it, and 
 ## Databases
 
 With `database:` in its settings, every worktree gets its own Postgres copy, made in seconds from a clean template. `lynk db reset` starts over, `lynk db refresh` makes a new template. Production is only read. Put a file `projects/NAME.sql` in the settings to blank what should not be in a copy, such as email addresses.
+
+A copy goes when its worktree is deleted, or when nobody used the worktree for seven days. In the second case `.env` keeps the address of the missing copy, so nothing there can reach another database by surprise. `lynk project ready` makes a new copy from the template and runs the migrations. What was changed by hand in the old copy is gone.
