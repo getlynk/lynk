@@ -17,6 +17,7 @@ import (
 
 const threads = "orchestration_v2_projection_threads"
 const runs = "orchestration_v2_projection_runs"
+const over = "('completed','failed','cancelled','canceled','interrupted','rolled_back','stopped')"
 
 func data(n *node.Node, file string) string { return filepath.Join(n.Home, ".t3/userdata", file) }
 func environment(n *node.Node) string {
@@ -156,6 +157,28 @@ func Worktrees(ctx context.Context, n *node.Node) (map[string]bool, error) {
 	return out, nil
 }
 
+// Used lists the worktrees where an agent works, or got something to do since then. A subagent often has no folder of its
+// own and works where its first thread does. An unfamiliar run state counts as work.
+func Used(ctx context.Context, n *node.Node, since time.Time) ([]string, error) {
+	var out []string
+	err := read(ctx, n, map[string]string{threads: "thread_id,payload_json", runs: "thread_id,status,requested_at"}, `SELECT DISTINCT coalesce(json_extract(t.payload_json,'$.worktreePath'),''),coalesce(json_extract(f.payload_json,'$.worktreePath'),'')
+FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+LEFT JOIN orchestration_v2_projection_threads f ON f.thread_id=json_extract(t.payload_json,'$.lineage.rootThreadId')
+WHERE coalesce(r.status,'') NOT IN `+over+` OR coalesce(julianday(r.requested_at)>=julianday(?),1)`, func(r *sql.Rows) error {
+		var own, first string
+		if r.Scan(&own, &first) != nil {
+			return ErrChanged
+		}
+		for _, dir := range []string{own, first} {
+			if dir != "" {
+				out = append(out, dir)
+			}
+		}
+		return nil
+	}, since.UTC().Format(time.RFC3339Nano))
+	return out, err
+}
+
 func Linked(ctx context.Context, n *node.Node) (map[string]bool, error) {
 	out := map[string]bool{}
 	ms := n.Settings().Machines()
@@ -196,7 +219,7 @@ func ProjectBusy(ctx context.Context, n *node.Node, dir string) (bool, error) {
 	err := read(ctx, n, map[string]string{threads: "thread_id,project_id", runs: "thread_id,status", "projection_projects": "project_id,workspace_root"},
 		`SELECT 1 FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
  JOIN projection_projects p ON t.project_id=p.project_id
- WHERE p.workspace_root=? AND coalesce(r.status,'') NOT IN ('completed','failed','cancelled','canceled','interrupted','rolled_back','stopped') LIMIT 1`,
+ WHERE p.workspace_root=? AND coalesce(r.status,'') NOT IN `+over+` LIMIT 1`,
 		func(r *sql.Rows) error { busy = true; return nil }, dir)
 	return busy, err
 }

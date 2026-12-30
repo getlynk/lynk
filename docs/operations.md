@@ -36,6 +36,8 @@ With `--json`, `fixes` lists `code`, `severity` (critical, error or warning), `w
 
 Generated dependencies in main checkouts have a 60-day grace period. In worktrees, old dependencies and build folders have 14 days. Claude session folders and Xcode build data have seven days. What stopped Go builds left in the temporary folder has one day. LYNK clears unused uv cache entries, unused pnpm packages on Linux and unavailable simulators on Mac. Docker build cache has three days. At less than 15% free space the ages are a third as long, except for main checkouts and Claude sessions.
 
+LYNK also ends what a forgotten worktree leaves running. Nobody used it for a day: its dev servers stop, and `lynk server start NAME` brings them back for two weeks. Nobody used it for seven days: its database copy goes. A T3 thread or subagent working there, another agent, a Git change and an open connection to its server, such as a browser, all count as use. Time the machine sleeps does not count, and what LYNK can't check counts as used. Main checkouts, services, containers, simulators, copies with a name and copies whose `--days` are not over stay. So does everything of a worktree you lock with `git worktree lock`. `--keep servers` and `--keep databases` switch this off.
+
 Results in the Go build cache go when Go has not used them for two days, sooner when the disk is nearly full. `--keep go` leaves them.
 
 Docker images older than 14 days are eligible only if dangling or labelled by LYNK. Use `lynk machine set NAME --all-images yes` to include other unused images, or `--all-images no` for the default. The current converter stays. `--keep images` skips all images, `--keep docker` also skips its build cache, and `--keep all` switches cleaning off. Repeat `--keep` for paths or tools, for example `--keep code/big --keep uv`.
@@ -45,6 +47,8 @@ Docker images older than 14 days are eligible only if dangling or labelled by LY
 To have LYNK watch services it did not start: `lynk machine set NAME --watch "shop=shop-*"`. A message comes when something was down for over an hour, at most one a day for each group, and it names everything. The page shows each failure with its log. From there you can run it again, send an agent (`lynk machine watch fix shop --on NAME`, with the project set by `--watch-project shop=PROJECT`) or hide it until something else fails. `--watch-protect shop=yes` keeps LYNK from ever stopping these services.
 
 The page and `lynk admin status` show the T3 link or why no agent started. Each machine starts up to three agents automatically in ten minutes. Others wait. A manual request skips the wait. While an agent works, follow its link. Once it finishes, you can send another if it only explained the failure or a later run failed. If a repair times out at startup, check T3 before sending another agent.
+
+**In T3 Code**, ask an agent how things stand. It calls LYNK's `look` tool, and you get a card with the same state: what needs a look and the machines, or your sites, crons, hooks, servers or work. Press a row for its details, Log for the end of its log and Refresh for the state now. Refresh works while the agent's session is open. After that the card keeps what it showed, with the time.
 
 **A project can say itself what is wrong**, where the system sees nothing: `--watch-report "shop=./scripts/wrong.sh"`. LYNK runs the command in the project every ten minutes. It prints a JSON list, empty when all is well:
 

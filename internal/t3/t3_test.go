@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +55,18 @@ func TestRead(t *testing.T) {
 	}
 	if w, e := Worktrees(ctx, n); e != nil || !w["/tree"] {
 		t.Fatal(w, e)
+	}
+	// A finished subagent without a folder of its own worked in the one of its first thread.
+	if _, e := db.Exec(`insert into ` + threads + ` values ('3','','{"worktreePath":"/other"}','p',null,null),('4','','{"worktreePath":null,"lineage":{"rootThreadId":"3"}}','p',null,null);
+insert into ` + runs + ` values ('4','completed','2026-01-02T05:00:00.5Z')`); e != nil {
+		t.Fatal(e)
+	}
+	for hour, want := range map[int]string{4: "/other /tree", 6: "/tree"} {
+		got, e := Used(ctx, n, time.Date(2026, 1, 2, hour, 0, 0, 0, time.UTC))
+		slices.Sort(got)
+		if e != nil || strings.Join(slices.Compact(got), " ") != want {
+			t.Fatal(hour, got, e)
+		}
 	}
 	if state, tree, e := LatestRun(ctx, n, "1"); e != nil || state != "running" || tree != "/tree" {
 		t.Fatal(state, tree, e)

@@ -95,6 +95,9 @@ func git(ctx context.Context, p string, args ...string) (string, bool) {
 
 var SavedEnv func(context.Context, *node.Node, string, string) bool
 
+// Idle offers what unused worktrees left running, as servers or databases.
+var Idle func(ctx context.Context, n *node.Node, offer func(kind, root, label string, do func() error)) error
+
 func removable(ctx context.Context, root string, nodes ...*node.Node) (string, bool) {
 	common, ok := git(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if !ok || filepath.Base(common) != ".git" || filepath.Dir(common) == root {
@@ -215,6 +218,15 @@ func cleanup(ctx context.Context, n *node.Node, dry bool, say func(string, ...an
 				}
 				return nil
 			})
+		}
+	}
+	if Idle != nil {
+		if e := Idle(ctx, n, func(kind, root, label string, do func() error) {
+			if !slices.Contains(keep, kind) && !keptPath(n.Home, root, keep) {
+				act(label, do)
+			}
+		}); e != nil {
+			problems = append(problems, errors.New("could not check for unused worktrees. Left their servers and databases alone"))
 		}
 	}
 	for _, pattern := range []string{"code/*/.git", "code/*/*/.git", "code/github/*/*/.git"} {
@@ -367,7 +379,7 @@ func dependencies(ctx context.Context, root string, cut time.Time, remove func(s
 }
 
 func validKeep(k string) bool {
-	return slices.Contains([]string{"all", "docker", "images", "go", "pnpm", "uv", "xcrun", "xcode"}, k) || strings.Contains(k, "/") && (filepath.IsAbs(k) || filepath.IsLocal(k))
+	return slices.Contains([]string{"all", "servers", "databases", "docker", "images", "go", "pnpm", "uv", "xcrun", "xcode"}, k) || strings.Contains(k, "/") && (filepath.IsAbs(k) || filepath.IsLocal(k))
 }
 func keptPath(home, p string, keep []string) bool {
 	for _, k := range keep {
