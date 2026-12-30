@@ -182,11 +182,8 @@ func access(ctx context.Context, n *node.Node, scopes ...string) (string, string
 	return fmt.Sprintf("127.0.0.1:%d", r.Port), "Bearer " + string(b), nil
 }
 
-func SaveProject(ctx context.Context, n *node.Node, p Project) error {
-	return saveProject(ctx, n, p, false)
-}
-
-// EnsureProject supplies defaults on registration. Later syncs only upgrade
+// EnsureProject registers a checkout of the owner. With LYNK's own project (own.go) it is all that LYNK puts into the
+// person's list of projects. It supplies defaults on registration. Later syncs only upgrade
 // LYNK's own setup and enforce a request to leave Git updates to the owner.
 func EnsureProject(ctx context.Context, n *node.Node, p Project) error {
 	return saveProject(ctx, n, p, true)
@@ -319,27 +316,39 @@ func AddTools(ctx context.Context, n *node.Node, name string, argv []string) err
 	if len(argv) == 0 || argv[0] == "" || name == "" {
 		return errors.New("give the MCP server a name and command")
 	}
-	addr, auth, e := access(ctx, n, "settings:write", "providers:manage")
+	conn, e := dial(ctx, n, "settings:write", "providers:manage")
 	if e != nil {
 		return e
 	}
+	defer conn.Close()
+	server := script{"enabled": true, "transport": script{"type": "stdio", "command": argv[0], "args": argv[1:], "env": []any{}}}
+	_, e = ask(conn, "server.updateSettings", script{"patch": script{"mcpServers": script{name: server}}, "sparseResult": true})
+	return e
+}
+
+// dial opens the connection that T3's own app uses. It ends with the context.
+func dial(ctx context.Context, n *node.Node, scopes ...string) (*websocket.Conn, error) {
+	addr, auth, e := access(ctx, n, scopes...)
+	if e != nil {
+		return nil, e
+	}
 	cfg, e := websocket.NewConfig("ws://"+addr+"/ws?orchestrationProtocol=2&clientCapabilities=settingsSecretReferences", "http://"+addr)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	cfg.Header.Set("Authorization", auth)
 	conn, e := cfg.DialContext(ctx)
 	if e != nil {
-		return ErrNone
+		return nil, ErrNone
 	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
+	context.AfterFunc(ctx, func() { conn.Close() })
+	return conn, nil
+}
+
+func ask(conn *websocket.Conn, tag string, payload any) (json.RawMessage, error) {
 	conn.SetDeadline(time.Now().Add(15 * time.Second))
-	server := script{"enabled": true, "transport": script{"type": "stdio", "command": argv[0], "args": argv[1:], "env": []any{}}}
-	payload := script{"patch": script{"mcpServers": script{name: server}}, "sparseResult": true}
-	if e := websocket.JSON.Send(conn, script{"_tag": "Request", "id": "1", "tag": "server.updateSettings", "payload": payload, "headers": []any{}}); e != nil {
-		return ErrNone
+	if e := websocket.JSON.Send(conn, script{"_tag": "Request", "id": "1", "tag": tag, "payload": payload, "headers": []any{}}); e != nil {
+		return nil, ErrNone
 	}
 	for {
 		var response struct {
@@ -347,17 +356,28 @@ func AddTools(ctx context.Context, n *node.Node, name string, argv []string) err
 			RequestID string
 			Exit      struct {
 				Tag   string `json:"_tag"`
-				Cause json.RawMessage
+				Value json.RawMessage
+				Cause []struct {
+					Tag   string `json:"_tag"`
+					Error struct {
+						Tag string `json:"_tag"`
+					}
+				}
 			}
 		}
 		if websocket.JSON.Receive(conn, &response) != nil {
-			return ErrChanged
+			return nil, ErrChanged
 		}
 		if response.Tag == "Exit" && response.RequestID == "1" {
 			if response.Exit.Tag != "Success" {
-				return fmt.Errorf("T3 refused the MCP server settings: %.300s", response.Exit.Cause)
+				// Only the names of the errors: their text can repeat the prompt or a key.
+				why := ""
+				for _, c := range response.Exit.Cause {
+					why += " " + c.Tag + " " + c.Error.Tag
+				}
+				return nil, fmt.Errorf("T3 Code refused %s (%.100s). Check for updates with lynk admin status", tag, strings.TrimSpace(why))
 			}
-			return nil
+			return response.Exit.Value, nil
 		}
 	}
 }

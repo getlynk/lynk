@@ -148,7 +148,7 @@ esac
 	u, _ := url.Parse(s.URL)
 	port, _ := strconv.Atoi(u.Port())
 	node.WriteJSON(data(n, "server-runtime.json"), runtimeInfo{Port: port})
-	if e := SaveProject(t.Context(), n, Project{Dir: "/shop", AutoPull: true, Setup: "lynk project ready"}); e != nil {
+	if e := saveProject(t.Context(), n, Project{Dir: "/shop", AutoPull: true, Setup: "lynk project ready"}, false); e != nil {
 		t.Fatal(e)
 	}
 	if e := AddTools(t.Context(), n, "sample", []string{"sample"}); e != nil {
@@ -295,4 +295,82 @@ func TestSlowUsage(t *testing.T) {
 	if e != nil || st.Agents["codex"] != "unknown" {
 		t.Fatal("reported timeout as signed out")
 	}
+}
+
+func TestTidy(t *testing.T) {
+	n, db := fixture(t)
+	desk, old, busy := n.Data("tasks", "desk"), n.Data("work", "aa", "source"), n.Data("work", "bb", "source")
+	if _, e := db.Exec(`alter table projection_projects add column archived_at;
+insert into projection_projects(project_id,workspace_root) values ('desk',?),('old',?),('busy',?),('own',?),('near',?);
+insert into `+threads+` values ('b','','{}','busy',null,null);
+insert into `+runs+` values ('b','running','2026-01-02T03:04:05Z');`, desk, old, busy, n.Data("threads"), n.Data("work", "source")); e != nil {
+		t.Fatal(e)
+	}
+	p := n.Home + "/.t3/bin/t3"
+	if e := node.WriteFile(p, []byte("#!/bin/sh\necho test\n")); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Chmod(p, 0700); e != nil {
+		t.Fatal(e)
+	}
+	var got []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var patch script
+		if json.NewDecoder(r.Body).Decode(&patch) != nil || patch["type"] != "project.update" || patch["archived"] != true {
+			t.Error("more than archiving", patch)
+		}
+		got = append(got, patch["projectId"].(string))
+	}))
+	defer s.Close()
+	u, _ := url.Parse(s.URL)
+	port, _ := strconv.Atoi(u.Port())
+	if e := node.WriteJSON(data(n, "server-runtime.json"), runtimeInfo{Port: port}); e != nil {
+		t.Fatal(e)
+	}
+	if e := tidy(t.Context(), n); e != nil {
+		t.Fatal(e)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"desk", "old"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestInside(t *testing.T) {
+	n, db := fixture(t)
+	add := func(id, tree, root, status string, deleted any) {
+		t.Helper()
+		payload := script{"lineage": script{}}
+		if tree != "" {
+			payload["worktreePath"] = tree
+		}
+		if root != "" {
+			payload["lineage"] = script{"rootThreadId": root, "relationshipToParent": "subagent"}
+		}
+		b, _ := json.Marshal(payload)
+		if _, e := db.Exec("delete from "+runs+" where thread_id=?1; delete from "+threads+" where thread_id=?1; insert into "+threads+" values (?1,'',?2,'p',null,?3); insert into "+runs+" values (?1,?4,'2026-01-02T03:04:05Z')", id, string(b), deleted, status); e != nil {
+			t.Fatal(e)
+		}
+	}
+	check := func(why string, busy bool, ids ...string) {
+		t.Helper()
+		got, b, e := Inside(t.Context(), n, "/work/a")
+		var have []string
+		for _, r := range got {
+			have = append(have, r.ID)
+		}
+		if e != nil || b != busy || !slices.Equal(have, ids) {
+			t.Fatal(why, have, b, e)
+		}
+	}
+	add("in", "/work/a/tree", "", "completed", nil)
+	add("near", "/work/ab", "", "running", nil)
+	check("a folder with a similar name", false, "in")
+	add("child", "/work/a/tree", "near", "running", nil)
+	check("a subagent of a thread elsewhere", true, "in")
+	add("child", "", "in", "running", nil)
+	add("in", "/work/a/tree", "", "completed", "now")
+	check("a subagent whose first thread was deleted", true)
+	add("child", "", "in", "completed", nil)
+	check("nobody works", false)
 }
