@@ -117,7 +117,7 @@ func (m *worker) start(ctx context.Context, path string, q run) (attempt, error)
 			}
 		} else {
 			m.project.Lock()
-			err = t3.SaveProject(ctx, m.Node, t3.Project{Dir: dir, Title: "LYNK tasks"})
+			err = t3.OpenDesk(ctx, m.Node, dir)
 			m.project.Unlock()
 			if err != nil {
 				return failed("could not open the locked desk. Check T3 Code")

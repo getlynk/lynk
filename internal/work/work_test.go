@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/getlynk/lynk/internal/settings"
 	"github.com/getlynk/lynk/internal/t3"
 	"github.com/getlynk/lynk/internal/testnet"
+	"golang.org/x/net/websocket"
 )
 
 const prompt = "Make a small change in the test checkout."
@@ -54,7 +56,7 @@ func standIn(args []string) error {
 	dir := args[len(args)-1]
 	switch strings.Join(args[:2], " ") {
 	case "project add":
-		_, err = db.Exec("INSERT INTO projection_projects VALUES(?,?,?,'[]',0,NULL)", dir, args[3], dir)
+		_, err = db.Exec("INSERT INTO projection_projects VALUES(?,?,?,'[]',0,NULL,NULL,'{\"instanceId\":\"claudeAgent\",\"model\":\"sample\"}')", dir, args[3], dir)
 	case "project remove":
 		var threads int
 		if err = db.QueryRow("SELECT count(*) FROM orchestration_v2_projection_threads WHERE project_id=?", dir).Scan(&threads); err != nil {
@@ -64,6 +66,8 @@ func standIn(args []string) error {
 			return errors.New("\nERROR\n  Project is not empty. Pass --force to remove it and its threads.\n{\n}")
 		}
 		_, err = db.Exec("DELETE FROM projection_projects WHERE workspace_root=?", dir)
+	case "auth session":
+		fmt.Print("token")
 	case "thread start":
 		b, e := io.ReadAll(os.Stdin)
 		if e != nil || string(b) != prompt {
@@ -108,6 +112,55 @@ type world struct {
 	later    atomic.Bool
 }
 
+// t3 stands in for the calls of T3's own app: a thread in a folder of any repository, and deleting one thread.
+func (w *world) t3(c *websocket.Conn) {
+	var q struct {
+		Tag     string
+		Payload struct {
+			Type, CommandID, ProjectID, ThreadID, Title string
+			ModelSelection                              map[string]string
+			WorkspaceStrategy                           struct{ Type, WorktreePath string }
+			InitialMessage                              struct{ Text string }
+		}
+	}
+	if websocket.JSON.Receive(c, &q) != nil {
+		return
+	}
+	p, value := q.Payload, any(nil)
+	switch q.Tag {
+	case "orchestration.launchThread":
+		tree := p.WorkspaceStrategy.WorktreePath
+		if p.InitialMessage.Text != prompt || p.WorkspaceStrategy.Type != "existing_worktree" || p.ProjectID != w.Node["two"].Data("threads") || p.ModelSelection["model"] == "" || p.CommandID == "" {
+			w.T.Errorf("wrong launch: %+v", p)
+		}
+		id := store.NewID()
+		payload, _ := json.Marshal(map[string]string{"worktreePath": tree})
+		if _, err := w.db.Exec("INSERT INTO orchestration_v2_projection_threads VALUES(?,?,?,NULL)", id, p.ProjectID, string(payload)); err != nil {
+			w.T.Error(err)
+		}
+		if _, err := w.db.Exec("INSERT INTO orchestration_v2_projection_runs VALUES(?,'running',1)", id); err != nil {
+			w.T.Error(err)
+		}
+		if p.Title == "silent" {
+			return
+		}
+		if p.Title == "late" { // T3 took it and has not started it yet
+			_, _ = w.db.Exec("DELETE FROM orchestration_v2_projection_threads WHERE thread_id=?", id)
+			_ = websocket.JSON.Send(c, map[string]any{"_tag": "Exit", "requestId": "1", "exit": map[string]any{"_tag": "Failure", "cause": []any{map[string]string{"_tag": "Die", "defect": prompt}}}})
+			return
+		}
+		value = map[string]any{"threadId": id, "projection": map[string]any{"thread": map[string]string{"worktreePath": tree}}}
+	case "orchestration.dispatchCommand":
+		if p.Type != "thread.delete" {
+			w.T.Error(p.Type)
+		}
+		if _, err := w.db.Exec("UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id=?", p.ThreadID); err != nil {
+			w.T.Error(err)
+		}
+	}
+	_ = websocket.JSON.Send(c, map[string]any{"_tag": "Exit", "requestId": "1", "exit": map[string]any{"_tag": "Success", "value": value}})
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -144,12 +197,17 @@ func setup(t *testing.T, limit int) *world {
 		db, err := sql.Open("sqlite", filepath.Join(dir, "statev2.sqlite"))
 		must(t, err)
 		t.Cleanup(func() { db.Close() })
-		_, err = db.Exec(`CREATE TABLE projection_projects(project_id,title,workspace_root,scripts_json,auto_pull,deleted_at);
+		_, err = db.Exec(`CREATE TABLE projection_projects(project_id,title,workspace_root,scripts_json,auto_pull,deleted_at,archived_at,default_model_selection_json);
 CREATE TABLE orchestration_v2_projection_threads(thread_id,project_id,payload_json,deleted_at);
 CREATE TABLE orchestration_v2_projection_runs(thread_id,status,requested_at);`)
 		must(t, err)
 		if name == "two" {
 			w.db = db
+			s := httptest.NewServer(websocket.Handler(w.t3))
+			t.Cleanup(s.Close)
+			port, err := strconv.Atoi(s.URL[strings.LastIndex(s.URL, ":")+1:])
+			must(t, err)
+			must(t, node.WriteJSON(filepath.Join(dir, "server-runtime.json"), map[string]int{"port": port}))
 		}
 	}
 	w.repo = filepath.Join(w.Node["two"].Home, "code/shop")
@@ -494,7 +552,9 @@ func (w *world) state(thread any, status string) {
 func TestIsolatedAndDelivery(t *testing.T) {
 	w := setup(t, 20)
 	ctx := t.Context()
-	runGit(t, w.repo, "commit", "-qm", "second", "--allow-empty")
+	must(t, node.WriteFile(filepath.Join(w.repo, "file"), []byte("text")))
+	runGit(t, w.repo, "add", "file")
+	runGit(t, w.repo, "commit", "-qm", "second")
 	a := w.add("fix/a", "--isolated", "--then", "done")
 	if a["thread"] == "" {
 		t.Fatal(a)
@@ -549,8 +609,15 @@ func TestIsolatedAndDelivery(t *testing.T) {
 	}
 	w.call(1, "rm", "fix/a")
 	w.state(b["thread"], "completed")
+	// What the first agent left in the Git configuration must not run when the next attempt is checked out.
+	ran := filepath.Join(w.Node["two"].Home, "ran")
+	runGit(t, repo, "config", "filter.x.smudge", "touch "+ran)
+	must(t, node.WriteFile(filepath.Join(repo, ".git/info/attributes"), []byte("* filter=x\n")))
 	w.call(0, "rm", "review")
 	retry := w.call(0, "retry", "fix/a")
+	if _, err := os.Stat(ran); !os.IsNotExist(err) || retry["folder"] == dir {
+		t.Fatal("not a clean start", err)
+	}
 	w.state(retry["thread"], "interrupted")
 	must(t, w.h.check(ctx))
 	must(t, w.h.check(ctx))
@@ -571,9 +638,52 @@ func TestIsolatedAndDelivery(t *testing.T) {
 	if _, err = os.Stat(repo); !os.IsNotExist(err) {
 		t.Fatal("isolated repository left behind", err)
 	}
-	if ps, err := t3.Projects(ctx, w.Node["two"]); err != nil || len(ps) != 0 {
+	// All of it ran in the one project of LYNK, and its threads went with it.
+	if ps, err := t3.Projects(ctx, w.Node["two"]); err != nil || len(ps) != 1 || ps[0].Title != "LYNK" {
 		t.Fatal(ps, err)
 	}
+	var left int
+	if must(t, w.db.QueryRow("SELECT count(*) FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL").Scan(&left)); left != 0 {
+		t.Fatal("threads left behind", left)
+	}
+	// An answer that got lost: the folder leads to the thread, and the folder stays while an agent works there.
+	silent := w.add("silent", "--isolated", "--title", "silent")
+	if silent["status"] != "unconfirmed" || silent["thread"] != "" {
+		t.Fatal(silent)
+	}
+	w.call(1, "rm", "silent")
+	found := w.call(0, "show", "silent")["work"].(map[string]any)
+	if found["status"] != "running" || found["thread"] == "" || found["problem"] != nil {
+		t.Fatal(found)
+	}
+	w.state(found["thread"], "completed")
+	w.call(0, "rm", "silent")
+	if _, err := os.Stat(found["dir"].(string)); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	// The folder of a start that may still come stays too, until it is old.
+	late := w.add("late", "--isolated", "--title", "late") // call checks that no answer repeats the prompt
+	if late["status"] != "unconfirmed" {
+		t.Fatal(late)
+	}
+	w.call(1, "rm", "late")
+	past := time.Now().Add(-time.Hour)
+	must(t, os.Chtimes(workDir(w.Node["two"], "late", "receipt.json"), past, past))
+	w.call(0, "rm", "late")
+	// Older work has a project of its own, and a retry after the update runs in LYNK's. Both hold the folder.
+	mixed := w.add("mixed", "--isolated")
+	w.state(mixed["thread"], "completed")
+	source := workDir(w.Node["two"], "mixed", "source")
+	_, err = w.db.Exec(`INSERT INTO projection_projects VALUES('old','shop · mixed',?,'[]',0,NULL,NULL,NULL);
+INSERT INTO orchestration_v2_projection_threads VALUES('old','old','{}',NULL);
+INSERT INTO orchestration_v2_projection_runs VALUES('old','running',1)`, source)
+	must(t, err)
+	w.call(1, "rm", "mixed")
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal(err)
+	}
+	w.state("old", "completed")
+	w.call(0, "rm", "mixed")
 	// The same key again must not look like a repeated delivery to the hook.
 	again := w.add("fix/a", "--then", "done")
 	w.state(again["thread"], "completed")

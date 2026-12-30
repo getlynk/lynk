@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -148,22 +149,31 @@ func (m *worker) start(ctx context.Context, q task) (attempt, error) {
 		return a, err
 	}
 	dir, err := repository(ctx, m.Node, a)
-	if err == nil && a.Isolated {
-		err = t3.SaveProject(ctx, m.Node, t3.Project{Dir: dir, Title: a.Project + " · " + a.Root})
+	thread := t3.Thread{Dir: dir, Worktree: true, Base: a.Base, Title: a.Title, Model: a.Model, Prompt: q.Prompt}
+	launch := func() (t3.Running, error) { return t3.StartThread(ctx, m.Node, thread) }
+	if err == nil && a.Root != "" {
+		if thread.Dir, err = tree(ctx, m.Node, dir, a); err == nil {
+			launch, err = t3.InFolder(ctx, m.Node, thread, a.ID)
+		}
+		// With the folder in the receipt the thread can be found even if the answer is lost.
+		if err == nil {
+			a.Dir = thread.Dir
+			err = save()
+		}
 	}
 	if err != nil {
 		a.Status, a.Ended, a.Problem = "failed", time.Now().UTC(), line(err)
 		return a, save()
 	}
-	thread, err := t3.StartThread(ctx, m.Node, t3.Thread{Dir: dir, Worktree: true, Base: a.Base, Title: a.Title, Model: a.Model, Prompt: q.Prompt})
+	started, err := launch()
 	if err != nil {
 		// Neither stderr nor a matching title proves whether a thread started.
 		a.Problem = line(err)
 		return a, save()
 	}
-	a.Thread, a.Link, a.Status = thread.ID, thread.Link, "running"
-	if thread.Dir != dir {
-		a.Dir = thread.Dir
+	a.Thread, a.Link, a.Status = started.ID, started.Link, "running"
+	if started.Dir != dir {
+		a.Dir = started.Dir
 	}
 	return a, save()
 }
@@ -185,6 +195,15 @@ func (m *worker) progress(ctx context.Context, a attempt) (attempt, error) {
 			return a, nil
 		}
 		a = saved
+		if a.Thread == "" && a.Root != "" && a.Dir != "" && !ended(a.Status) {
+			found, _, err := t3.Inside(ctx, m.Node, a.Dir)
+			if err != nil {
+				return a, err
+			}
+			if len(found) == 1 {
+				a.Thread, a.Link, a.Problem = found[0].ID, found[0].Link, ""
+			}
+		}
 		if a.Thread == "" {
 			return a, nil
 		}
@@ -235,6 +254,24 @@ func (m *worker) remove(ctx context.Context, a attempt) error {
 	if last.ID != a.ID {
 		return store.ErrWorkChanged
 	}
+	var inside []t3.Running
+	if last.Root != "" {
+		var busy bool
+		if inside, busy, err = t3.Inside(ctx, m.Node, workDir(m.Node, a.Key, "")); err != nil {
+			return err
+		}
+		if busy {
+			return fmt.Errorf("%s still has a running or waiting thread", a.Key)
+		}
+		// The receipt was last written when the last start was over.
+		if st, err := os.Stat(workDir(m.Node, a.Key, "receipt.json")); err != nil || time.Since(st.ModTime()) < 5*time.Minute {
+			for _, v := range rec.Attempts {
+				if v.Status == "unconfirmed" && v.Dir != "" && !slices.ContainsFunc(inside, func(r t3.Running) bool { return r.Dir == v.Dir }) {
+					return fmt.Errorf("T3 may still be starting %s. Try again in five minutes", a.Key)
+				}
+			}
+		}
+	}
 	if last.Root == last.Key {
 		// A hub restored from a backup may not know of newer dependants.
 		// They can only be on this machine, alongside the repository.
@@ -259,6 +296,7 @@ func (m *worker) remove(ctx context.Context, a attempt) error {
 				return fmt.Errorf("%s still uses this repository. Remove it first", other.Key)
 			}
 		}
+		// Older work has a project of its own in T3.
 		dir := workDir(m.Node, a.Key, "source")
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			busy, err := t3.ProjectBusy(ctx, m.Node, dir)
@@ -280,6 +318,11 @@ func (m *worker) remove(ctx context.Context, a attempt) error {
 					break
 				}
 			}
+		}
+	}
+	for _, thread := range inside {
+		if err := t3.Delete(ctx, m.Node, thread.ID); err != nil {
+			return err
 		}
 	}
 	return os.RemoveAll(workDir(m.Node, a.Key, ""))

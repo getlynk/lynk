@@ -166,6 +166,13 @@ func repository(ctx context.Context, n *node.Node, a attempt) (string, error) {
 	return repo, nil
 }
 
+// tree checks out the base for one attempt. An earlier agent could have changed the configuration of this repository.
+func tree(ctx context.Context, n *node.Node, repo string, a attempt) (string, error) {
+	dir := workDir(n, a.Key, "tree-"+a.ID)
+	_, err := gitWith(ctx, withoutFilters(ctx, repo), repo, "-c", "submodule.recurse=false", "worktree", "add", "-q", "-b", "work-"+a.ID, dir, a.Base)
+	return dir, err
+}
+
 // A missing T3 path must never make the project's own HEAD look like the result.
 func resultCommit(ctx context.Context, n *node.Node, a attempt) string {
 	if !filepath.IsAbs(a.Dir) || !commitID.MatchString(a.Base) {

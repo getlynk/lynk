@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,13 +18,11 @@ var settleWait = 2 * time.Second
 
 func StartThread(ctx context.Context, n *node.Node, t Thread) (Running, error) {
 	if t.Dir == "" {
-		t.Dir = n.Data("threads")
-		if err := os.MkdirAll(t.Dir, 0700); err != nil {
-			return Running{}, err
-		}
-		if e := SaveProject(ctx, n, Project{Dir: t.Dir, Title: "LYNK"}); e != nil {
+		p, e := own(ctx, n)
+		if e != nil {
 			return Running{}, e
 		}
+		t.Dir = p.Dir
 	}
 	args := []string{"thread", "start", "--json"}
 	if t.Schema != "" {
@@ -124,6 +121,7 @@ func accept(ctx context.Context, n *node.Node, p pairing) error {
 
 // Register installs the reciprocal half of Link on the authenticated peer mux.
 func Register(d *node.Daemon) {
+	d.Every("T3 projects", time.Hour, func(ctx context.Context) error { return tidy(ctx, d.Node) })
 	d.Mux.HandleFunc("GET /t3/link", func(w http.ResponseWriter, r *http.Request) {
 		known, e := Linked(r.Context(), d.Node)
 		if e != nil {
