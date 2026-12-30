@@ -1,5 +1,5 @@
 name: test
-# Quick on purpose: the slow tests run before a release, on a machine of our own. See docs/design.md.
+# Quick tests and targeted race checks on Linux for pull requests and main; full release checks run before tagging. See docs/design.md.
 on:
   push: { branches: [main] }
   pull_request: { paths-ignore: ["docs/**", "brand/**", "*.md"] }
@@ -7,15 +7,47 @@ permissions: { contents: read }
 concurrency: { group: "test-${{ github.event_name }}-${{ github.ref }}", cancel-in-progress: true } # only the newest push counts; a merged pull request has the ref of main
 jobs:
   test:
-    strategy:
-      fail-fast: false # a cancelled run saves nothing for the next one
-      matrix: { os: "${{ fromJSON(github.event_name == 'push' && '[\"ubuntu-latest\", \"macos-latest\"]' || '[\"ubuntu-latest\"]') }}" }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     env: { CGO_ENABLED: "0" }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
       - run: git config --global user.name test && git config --global user.email test@example.com
-      - run: test -z "$(gofmt -l .)" && go vet ./... && go test -short -vet=off -timeout 5m ./...
+      - name: Format, vet, cross-build, and build test binary
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/lynk
+          GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/lynk
+          go build -o /tmp/lynk-test-bin ./cmd/lynk
+      - name: Quick tests
+        run: |
+          start=$(date +%s)
+          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -short -vet=off -timeout 2m ./...
+          took=$(($(date +%s) - start))
+          echo "quick tests took ${took}s (limit 50s)"
+          test "$took" -le 50
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: { CGO_ENABLED: "1" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: git config --global user.name test && git config --global user.email test@example.com
+      - name: Build test binary
+        run: CGO_ENABLED=0 go build -o /tmp/lynk-test-bin ./cmd/lynk
+      - name: Race tests on concurrent packages
+        run: |
+          start=$(date +%s)
+          LYNK_TEST_PROGRAM=/tmp/lynk-test-bin go test -race -short -vet=off -timeout 2m \
+            ./internal/node ./internal/settings ./internal/artifact ./internal/artifact/store \
+            ./internal/cron ./internal/hook ./internal/work ./internal/task ./internal/runner \
+            ./internal/notify ./internal/page ./internal/project ./internal/site ./internal/machine
+          took=$(($(date +%s) - start))
+          echo "race tests took ${took}s (limit 65s)"
+          test "$took" -le 65
