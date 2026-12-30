@@ -204,10 +204,20 @@ func TestQueue(t *testing.T) {
 			t.Fatal(args, text)
 		}
 	}
+	if _, text, err := f.lynk("hub", "keep", "first", "--hours", "1"); err == nil || !strings.Contains(text, "simulator_taken") {
+		t.Fatal(text)
+	}
+	// It holds none for long.
+	if _, text, err := f.lynk("hub", "add", "never", "--hours", "5"); err == nil || !strings.Contains(text, "at most 4 hours") {
+		t.Fatal(text)
+	}
 	if h := f.add("first", "--share"); h.ID != "ID-1" || h.Thread.ID != "" {
 		t.Fatalf("%+v", h)
 	}
 	f.thread = ""
+	if _, text, err := f.lynk("hub", "keep", "first", "--hours", "72"); err != nil {
+		t.Fatal(text)
+	}
 	for _, args := range [][]string{{"--device", "iPhone 4"}, {"--system", "12"}, {"--device", "iPhone Duo", "--on", "book"}} {
 		if _, text, err := f.lynk("hub", append([]string{"add", "never"}, args...)...); err == nil || !strings.Contains(text, "simulator_unfit") {
 			t.Fatal(args, text)
@@ -401,7 +411,7 @@ func TestTidy(t *testing.T) {
 		}
 	}
 	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
-	over["just finished"], over["finished"], over["wanted"], over["kept"] = ago(time.Minute), ago(time.Hour), ago(time.Hour), ago(time.Hour)
+	over["just finished"], over["finished"], over["wanted"], over["kept"] = ago(grace-time.Minute), ago(grace+time.Minute), ago(time.Hour), ago(time.Hour)
 	if err := s.change(func(all []Held) []Held {
 		for i, h := range all {
 			if h.Name != "wanted" {

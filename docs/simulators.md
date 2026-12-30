@@ -3,7 +3,7 @@
 Several people and agents need simulators at the same time, and each one takes memory. LYNK makes one for whoever asks, on the Mac with the most room.
 
 ```sh
-lynk simulator add checkout                      # the newest iPhone, for 4 hours
+lynk simulator add checkout                      # the newest iPhone, for 2 hours
 lynk simulator add checkout --device "iPhone Duo" --system 27 --hours 8
 ```
 
@@ -22,8 +22,9 @@ Asking again for the same name gives you the same simulator, booted again if it 
 One that an agent asked for belongs to its T3 thread, together with the subagents of that thread:
 
 - The list and the page show the thread.
+- An agent gets at most 4 hours at a time and asks again when it needs longer. With `simulator keep` it gets up to 24, for a person who tries something later, and only for one of its own thread. A person gets up to 72.
 - Another thread that takes the same name is refused, unless it adds `--share`. It can't remove the simulator either, and no agent removes one that somebody watches in the browser, unless it adds `--force`.
-- Ten minutes after the thread is settled, archived or deleted, the simulator goes too. It stays if somebody asked for it after that or watches it. One that somebody kept with `simulator keep` stays until that time is over. If the machine of the thread is away, it stays until its time is over.
+- Three minutes after the thread is settled, archived or deleted, or its work is merged, the simulator goes too. Merged means: every pull request of the thread is closed, one of them merged, and neither the thread nor a subagent works or went on since. It stays if somebody asked for it after that or watches it. One that somebody kept with `simulator keep` stays until that time is over. If the machine of the thread is away, it stays until its time is over.
 
 A Mac takes part when it has Xcode with an iOS runtime and may do iOS work: `lynk machine set NAME --group ios=allow`, or `ios=deny` to keep it out.
 

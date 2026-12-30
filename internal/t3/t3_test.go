@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,8 +35,9 @@ func fixture(t *testing.T) (*node.Node, *sql.DB) {
 insert into projection_projects values ('p','Shop','/shop','[{"id":"other","command":"test","runOnWorktreeCreate":true}]',0,null);
 create table orchestration_v2_projection_threads(thread_id,title,payload_json,project_id,archived_at,deleted_at);
 insert into orchestration_v2_projection_threads values ('1','work','{"worktreePath":"/tree"}','p',null,null),('2','child','{"worktreePath":"/tree","settledOverride":"settled","settledAt":"now","lineage":{"relationshipToParent":"subagent"}}','p',null,null);
-create table orchestration_v2_projection_runs(thread_id,status,requested_at);
-insert into orchestration_v2_projection_runs values ('1','running','2026-01-02T03:04:05Z'),('2','waiting','2026-01-02T03:04:05Z');`)
+create table orchestration_v2_projection_subagents(thread_id,status,completed_at);
+create table orchestration_v2_projection_runs(thread_id,status,requested_at,completed_at);
+insert into orchestration_v2_projection_runs(thread_id,status,requested_at) values ('1','running','2026-01-02T03:04:05Z'),('2','waiting','2026-01-02T03:04:05Z');`)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -58,7 +60,7 @@ func TestRead(t *testing.T) {
 	}
 	// A finished subagent without a folder of its own worked in the one of its first thread.
 	if _, e := db.Exec(`insert into ` + threads + ` values ('3','','{"worktreePath":"/other"}','p',null,null),('4','','{"worktreePath":null,"lineage":{"rootThreadId":"3"}}','p',null,null);
-insert into ` + runs + ` values ('4','completed','2026-01-02T05:00:00.5Z')`); e != nil {
+insert into ` + runs + ` values ('4','completed','2026-01-02T05:00:00.5Z',null)`); e != nil {
 		t.Fatal(e)
 	}
 	for hour, want := range map[int]string{4: "/other /tree", 6: "/tree"} {
@@ -93,7 +95,7 @@ insert into ` + runs + ` values ('4','completed','2026-01-02T05:00:00.5Z')`); e 
 	if state, tree, e := LatestRun(ctx, n, "1"); e != nil || state != "running" || tree != "/tree" {
 		t.Fatal(state, tree, e)
 	}
-	if _, e := db.Exec("insert into " + runs + " values ('1','completed','2026-01-03T03:04:05Z')"); e != nil {
+	if _, e := db.Exec("insert into " + runs + " values ('1','completed','2026-01-03T03:04:05Z',null)"); e != nil {
 		t.Fatal(e)
 	}
 	if state, _, e := LatestRun(ctx, n, "1"); e != nil || state != "completed" {
@@ -104,6 +106,37 @@ insert into ` + runs + ` values ('4','completed','2026-01-02T05:00:00.5Z')`); e 
 	}
 	if w, e := Worktrees(ctx, n); w != nil || e != ErrChanged {
 		t.Fatal(w, e)
+	}
+}
+
+// A thread whose work is merged is finished, but not one where the work goes on.
+func TestMerged(t *testing.T) {
+	n, db := fixture(t)
+	merged, closed := `{"snapshot":{"state":"merged","mergedAt":"2026-01-02T05:00:00Z","closedAt":"2026-01-02T05:00:00Z"}}`, `{"snapshot":{"state":"closed","closedAt":"2026-01-02T04:00:00Z"}}`
+	for i, c := range []struct{ pulls, more, sql, want string }{
+		{pulls: merged + "," + closed, want: "05:00"},
+		{pulls: merged, sql: `insert into ` + runs + ` values ('ID-sub','completed','2026-01-02T04:50:00Z','2026-01-02T05:10:00Z')`, want: "05:10"},
+		{pulls: closed},
+		{pulls: merged + `,{"snapshot":{"state":"open"}}`},
+		{pulls: merged + `,{"snapshot":null}`},
+		{pulls: ""},
+		{pulls: merged, more: `,"settledOverride":"active"`},
+		{pulls: merged, more: `,"unsettledAt":"2026-01-02T05:30:00Z"`},
+		{pulls: merged, sql: `insert into ` + runs + ` values ('ID-sub','completed','2026-01-02T05:10:00Z','2026-01-02T05:20:00Z')`},
+		{pulls: merged, sql: `insert into ` + runs + ` values ('ID-sub','running','2026-01-02T04:50:00Z',null)`},
+		{pulls: merged, sql: `insert into ` + subagents + ` values ('ID','running',null)`},
+	} {
+		id := fmt.Sprint("m", i)
+		if _, e := db.Exec(`insert into `+threads+` values (?,'',?,'p',null,null),(?,'',?,'p',null,null)`, id, `{"pullRequests":[`+c.pulls+`]`+c.more+`}`, id+"-sub", `{"lineage":{"rootThreadId":"`+id+`"}}`); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := db.Exec(strings.ReplaceAll(c.sql, "ID", id)); e != nil {
+			t.Fatal(e)
+		}
+		at, e := Finished(t.Context(), n, id)
+		if got := at.Format("15:04"); e != nil || got != c.want && !(at.IsZero() && c.want == "") {
+			t.Error(c, got, e)
+		}
 	}
 }
 

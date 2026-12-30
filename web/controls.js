@@ -1031,7 +1031,7 @@ function keys([machine, name]) {
   f.verb.onchange();
 }
 
-const hours = field('Hours from now', 'hours', 4, 'type="number" min="1" max="72" required');
+const hours = n => field('Hours from now', 'hours', n, 'type="number" min="1" max="72" required');
 function simulator() {
   const devices = new Set(macs().flatMap(m => Object.values(m.parts.simulators.systems).flat()));
   const taken = [...waiting(), ...Object.values(s.resources).filter(x => x.type === 'simulator')].map(x => x.name);
@@ -1043,7 +1043,7 @@ function simulator() {
     nameField(free) +
       select('Device', 'device', [['', 'The newest iPhone'], ...devices]) +
       select('Machine', 'on', [['', 'The one with the most room'], ...macs().map(m => m.name)]) +
-      hours +
+      hours(2) +
       '<p>Then it is removed with everything on it. If no Mac has room now, it waits for its turn.</p>',
     build,
     'Add'
@@ -1575,7 +1575,7 @@ const actions = {
   keep: name =>
     editor(
       `Keep ${name} longer`,
-      hours + '<p>It stays until then, also when its thread is finished.</p>',
+      hours(4) + '<p>It stays until then, also when its thread is finished.</p>',
       v => order('simulator', 'keep', name, '--hours', v.hours),
       'Keep'
     ),
