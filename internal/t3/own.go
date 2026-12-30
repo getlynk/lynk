@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,10 +36,37 @@ func own(ctx context.Context, n *node.Node) (Project, error) {
 	}
 	for _, p := range ps {
 		if p.Dir == dir && p.Setup == "" {
+			_ = oneRow(ctx, n, p) // or the next time: a message matters more than how the list looks
 			return p, nil
 		}
 	}
 	return Project{}, ErrChanged
+}
+
+// oneRow lets T3 show the projects of all machines as one: it joins those whose repositories have the same origin. This
+// address leads nowhere. Nothing is kept in the repository, so threads work in the folder and not in worktrees of it.
+func oneRow(ctx context.Context, n *node.Node, p Project) error {
+	const origin = "https://lynk.invalid/lynk/automations"
+	git := func(args ...string) (string, error) {
+		b, e := exec.CommandContext(ctx, "git", append([]string{"-C", p.Dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+			"-c", "user.name=LYNK", "-c", "user.email=lynk@localhost"}, args...)...).Output()
+		return strings.TrimSpace(string(b)), e
+	}
+	if _, e := os.Lstat(filepath.Join(p.Dir, ".git")); e == nil {
+		if at, _ := git("config", "--local", "remote.origin.url"); at == origin {
+			return nil
+		}
+	}
+	// The origin comes last: without it, all of this runs again.
+	if e := updateProject(ctx, n, p.ID, script{"defaultThreadEnvMode": "local"}); e != nil {
+		return e
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "Threads that LYNK starts"}, {"config", "--local", "remote.origin.url", origin}} {
+		if _, e := git(args...); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 // InFolder prepares a thread of LYNK's own project that works in t.Dir, a folder of any repository. T3's command only takes
