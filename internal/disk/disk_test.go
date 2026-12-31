@@ -690,7 +690,8 @@ func TestBlockedScanDoesNotStopJob(t *testing.T) {
 		Tried: prevTried,
 		Last:  prevLast,
 	}))
-	oldReadDir, oldTimeout := readDir, scanTimeout
+	oldReadDir, oldTimeout, oldBusy := readDir, scanTimeout, diskBusy
+	diskBusy = func() bool { return false } // a backup on this machine must not decide
 	release := make(chan struct{})
 	entered := make(chan struct{})
 	var enterOnce, releaseOnce sync.Once
@@ -701,7 +702,7 @@ func TestBlockedScanDoesNotStopJob(t *testing.T) {
 		for scanBusy.Load() && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 		}
-		readDir, scanTimeout = oldReadDir, oldTimeout
+		readDir, scanTimeout, diskBusy = oldReadDir, oldTimeout, oldBusy
 	})
 	scanTimeout = 50 * time.Millisecond
 	readDir = func(p string) ([]os.DirEntry, error) {
