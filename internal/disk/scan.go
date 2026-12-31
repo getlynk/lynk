@@ -3,11 +3,14 @@ package disk
 import (
 	"cmp"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -117,9 +120,130 @@ func inventory(n *node.Node, ms []mount) []DiskInfo {
 	}
 	return out
 }
+
+var readDir = os.ReadDir
+var scanTimeout = 10 * time.Minute
+var scanBusy atomic.Bool
+
+func stripDataVolume(p string) string {
+	p = filepath.Clean(p)
+	if p == "/System/Volumes/Data" {
+		return "/"
+	}
+	if rest, ok := strings.CutPrefix(p, "/System/Volumes/Data/"); ok {
+		return "/" + rest
+	}
+	return p
+}
+
+// darwinProtected lists paths that can trigger macOS permission prompts or hang on removable/network mounts.
+func darwinProtected(home, p string) bool {
+	p = stripDataVolume(p)
+	home = stripDataVolume(home)
+	for _, root := range []string{"/Volumes", "/Network", "/System", "/dev", "/cores", "/.Spotlight-V100", "/.fseventsd", "/.Trashes", "/.DocumentRevisions-V100", "/.TemporaryItems", "/.vol", "/private/var/db", "/private/var/folders", "/private/var/protected", "/private/var/root", "/private/var/audit", "/private/var/backups"} {
+		if within(p, root) {
+			return true
+		}
+	}
+	if strings.HasPrefix(p, "/Library/") && !within(p, "/Library/Developer") && !within(p, "/Library/Caches") {
+		return true
+	}
+	if home == "" || home == "/" || !strings.HasPrefix(p, home+"/") {
+		return false
+	}
+	rel := strings.TrimPrefix(p, home+"/")
+	for _, name := range []string{"Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", ".Trash"} {
+		if within(rel, name) {
+			return true
+		}
+	}
+	libRel, ok := strings.CutPrefix(rel, "Library/")
+	if !ok {
+		return false
+	}
+	for _, allowed := range []string{"Developer", "Android", "pnpm"} {
+		if within(libRel, allowed) {
+			return false
+		}
+	}
+	if libRel == "Caches" {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(libRel, "Caches/"); ok {
+		seg, _, _ := strings.Cut(rest, "/")
+		if strings.HasPrefix(seg, "com.apple.") || slices.Contains([]string{"CloudKit", "FamilyCircle", "GeoServices", "PassKit", "SiriTTS"}, seg) {
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+func walkTree(root string, fn fs.WalkDirFunc) error {
+	st, e := os.Lstat(root)
+	if e != nil {
+		return fn(root, nil, e)
+	}
+	return walkEntry(root, fs.FileInfoToDirEntry(st), fn)
+}
+
+func walkEntry(p string, d fs.DirEntry, fn fs.WalkDirFunc) error {
+	if e := fn(p, d, nil); e != nil {
+		if d.IsDir() && errors.Is(e, filepath.SkipDir) {
+			return nil
+		}
+		return e
+	}
+	if !d.IsDir() {
+		return nil
+	}
+	entries, e := readDir(p)
+	if e != nil {
+		if err := fn(p, d, e); err != nil && !errors.Is(err, filepath.SkipDir) {
+			return err
+		}
+		return nil
+	}
+	for _, entry := range entries {
+		if e := walkEntry(filepath.Join(p, entry.Name()), entry, fn); e != nil {
+			if errors.Is(e, filepath.SkipDir) {
+				return nil
+			}
+			return e
+		}
+	}
+	return nil
+}
+
+func markPartial(ds []DiskInfo, note string) []DiskInfo {
+	for i := range ds {
+		ds[i].Partial = true
+		ds[i].Notes = append(ds[i].Notes, note)
+	}
+	return ds
+}
+
 func Scan(ctx context.Context, n *node.Node) []DiskInfo {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ds := inventory(n, mounts())
+	if !scanBusy.CompareAndSwap(false, true) {
+		return markPartial(ds, "Previous scan is still blocked")
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
+	done := make(chan []DiskInfo, 1)
+	go func() {
+		defer scanBusy.Store(false)
+		done <- scanAll(scanCtx, n)
+	}()
+	select {
+	case out := <-done:
+		return out
+	case <-scanCtx.Done():
+		return markPartial(ds, "Scan timed out")
+	}
+}
+
+func scanAll(ctx context.Context, n *node.Node) []DiskInfo {
 	ms := mounts()
 	ds := inventory(n, ms)
 	for i := range ds {
@@ -152,7 +276,7 @@ func Scan(ctx context.Context, n *node.Node) []DiskInfo {
 		freeze := config(n.Me()).Freeze
 		checkAt := time.Now().Add(time.Second)
 		keep := n.Me().Keep
-		err := filepath.WalkDir(d.Mount, func(p string, entry os.DirEntry, e error) error {
+		err := walkTree(d.Mount, func(p string, entry os.DirEntry, e error) error {
 			if len(freeze) > 0 && time.Now().After(checkAt) {
 				if frozen(freeze, time.Now()) {
 					return context.Canceled
@@ -167,6 +291,13 @@ func Scan(ctx context.Context, n *node.Node) []DiskInfo {
 				return nil
 			}
 			if skip[p] || (filepath.Dir(p) == "/home" || filepath.Dir(p) == "/Users" || filepath.Dir(p) == "/System/Volumes/Data/Users") && !within(home, p) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if runtime.GOOS == "darwin" && darwinProtected(home, p) {
+				unreadable = true
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}

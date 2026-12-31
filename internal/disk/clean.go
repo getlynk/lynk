@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -100,6 +101,9 @@ func isRealHome(n *node.Node) bool {
 	return e == nil && realHome != "" && node.Real(realHome) == node.Real(n.Home)
 }
 func (b *planner) allowed(p string) bool {
+	if runtime.GOOS == "darwin" && darwinProtected(b.n.Home, p) {
+		return false
+	}
 	mt := mountFor(b.ms, p)
 	if !mt.local() || !filepath.IsAbs(p) || p == mt.path || KeptPath(b.n.Home, p, b.m.Keep) {
 		return false
@@ -248,6 +252,9 @@ func restartGuard(ctx context.Context, n *node.Node) bool {
 					p = filepath.Join(n.Home, strings.SplitN(p, "/", 2)[1])
 				}
 				if filepath.IsAbs(p) && (strings.HasSuffix(p, ".sh") || within(p, n.Home)) {
+					if runtime.GOOS == "darwin" && darwinProtected(n.Home, p) {
+						continue
+					}
 					if st, e := os.Lstat(p); e == nil && st.Mode().IsRegular() && st.Size() < 1e6 {
 						data, _ := os.ReadFile(p)
 						if hasRestart(string(data)) {

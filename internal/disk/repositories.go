@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -115,6 +116,9 @@ func (b *planner) repositories() {
 		}
 	}
 	for root := range roots {
+		if runtime.GOOS == "darwin" && darwinProtected(b.n.Home, root) {
+			continue
+		}
 		st, e := os.Lstat(filepath.Join(root, ".git"))
 		if e != nil || !st.IsDir() || !b.allowed(root) || b.a.busy(b.n.Home, root) {
 			continue

@@ -61,6 +61,7 @@ type summary struct {
 	Machine string    `json:"machine"`
 	At      time.Time `json:"at"`
 	Away    bool      `json:"away"`
+	Overdue string    `json:"overdue,omitempty"`
 	Told
 	Shared int64            `json:"shared"`
 	Unseen int64            `json:"unseen"`
@@ -95,6 +96,8 @@ func report(ctx context.Context, n *node.Node, scan bool) summary {
 		ds[0].Notes = append(ds[0].Notes, "Run lynk disk show "+n.Name+" --scan to measure folders now")
 	}
 	s := summary{Machine: n.Name, At: now, Told: summarize(n, st, now, ds), CanGo: map[string]int64{"safe": 0, "moderate": 0, "ask": 0, "up_to": 0}}
+	st.Freeze = config(n.Me()).Freeze
+	s.Overdue = overdue(st, now)
 	if len(ds) > 0 {
 		s.Shared = ds[0].Shared
 		s.Unseen = ds[0].Unseen
@@ -106,8 +109,15 @@ func report(ctx context.Context, n *node.Node, scan bool) summary {
 		p.Items = append(p.Items, other.Items...)
 		p.Warnings = append(p.Warnings, other.Warnings...)
 	}
+	var warnings []string
+	addWarn := func(msg string) {
+		if msg != "" && !slices.Contains(warnings, msg) {
+			warnings = append(warnings, msg)
+		}
+	}
+	addWarn(s.Warning)
 	if e != nil {
-		s.Warning = notify.Redact(e.Error())
+		addWarn(notify.Redact(e.Error()))
 	} else {
 		for _, i := range p.Items {
 			s.CanGo[i.Tier] += i.Counted
@@ -115,10 +125,11 @@ func report(ctx context.Context, n *node.Node, scan bool) summary {
 				s.CanGo["up_to"] += i.UpTo
 			}
 		}
-		if len(p.Warnings) > 0 {
-			s.Warning = strings.Join(p.Warnings, ". ")
+		for _, w := range p.Warnings {
+			addWarn(w)
 		}
 	}
+	s.Warning = strings.Join(warnings, ". ")
 	return s
 }
 func get(c *cli.Ctx) (summary, error) {
@@ -151,6 +162,13 @@ func show(c *cli.Ctx) error {
 	if e != nil {
 		return e
 	}
+	if s.Overdue == "" && !s.Away {
+		var freeze []string
+		if m, err := c.Node.Settings().Machine(s.Machine); err == nil {
+			freeze = config(m).Freeze
+		}
+		s.Overdue = overdueTold(s.Told, freeze, s.At)
+	}
 	data, _ := json.Marshal(s)
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(data, &fields)
@@ -160,6 +178,9 @@ func show(c *cli.Ctx) error {
 	c.Say("%s at %s", s.Machine, s.At.Format(time.RFC3339))
 	if s.Away {
 		c.Say("Away. Showing the last report")
+	}
+	if s.Overdue != "" {
+		c.Say("%s", s.Overdue)
 	}
 	for i, d := range s.Disks {
 		extra := ""

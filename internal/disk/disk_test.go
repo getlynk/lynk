@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,6 +333,29 @@ func TestDue(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		name   string
+		st     State
+		told   Told
+		freeze []string
+		want   bool
+	}{
+		{"fine fresh", State{Looked: now.Add(-7 * time.Hour)}, Told{Looked: now.Add(-7 * time.Hour)}, nil, false},
+		{"fine overdue", State{Looked: now.Add(-9 * time.Hour)}, Told{Looked: now.Add(-9 * time.Hour)}, nil, true},
+		{"fast fresh", State{Looked: now.Add(-90 * time.Minute), Fast: true}, Told{Looked: now.Add(-90 * time.Minute), Disks: []DiskInfo{{Mount: "/tmp", Level: "watch"}}}, nil, false},
+		{"fast overdue", State{Looked: now.Add(-3 * time.Hour), Fast: true}, Told{Looked: now.Add(-3 * time.Hour), Disks: []DiskInfo{{Mount: "/tmp", Level: "watch"}}}, nil, true},
+		{"old peer overdue", State{Next: now.Add(-3 * time.Hour)}, Told{Next: now.Add(-3 * time.Hour)}, nil, true},
+		{"old peer frozen", State{Next: now.Add(-3 * time.Hour), Freeze: []string{"08:00-10:00 UTC"}}, Told{Next: now.Add(-3 * time.Hour)}, []string{"08:00-10:00 UTC"}, false},
+	} {
+		t.Run("overdue/"+tc.name, func(t *testing.T) {
+			if got := overdue(tc.st, now) != ""; got != tc.want {
+				t.Fatalf("overdue = %v, want %v", got, tc.want)
+			}
+			if got := overdueTold(tc.told, tc.freeze, now) != ""; got != tc.want {
+				t.Fatalf("overdueTold = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 func TestGrowth(t *testing.T) {
 	now := time.Now()
@@ -450,6 +476,31 @@ func TestSummaryAndPolicy(t *testing.T) {
 	roundedTold := RoundTold(Told{Disks: []DiskInfo{{Mount: "/", Total: 100 * gb, Free: 50 * gb}, {Mount: "/data", Total: 1900 * gb, Free: 300 * gb, Growth: &Growth{D7: &rate, DaysLeft: &days}}}})
 	if roundedTold.Disks[1].Growth == nil || *roundedTold.Disks[1].Growth.D7 != 1e8 || *roundedTold.Disks[1].Growth.DaysLeft != 12.3 {
 		t.Fatalf("per-disk growth not rounded: %+v", roundedTold.Disks[1].Growth)
+	}
+	for _, p := range []string{
+		"/Users/u/Desktop", "/Users/u/Documents", "/Users/u/Downloads",
+		"/Users/u/Movies", "/Users/u/Music", "/Users/u/Pictures", "/Users/u/.Trash",
+		"/Users/u/Library/Containers", "/Users/u/Library/Group Containers",
+		"/Users/u/Library/Application Support", "/Users/u/Library/Mobile Documents",
+		"/Users/u/Library/CloudStorage", "/Users/u/Library/Mail",
+		"/Users/u/Library/Messages", "/Users/u/Library/Safari",
+		"/Users/u/Library/Caches/com.apple.Safari",
+		"/Volumes/USB", "/Network/Share",
+	} {
+		if !darwinProtected("/Users/u", p) {
+			t.Fatalf("expected %q to be protected on darwin", p)
+		}
+	}
+	for _, p := range []string{
+		"/Users/u/code/app",
+		"/Users/u/Library/Developer/Xcode/DerivedData",
+		"/Users/u/Library/Caches/go-build",
+		"/Users/u/Library/Android/sdk",
+		"/System/Volumes/Data/Users/u/Library/Developer/CoreSimulator",
+	} {
+		if darwinProtected("/Users/u", p) {
+			t.Fatalf("expected %q to be allowed on darwin", p)
+		}
 	}
 }
 
@@ -604,6 +655,90 @@ func stoppedBuilds(t *testing.T, alias bool) {
 }
 
 func TestCleanStoppedBuilds(t *testing.T) { stoppedBuilds(t, false) }
+
+func TestBlockedScanDoesNotStopJob(t *testing.T) {
+	n := testnet.New(t, "one").Node["one"]
+	repo := settings.Repo{Dir: n.Data("settings")}
+	files, e := repo.Load(t.Context())
+	must(t, e)
+	m := n.Me()
+	m.Disk = &settings.Disk{Auto: "off"}
+	files, e = repo.Save(t.Context(), settings.Change{
+		Base:  files.Rev,
+		By:    "test",
+		Why:   "disable auto cleanup",
+		Files: map[string]string{"machines/one.yaml": settings.Encode(m)},
+	})
+	must(t, e)
+	must(t, node.WriteJSON(n.Data("settings.json"), files))
+	n, e = node.OpenAt(n.Home)
+	must(t, e)
+	t.Setenv("HOME", n.Home)
+	t.Setenv("PATH", n.Home)
+	d := node.NewDaemon(n)
+	blocked := filepath.Join(n.Home, "blocked")
+	must(t, os.Mkdir(blocked, 0700))
+	blockedInfo, e := os.Stat(blocked)
+	must(t, e)
+	prevLast := time.Now().Add(-24 * time.Hour).Round(0)
+	prevTried := time.Now().Add(-24 * time.Hour).Round(0)
+	must(t, node.WriteJSON(n.State("disk", "state.json"), State{
+		Next:  time.Now().Add(-time.Hour).Round(0),
+		Tried: prevTried,
+		Last:  prevLast,
+	}))
+	oldReadDir, oldTimeout := readDir, scanTimeout
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	var opens atomic.Int32
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		deadline := time.Now().Add(2 * time.Second)
+		for scanBusy.Load() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		readDir, scanTimeout = oldReadDir, oldTimeout
+	})
+	scanTimeout = 50 * time.Millisecond
+	readDir = func(p string) ([]os.DirEntry, error) {
+		if filepath.Base(p) == "blocked" {
+			opens.Add(1)
+			enterOnce.Do(func() { close(entered) })
+			<-release
+			return nil, nil
+		}
+		return []os.DirEntry{fs.FileInfoToDirEntry(blockedInfo)}, nil
+	}
+	w := &watcher{}
+	must(t, w.check(t.Context(), d))
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scan never entered blocked dir")
+	}
+	st := load[State](n, "state.json")
+	if !st.Tried.After(prevTried) || !st.Last.Equal(prevLast) || st.Warning != "Scan timed out" {
+		t.Fatalf("unexpected state after blocked scan: %+v", st)
+	}
+	second := Scan(t.Context(), n)
+	if len(second) == 0 || !second[0].Partial || !slices.Contains(second[0].Notes, "Previous scan is still blocked") {
+		t.Fatalf("expected second scan to skip while blocked, got %+v", second)
+	}
+	w.st.Fast = true
+	must(t, w.check(t.Context(), d))
+	if got := opens.Load(); got != 1 {
+		t.Fatalf("blocked dir opened %d times, want 1", got)
+	}
+	releaseOnce.Do(func() { close(release) })
+	deadline := time.Now().Add(2 * time.Second)
+	for scanBusy.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if scanBusy.Load() {
+		t.Fatal("scanBusy stayed set after blocked read returned")
+	}
+}
 
 func TestRestartGuard(t *testing.T) {
 	home := node.Real(t.TempDir())
