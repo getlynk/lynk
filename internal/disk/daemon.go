@@ -17,6 +17,8 @@ import (
 const rules = "Use lynk disk show and lynk disk clean --dry-run. Never delete by hand. Never touch ask items without explicit user approval. Check active T3 threads before proposing any worktree. Never restart services."
 const slowInterval = 6 * time.Hour
 
+var diskBusy = ioBusy
+
 type State struct {
 	Tried      time.Time         `json:"tried"`
 	Next       time.Time         `json:"next"`
@@ -285,7 +287,7 @@ func (w *watcher) check(ctx context.Context, d *node.Daemon) error {
 		w.st = st
 		return nil
 	}
-	st.Busy = ioBusy()
+	st.Busy = diskBusy()
 	ds := inventory(n, mounts())
 	if len(ds) == 0 {
 		w.st = st
