@@ -134,6 +134,16 @@ func programs(ctx context.Context, n *node.Node) []Program {
 
 var versionRE = regexp.MustCompile(`[0-9]+(\.[0-9]+)+([-+][a-zA-Z0-9.-]+)?`)
 
+// x86sim finds the newest iOS that x86Sim has on Linux.
+func x86sim(home string) (version string) {
+	all, _ := filepath.Glob(filepath.Join(home, ".local/share/x86sim/runtimes/ios-*/RuntimeRoot"))
+	for _, p := range all {
+		v, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(filepath.Dir(p)), "ios-"), "-") // ios-27.3-24C64-arm64
+		version = max(version, v)
+	}
+	return version
+}
+
 // simctl lists empty runtimes too. A watch or TV device does not qualify for iOS work.
 func iosRuntime(devices string) string {
 	var version string
@@ -206,7 +216,10 @@ func tools(ctx context.Context, n *node.Node, last map[string]Tool) (out map[str
 		}
 	} else {
 		out["xcode"] = Tool{Why: "Use a Mac with Xcode"}
-		out["simulators"] = Tool{Why: "Use a Mac with Xcode"}
+		out["simulators"] = Tool{Why: "Use a Mac with Xcode, or install x86Sim and a version of iOS"}
+		if v := x86sim(n.Home); v != "" {
+			out["simulators"] = Tool{OK: true, Version: v}
+		}
 	}
 	adb := "adb"
 	for _, dir := range []string{os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT"), filepath.Join(n.Home, "Android/Sdk"), filepath.Join(n.Home, "Library/Android/sdk")} {

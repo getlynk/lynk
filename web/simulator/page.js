@@ -140,6 +140,7 @@ function start() {
     else if (data.track) show(data.track);
     else if (data.width) shown(data);
     else if (data.stopped != null) stop(data.stopped);
+    else if (data.link) location.replace(data.link);
     else if (data.touch != null) {
       touch = data.touch;
       if (!touch) release();

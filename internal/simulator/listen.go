@@ -42,12 +42,17 @@ type pass struct {
 	Hash  string `json:"hash"`
 	Token string `json:"token"`
 	Folds bool   `json:"folds,omitempty"`
+	Link  string `json:"link,omitempty"` // instead of the rest: the page of x86Sim, which shows it
 }
 
 func (s *service) pass(ctx context.Context, name string) (pass, error) {
 	x, err := s.find(ctx, name)
 	if err != nil {
 		return pass{}, err
+	}
+	if s.link != nil {
+		at, err := s.link(ctx, s.d.Settings(), s.d.Name, x)
+		return pass{Link: at}, err
 	}
 	engine, err := s.engine(ctx, x.ID)
 	if err != nil {

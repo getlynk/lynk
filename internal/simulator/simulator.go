@@ -1,5 +1,5 @@
-// Package simulator gives iOS simulators to whoever asks, on the Mac with the most room (queue.go), and shows
-// a running one on the page and takes its touches (listen.go, show.go).
+// Package simulator gives iOS simulators to whoever asks, on the Mac or the Linux machine with x86Sim that has the most
+// room (queue.go), and shows a running one on the page and takes its touches (listen.go, show.go).
 package simulator
 
 import (
@@ -24,7 +24,7 @@ type device struct {
 	Folds    bool
 }
 
-// mac is what only a Mac can do. Tests bring their own.
+// mac is what only a Mac can do, or x86Sim on Linux. Tests bring their own.
 type mac struct {
 	find    func(ctx context.Context, name string) (device, error)                  // one that runs, by name or ID
 	engine  func(ctx context.Context, id string, args ...string) (*exec.Cmd, error) // the first time it takes a few seconds
@@ -34,6 +34,12 @@ type mac struct {
 	remove  func(ctx context.Context, id string) error
 	exists  func(ctx context.Context) (map[string]bool, error)     // by ID
 	systems func(ctx context.Context) (map[string][]string, error) // see Told
+
+	// Only x86Sim has these. It shows its simulators itself, so it has no engine and no pose.
+	x86sim bool
+	full   func(ctx context.Context) bool // runs as many as it may
+	still  func(ctx context.Context, x device) ([]byte, error)
+	link   func(ctx context.Context, f settings.Files, on string, x device) (string, error)
 }
 
 type service struct {
@@ -143,7 +149,8 @@ func start(d *node.Daemon, m mac, choose func([]settings.Machine, map[string]nod
 				}
 				cleaned = time.Now()
 			}
-			t := Told{Systems: systems, Held: own.list()}
+			t := Told{Systems: systems, Held: own.list(), X86Sim: m.x86sim && len(systems) > 0}
+			t.Full = t.X86Sim && m.full(ctx)
 			pause, wake := time.Minute, changed
 			if q != nil {
 				q.step(ctx)
@@ -183,6 +190,9 @@ func (s *service) picture(ctx context.Context, name string) ([]byte, error) {
 	x, err := s.find(ctx, name)
 	if err != nil {
 		return nil, err
+	}
+	if s.still != nil {
+		return s.still(ctx, x)
 	}
 	engine, err := s.engine(ctx, x.ID, "still")
 	if err != nil {

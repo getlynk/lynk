@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -44,7 +45,7 @@ type entry struct {
 	err    error
 }
 
-// queue is on the hub. Whoever came first is served first, and each gets the Mac with the most room.
+// queue is on the hub. Whoever came first is served first, and each gets the machine with the most room, one with x86Sim before a Mac.
 // It lives in memory: who waits keeps asking, and takes the old place again after a restart.
 type queue struct {
 	d      *node.Daemon
@@ -136,7 +137,7 @@ func (q *queue) join(a Ask) (*entry, chan struct{}, *Held, error) {
 		if err := a.other(e.Thread, e.By); err != nil {
 			return nil, nil, nil, err
 		}
-		if e.Device != a.Device || e.System != a.System || e.On != a.On {
+		if e.Device != a.Device || e.System != a.System || e.On != a.On || e.Mac != a.Mac {
 			return nil, nil, nil, node.Fix("already_exists", a.Name+" is in the queue already, and somebody asked for another device, system or machine", "lynk simulator list", false)
 		}
 		e.seen = time.Now()
@@ -145,9 +146,9 @@ func (q *queue) join(a Ask) (*entry, chan struct{}, *Held, error) {
 	if h, ok := held(q.d.Looks(), a.Name); ok {
 		return nil, nil, &h, nil
 	}
-	// Nobody waits for what no Mac here can ever do.
+	// Nobody waits for what no machine here can ever do.
 	if fit, why := q.fit(a, nil); len(fit) == 0 {
-		text := "no Mac here can run iOS simulators. It needs Xcode with an iOS runtime"
+		text := "no machine here can run iOS simulators. A Mac needs Xcode with an iOS runtime, Linux needs x86Sim with one"
 		if len(why) > 0 {
 			text = strings.Join(why, ", ")
 		}
@@ -174,6 +175,8 @@ func (q *queue) fit(a Ask, failed map[string]string) (fit, why []string) {
 			why = append(why, m.Name+" "+err.Error())
 		} else if m.Groups["ios"] == "deny" {
 			why = append(why, m.Name+" is turned off for iOS")
+		} else if a.Mac && t.X86Sim {
+			why = append(why, m.Name+" is no Mac")
 		} else if failed[m.Name] == "" {
 			fit = append(fit, m.Name)
 		}
@@ -213,6 +216,12 @@ func (q *queue) step(ctx context.Context) {
 			if _, _, err := pick(t.Systems, e.Device, e.System); ok && err != nil || !ok && !l.Away {
 				need.Unfit[name] = cmp.Or(err, errors.New("has not reported its simulators")).Error()
 			}
+			switch {
+			case e.Mac && t.X86Sim:
+				need.Unfit[name] = "is no Mac"
+			case t.Full && need.Unfit[name] == "":
+				need.Unfit[name] = "runs as many simulators as it may"
+			}
 			if why := e.failed[name]; why != "" {
 				need.Unfit[name] = why
 			}
@@ -223,7 +232,18 @@ func (q *queue) step(ctx context.Context) {
 				need.Unfit[p.machine] = cmp.Or(need.Unfit[p.machine], "just started another one")
 			}
 		}
-		choice, err := q.choose(ms, looks, need)
+		// x86Sim first, so that the Macs stay free for what needs them.
+		first := need
+		first.Unfit = maps.Clone(need.Unfit)
+		for name, l := range looks {
+			if t, _ := told(l); !t.X86Sim {
+				first.Unfit[name] = cmp.Or(first.Unfit[name], "is a Mac")
+			}
+		}
+		choice, err := q.choose(ms, looks, first)
+		if err != nil {
+			choice, err = q.choose(ms, looks, need)
+		}
 		if err != nil {
 			var why []string
 			for _, o := range choice.Others {

@@ -16,7 +16,7 @@ var Nouns = [][2]string{
 	{"env", "the .env keys of this project, shared between machines"},
 	{"db", "a database for each worktree, copied from production"},
 	{"server", "dev servers, services, containers and simulators that run"},
-	{"simulator", "iOS simulators of your own, on the Mac with the most room"},
+	{"simulator", "iOS simulators of your own, on the machine with the most room"},
 	{"site", "web pages and apps with an address, private unless you say so"},
 	{"artifact", "what you made for a person: a private link with every version"},
 	{"cron", "commands that run on a schedule"},

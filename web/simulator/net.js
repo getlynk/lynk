@@ -195,6 +195,7 @@ onmessage = async ({ data }) => {
       if (globalThis.VideoTrackGenerator) direct();
       const pass = await ask(data.machine, data.name);
       if (stopped) return;
+      if (pass.link) return postMessage({ link: pass.link });
       postMessage({ folds: !!pass.folds });
       lastSend = lastFeedback = -Infinity;
       await connect(pass);

@@ -22,7 +22,8 @@ type Ask struct {
 	Device string    `json:"device,omitempty"` // "iPhone Duo", or "iPad" for any
 	System string    `json:"system,omitempty"` // "27" or "27.3"
 	Hours  int       `json:"hours"`
-	On     string    `json:"on,omitempty"` // only this machine
+	On     string    `json:"on,omitempty"`  // only this machine
+	Mac    bool      `json:"mac,omitempty"` // not x86Sim
 	By     string    `json:"by"`
 	Thread Thread    `json:"thread,omitzero"`
 	Share  bool      `json:"share,omitempty"` // also when it is there for another thread
@@ -58,6 +59,7 @@ type Held struct {
 	Asked   time.Time `json:"asked"`          // the last time somebody wanted it
 	Until   time.Time `json:"until"`          // none when it is about to be deleted
 	Kept    bool      `json:"kept,omitempty"` // somebody chose how long, so it does not go with its thread
+	X86Sim  bool      `json:"x86sim,omitempty"`
 }
 
 // leave gives a simulator back.
@@ -84,6 +86,8 @@ type Told struct {
 	Systems map[string][]string `json:"systems,omitempty"` // a version of iOS and its devices, the usual one first
 	Held    []Held              `json:"held,omitempty"`
 	Waiting []Waiting           `json:"waiting,omitempty"`
+	X86Sim  bool                `json:"x86sim,omitempty"` // Linux, without the tools of Xcode
+	Full    bool                `json:"full,omitempty"`   // runs as many as it may
 }
 
 // pick finds the newest system with that device.
@@ -238,7 +242,7 @@ func (s *shelf) get(ctx context.Context, a Ask) (h Held, made bool, err error) {
 	if err != nil {
 		return h, false, err
 	}
-	h = Held{ID: id, Name: a.Name, Machine: s.name, Device: device, System: system, By: a.By, Thread: a.Thread, Since: a.Since, Asked: time.Now(), Until: until}
+	h = Held{ID: id, Name: a.Name, Machine: s.name, Device: device, System: system, By: a.By, Thread: a.Thread, Since: a.Since, Asked: time.Now(), Until: until, X86Sim: s.x86sim}
 	if err := s.change(func(all []Held) []Held { return append(all, h) }); err != nil {
 		return h, false, errors.Join(err, s.remove(ctx, id))
 	}
