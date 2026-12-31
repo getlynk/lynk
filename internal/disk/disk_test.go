@@ -486,6 +486,7 @@ func TestSummaryAndPolicy(t *testing.T) {
 		"/Users/u/Library/Messages", "/Users/u/Library/Safari",
 		"/Users/u/Library/Caches/com.apple.Safari",
 		"/Volumes/USB", "/Network/Share",
+		"/private/var/folders", "/private/var/folders/ab/cd/C/app", "/private/var/folders/ab/cd/T/com.apple.app",
 	} {
 		if !darwinProtected("/Users/u", p) {
 			t.Fatalf("expected %q to be protected on darwin", p)
@@ -497,6 +498,7 @@ func TestSummaryAndPolicy(t *testing.T) {
 		"/Users/u/Library/Caches/go-build",
 		"/Users/u/Library/Android/sdk",
 		"/System/Volumes/Data/Users/u/Library/Developer/CoreSimulator",
+		"/private/var/folders/ab/cd/T/go-build123",
 	} {
 		if darwinProtected("/Users/u", p) {
 			t.Fatalf("expected %q to be allowed on darwin", p)
@@ -675,6 +677,7 @@ func TestBlockedScanDoesNotStopJob(t *testing.T) {
 	must(t, e)
 	t.Setenv("HOME", n.Home)
 	t.Setenv("PATH", n.Home)
+	must(t, os.WriteFile(filepath.Join(n.Home, "pmset"), []byte("#!/bin/sh\necho \"Now drawing from 'AC Power' 100%\"\n"), 0700)) // on a Mac: plugged in
 	d := node.NewDaemon(n)
 	blocked := filepath.Join(n.Home, "blocked")
 	must(t, os.Mkdir(blocked, 0700))
