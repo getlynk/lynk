@@ -1,4 +1,4 @@
-# iOS simulators
+# iOS and Android simulators
 
 Several people and agents need simulators at the same time, and each one takes memory. LYNK makes one for whoever asks, on the machine with the most room. A Linux machine with x86Sim comes first, so that the Macs stay free.
 
@@ -6,6 +6,7 @@ Several people and agents need simulators at the same time, and each one takes m
 lynk simulator add checkout                      # the newest iPhone, for 2 hours
 lynk simulator add checkout --device "iPhone Duo" --system 27 --hours 8
 lynk simulator add checkout --mac                # only a Mac will do
+lynk simulator add checkout --android            # an Android phone, see below
 ```
 
 Or **Add a simulator** under Simulators on the page. The answer has the machine, the simulator's ID and an address where you use it in a browser. If no machine has room, you wait in line: whoever asked first gets the next one, and the command says who has to go first and what is missing. After half an hour it gives up, or after `--wait MINUTES`.
@@ -38,11 +39,43 @@ A Linux machine with a graphics card can run iOS too, with [x86Sim](https://gith
 - The first one of a device and system takes a few minutes. LYNK saves it, and the next ones start from there in about 20 seconds.
 - Its picture comes from the page of x86Sim. That needs a site once: `lynk site publish simulators 7380 --on MACHINE --keep -- x86sim serve --require-token`. The address holds a key for one iPhone, for 12 hours.
 
+## Android
+
+```sh
+lynk simulator add checkout --android            # a Pixel 10 with the newest Android there is
+lynk simulator add checkout --android --device "Pixel Tablet" --system 17
+```
+
+Everything else is the same: the line, the time, the thread, `list`, `keep`, `rm`, `open` and the page. A name is one simulator, so an iPhone and an Android need two names. Without `--android` you always get iOS.
+
+It runs on Linux, in Google's emulator. The answer has the `adb` command for this one, to use on the machine it names. Copy the `.apk` there first:
+
+```sh
+ADB install APP.apk
+ADB shell am start -n PACKAGE/ACTIVITY
+ADB shell uiautomator dump /sdcard/ui.xml        # what is on the screen, with places to tap
+ADB shell input tap X Y
+ADB exec-out screencap -p > FILE.png
+```
+
+- Build for `x86_64`. For React Native: `./gradlew assembleRelease -PreactNativeArchitectures=x86_64`. With the JS inside, it needs no Metro.
+- One takes about 6 GB of memory. LYNK starts it only when 10 GB are free, so that 4 GB stay for the rest of the machine, and gives other services the processor first. A new one is ready in about 20 seconds.
+- It is no real phone: no camera, no sound, no calls, and it draws without the graphics card. The system has Google Play services but nobody is signed in. Check payments, push messages, speed and the camera on a real one.
+- The picture has up to 60 frames a second. On a slow network it gets smaller, and sharp again when the network recovers.
+
+A Linux machine (x86_64) takes part when it has these three. LYNK installs none of them:
+
+1. A processor that virtualizes, and an account that may use it: `sudo usermod -aG kvm $USER`, then restart the machine once. `test -w /dev/kvm` says whether it works.
+2. Google's [command line tools](https://developer.android.com/studio#command-line-tools-only) in `~/Android/Sdk/cmdline-tools/latest`, or where `ANDROID_HOME` says, and Java for them.
+3. The emulator and one or more systems, about 9 GB: `sdkmanager emulator platform-tools "system-images;android-37.2;google_apis;x86_64"`. API level 37.2 is Android 17.2. LYNK offers what is installed, from Android 13 on.
+
+`lynk machine set NAME --group android=deny` keeps a machine out. What an Android said is in `journalctl --user -u ID`.
+
 ## Use one in the browser
 
 **Simulators** on the page shows every one with its screen, for whom it is and how long it stays, and who waits for one. Press a running one, also one that LYNK did not make, to use it as large as the page allows, with touch. Pinch with two fingers, or hold Option or Alt and drag with a mouse. `lynk simulator open NAME --on MACHINE` prints the address. Put the page on the home screen of a phone to give the simulator the whole screen.
 
-- Beside the picture: home, turn, take a picture, and fold for an iPhone Duo.
+- Beside the picture: home, turn, take a picture, fold for an iPhone Duo, and back for Android. Android's own gestures from the edges work too.
 - One person at a time. Whoever opens it last takes over.
-- The picture goes straight from the Mac to your browser, encrypted, inside your Tailscale network. It needs a UDP path to the Mac and a browser with WebTransport: Safari 26.4, or a current Chrome or Edge.
-- The Mac compiles its part once, on the first look and after an update of Xcode. That takes a few seconds. What it said is in `~/.local/state/lynk/simulator.log` there.
+- The picture goes straight from the machine to your browser, encrypted, inside your Tailscale network. It needs a UDP path to that machine and a browser with WebTransport: Safari 26.4, or a current Chrome or Edge.
+- A Mac compiles its part once, on the first look and after an update of Xcode. That takes a few seconds. What it said is in `~/.local/state/lynk/simulator.log` there.

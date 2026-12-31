@@ -196,7 +196,7 @@ onmessage = async ({ data }) => {
       const pass = await ask(data.machine, data.name);
       if (stopped) return;
       if (pass.link) return postMessage({ link: pass.link });
-      postMessage({ folds: !!pass.folds });
+      postMessage({ folds: !!pass.folds, back: !!pass.back });
       lastSend = lastFeedback = -Infinity;
       await connect(pass);
       const hevc = { codec: 'hvc1.1.6.L93.B0', optimizeForLatency: true };

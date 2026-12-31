@@ -1,5 +1,6 @@
-// Package simulator gives iOS simulators to whoever asks, on the Mac or the Linux machine with x86Sim that has the most
-// room (queue.go), and shows a running one on the page and takes its touches (listen.go, show.go).
+// Package simulator gives iOS and Android simulators to whoever asks, on the machine with the most room (queue.go), and
+// shows a running one on the page and takes its touches (listen.go, show.go). iOS runs on a Mac, or on Linux with
+// x86Sim. Android runs on Linux with Google's emulator (android_linux.go, scrcpy.go).
 package simulator
 
 import (
@@ -20,8 +21,8 @@ import (
 )
 
 type device struct {
-	ID, Name string
-	Folds    bool
+	ID, Name       string
+	Folds, Android bool
 }
 
 // mac is what only a Mac can do, or x86Sim on Linux. Tests bring their own.
@@ -34,6 +35,10 @@ type mac struct {
 	remove  func(ctx context.Context, id string) error
 	exists  func(ctx context.Context) (map[string]bool, error)     // by ID
 	systems func(ctx context.Context) (map[string][]string, error) // see Told
+
+	// Only Android has these.
+	stream func(ctx context.Context, id string) (*stream, error)
+	adb    func(id string) string // the command that reaches it
 
 	// Only x86Sim has these. It shows its simulators itself, so it has no engine and no pose.
 	x86sim bool
@@ -149,7 +154,15 @@ func start(d *node.Daemon, m mac, choose func([]settings.Machine, map[string]nod
 				}
 				cleaned = time.Now()
 			}
-			t := Told{Systems: systems, Held: own.list(), X86Sim: m.x86sim && len(systems) > 0}
+			t := Told{Held: own.list()}
+			for i, h := range t.Held {
+				if h.ADB != "" {
+					_, err := m.find(ctx, h.ID)
+					t.Held[i].Off = err != nil
+				}
+			}
+			t.Systems, t.Android = apart(systems)
+			t.X86Sim = m.x86sim && len(t.Systems) > 0
 			t.Full = t.X86Sim && m.full(ctx)
 			pause, wake := time.Minute, changed
 			if q != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -29,9 +30,9 @@ func Commands() []cli.Command {
 		return cli.Count("--hours", fmt.Sprintf("how long you need it from now on, at most 72, or %d for an agent", agent))
 	}
 	return []cli.Command{
-		{Noun: "simulator", Verb: "add", Summary: "get an iOS simulator of your own on the machine with the most room, or wait for one",
-			Args: []cli.Arg{cli.Name, cli.Option("--device", "DEVICE", `such as "iPhone Duo" or iPad. Without it, the newest iPhone`),
-				cli.Option("--system", "VERSION", "of iOS, such as 27 or 26.5. Without it, the newest"), hours(agentAdds).Or("2"),
+		{Noun: "simulator", Verb: "add", Summary: "get an iOS or Android simulator of your own on the machine with the most room, or wait for one",
+			Args: []cli.Arg{cli.Name, cli.Yes("--android", "an Android phone instead of an iPhone"), cli.Option("--device", "DEVICE", `such as "iPhone Duo", iPad or "Pixel Tablet". Without it, the usual phone`),
+				cli.Option("--system", "VERSION", "of iOS, such as 27 or 26.5, or of Android, such as 17. Without it, the newest"), hours(agentAdds).Or("2"),
 				cli.Option("--on", "MACHINE", "only this machine"), cli.Yes("--mac", "only a Mac, for work that needs Xcode there, such as xcodebuild test"), cli.Yes("--share", "use the one that is there with this name, also when it is for another thread"), cli.Count("--wait", "minutes to wait for room").Or("30")}, Run: add},
 		{Noun: "simulator", Verb: "list", Summary: "show who has which simulator until when, and who waits", Run: list},
 		{Noun: "simulator", Verb: "keep", Summary: "keep a simulator longer", Args: []cli.Arg{cli.Name, hours(agentKeeps).Must()}, Run: func(c *cli.Ctx) error {
@@ -135,6 +136,12 @@ func add(c *cli.Ctx) error {
 		return err
 	}
 	a := Ask{Name: name, Device: c.Text("--device"), System: c.Text("--system"), Hours: hours, On: c.Text("--on"), By: c.By, Thread: me, Share: c.Has("--share"), Mac: c.Has("--mac")}
+	if c.Has("--android") {
+		if a.Mac {
+			return cli.Wrong{Text: "Android simulators run on Linux only. Leave out --mac"}
+		}
+		a.System = strings.TrimSpace(droid + " " + strings.TrimSpace(strings.TrimPrefix(a.System, droid)))
+	}
 	hub := c.Node.Settings().Network().Hub
 	leave := func() {
 		ctx, stop := context.WithTimeout(context.WithoutCancel(c), 5*time.Second)
@@ -166,8 +173,12 @@ func add(c *cli.Ctx) error {
 			c.Set("simulator", h)
 			c.Set("address", at)
 			c.Say("%s runs on %s until %s", h.Name, h.Machine, h.Until.Local().Format("Mon 15:04"))
-			c.Say("%s, iOS %s, ID %s", h.Device, h.System, h.ID)
+			c.Say("%s, %s, ID %s", h.Device, label(h.System), h.ID)
 			c.Say("Use it in a browser: %s", at)
+			if h.ADB != "" {
+				c.Say("Copy an .apk with x86_64 to %s. There, use:", h.Machine)
+				c.Say("  %s install APP.apk | shell am start -n PACKAGE/ACTIVITY | shell uiautomator dump | shell input tap X Y | exec-out screencap -p > FILE.png", h.ADB)
+			}
 			if h.X86Sim {
 				c.Say("It runs on Linux with x86Sim, so Xcode and simctl do not know it. Build the .app for the iOS simulator on a Mac and copy it to %s. There, use:", h.Machine)
 				c.Say("  x86sim --phone %s install PATH.app | launch BUNDLE_ID | snapshot | tap @e3 | screenshot FILE.png", h.Name)
@@ -254,48 +265,62 @@ func list(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	all, waiting, systems := []Held{}, []Waiting{}, map[string]map[string][]string{}
+	all, waiting, systems, androids := []Held{}, []Waiting{}, map[string]map[string][]string{}, map[string]map[string][]string{}
 	for name, l := range looks {
 		t, ok := told(l)
 		all, waiting = append(all, t.Held...), append(waiting, t.Waiting...)
 		if len(t.Systems) > 0 {
 			systems[name] = t.Systems
-			if !ok {
-				c.Note("%s is away", name)
-			}
+		}
+		if len(t.Android) > 0 {
+			androids[name] = t.Android
+		}
+		if !ok && len(t.Systems)+len(t.Android) > 0 {
+			c.Note("%s is away", name)
 		}
 	}
 	slices.SortFunc(all, func(a, b Held) int { return a.Until.Compare(b.Until) })
 	c.Set("simulators", all)
 	c.Set("waiting", waiting)
 	c.Set("systems", systems)
+	c.Set("android", androids)
 	rows := [][]string{{"NAME", "MACHINE", "DEVICE", "UNTIL", "FOR"}}
 	for _, h := range all {
-		rows = append(rows, []string{h.Name, h.Machine, h.Device + ", iOS " + h.System, h.Until.Local().Format("Mon 15:04"), cmp.Or(h.Thread.Title, h.By)})
+		rows = append(rows, []string{h.Name, h.Machine, h.Device + ", " + label(h.System), h.Until.Local().Format("Mon 15:04"), cmp.Or(h.Thread.Title, h.By)})
 	}
 	for _, w := range waiting {
 		state := "waiting"
 		if w.Machine != "" {
 			state = "starting"
 		}
-		rows = append(rows, []string{w.Name, w.Machine, w.Device, state, cmp.Or(w.Thread.Title, w.By)})
+		what := w.Device
+		if w.System != "" {
+			what = strings.TrimPrefix(what+", "+label(w.System), ", ")
+		}
+		rows = append(rows, []string{w.Name, w.Machine, what, state, cmp.Or(w.Thread.Title, w.By)})
 	}
 	if len(rows) > 1 {
 		c.Table(rows)
 	} else {
 		c.Say("Nobody has a simulator from LYNK. Get one: lynk simulator add NAME")
 	}
-	var macs []string
-	for name, s := range systems {
+	var machines []string
+	for name := range looks {
 		var v []string
-		for x := range s {
-			v = append(v, x)
+		for _, some := range []map[string][]string{systems[name], androids[name]} {
+			for i, x := range slices.SortedFunc(maps.Keys(some), versionOrder) {
+				if i == 0 {
+					x = label(x)
+				}
+				v = append(v, strings.TrimPrefix(x, strings.Repeat(droid+" ", min(i, 1))))
+			}
 		}
-		slices.SortFunc(v, versionOrder)
-		macs = append(macs, name+" has iOS "+strings.Join(v, " and "))
+		if len(v) > 0 {
+			machines = append(machines, name+" has "+strings.Join(v, " and "))
+		}
 	}
-	slices.Sort(macs)
-	for _, m := range macs {
+	slices.Sort(machines)
+	for _, m := range machines {
 		c.Say("%s", m)
 	}
 	return nil

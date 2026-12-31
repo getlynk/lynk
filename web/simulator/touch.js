@@ -14,9 +14,10 @@ function time(event) {
   return t > 0 && t <= performance.now() + 10 ? t : performance.now();
 }
 
-// `home` is called for a swipe up from the bottom edge. Returns what lifts the finger.
+// `home` is called for a swipe up from the bottom edge. `whole` is for Android, which takes touches up to the edge and
+// has its own gestures there. Returns what lifts the finger.
 // A second finger can join, for a pinch: every sample has the place of both. The gesture ends with the first one.
-export function pointers(area, screen, enabled, send, home) {
+export function pointers(area, screen, enabled, send, home, whole = () => false) {
   let id, second, last, other, outside, rising, mirror;
   const unit = value => Math.min(1, Math.max(0, value));
   function at(event) {
@@ -36,7 +37,7 @@ export function pointers(area, screen, enabled, send, home) {
     if (event.pointerId !== id) other = at(event);
     else {
       let { x, y } = at(event);
-      const inside = Math.min(rightmost, Math.max(leftmost, x));
+      const inside = whole() ? x : Math.min(rightmost, Math.max(leftmost, x));
       if (phase === begin) outside = true;
       if ((outside &&= x !== inside)) x = inside;
       last = { x, y };
@@ -71,7 +72,7 @@ export function pointers(area, screen, enabled, send, home) {
     area.setPointerCapture(id);
     mirror = false;
     const first = sample(e, begin);
-    rising = first.y > bottom ? first.y : undefined;
+    rising = first.y > bottom && !whole() ? first.y : undefined;
     if (rising != null) return;
     send([first]);
     // A mouse pinches with the Option key, as in Apple's Simulator.

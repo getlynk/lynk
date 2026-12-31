@@ -4,6 +4,7 @@ The page and the viewers contain these. The Go modules in the program and their 
 
 | What | Where | Licence |
 |---|---|---|
+| [scrcpy](https://github.com/Genymobile/scrcpy), the server part, unchanged | `internal/simulator/scrcpy-server` | Apache License 2.0, © 2018 Genymobile, © 2018–2026 Romain Vimont |
 | [Inter](https://rsms.me/inter/) | `web/inter.woff2` | SIL Open Font License 1.1, © 2016 The Inter Project Authors |
 | [IBM Plex Mono](https://github.com/IBM/plex) | `web/mono.woff2` | SIL Open Font License 1.1, © 2017 IBM Corp. with Reserved Font Name "Plex" |
 | Letters of Carlito | `internal/artifact/web/view/sheet-*.woff2` | SIL Open Font License 1.1, © 2010 - 2013 tyPoland Lukasz Dziedzic with Reserved Font Name "Carlito" |

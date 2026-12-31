@@ -19,7 +19,6 @@ import (
 )
 
 const (
-	room    = 3 << 30         // what one takes with an app in it
 	settled = time.Minute     // until the reports of a Mac show what a new one takes
 	patient = 2 * time.Minute // without a word, who asked is gone
 )
@@ -60,6 +59,7 @@ type queue struct {
 // promise is room that the reports of a Mac do not show as taken yet.
 type promise struct {
 	machine string
+	memory  int64
 	until   time.Time // none while it starts
 }
 
@@ -149,6 +149,9 @@ func (q *queue) join(a Ask) (*entry, chan struct{}, *Held, error) {
 	// Nobody waits for what no machine here can ever do.
 	if fit, why := q.fit(a, nil); len(fit) == 0 {
 		text := "no machine here can run iOS simulators. A Mac needs Xcode with an iOS runtime, Linux needs x86Sim with one"
+		if isAndroid(a.System) {
+			text = "no machine here can run Android simulators. That needs Linux with KVM, Google's emulator and an x86_64 system image"
+		}
 		if len(why) > 0 {
 			text = strings.Join(why, ", ")
 		}
@@ -168,13 +171,13 @@ func (q *queue) fit(a Ask, failed map[string]string) (fit, why []string) {
 	for _, m := range q.d.Settings().Machines() {
 		var t Told
 		l := q.d.Looks()[m.Name]
-		if a.On != "" && a.On != m.Name || !l.Part("simulators", &t) || len(t.Systems) == 0 {
+		if a.On != "" && a.On != m.Name || !l.Part("simulators", &t) || len(t.has(a)) == 0 {
 			continue
 		}
-		if _, _, err := pick(t.Systems, a.Device, a.System); err != nil {
+		if _, _, err := pick(t.has(a), a.Device, a.System); err != nil {
 			why = append(why, m.Name+" "+err.Error())
-		} else if m.Groups["ios"] == "deny" {
-			why = append(why, m.Name+" is turned off for iOS")
+		} else if m.Groups[a.kind().group] == "deny" {
+			why = append(why, m.Name+" is turned off for "+map[string]string{"ios": "iOS", "android": "Android"}[a.kind().group])
 		} else if a.Mac && t.X86Sim {
 			why = append(why, m.Name+" is no Mac")
 		} else if failed[m.Name] == "" {
@@ -210,16 +213,17 @@ func (q *queue) step(ctx context.Context) {
 		if e.Machine != "" {
 			continue
 		}
-		need := machine.Need{Group: "ios", Memory: room, Disk: 10 << 30, Free: 1, Only: e.On, Unfit: map[string]string{}, Taken: map[string]int64{}}
+		k, android := e.kind(), isAndroid(e.System)
+		need := machine.Need{Group: k.group, Memory: k.takes + k.spare, Disk: 10 << 30, Free: k.cores, Only: e.On, Unfit: map[string]string{}, Taken: map[string]int64{}}
 		for name, l := range looks {
 			t, ok := told(l)
-			if _, _, err := pick(t.Systems, e.Device, e.System); ok && err != nil || !ok && !l.Away {
+			if _, _, err := pick(t.has(e.Ask), e.Device, e.System); ok && err != nil || !ok && !l.Away {
 				need.Unfit[name] = cmp.Or(err, errors.New("has not reported its simulators")).Error()
 			}
 			switch {
 			case e.Mac && t.X86Sim:
 				need.Unfit[name] = "is no Mac"
-			case t.Full && need.Unfit[name] == "":
+			case t.Full && !android && need.Unfit[name] == "":
 				need.Unfit[name] = "runs as many simulators as it may"
 			}
 			if why := e.failed[name]; why != "" {
@@ -227,7 +231,7 @@ func (q *queue) step(ctx context.Context) {
 			}
 		}
 		for _, p := range q.promised {
-			need.Taken[p.machine] += room
+			need.Taken[p.machine] += p.memory
 			if p.until.IsZero() || time.Until(p.until) > settled-pause {
 				need.Unfit[p.machine] = cmp.Or(need.Unfit[p.machine], "just started another one")
 			}
@@ -236,7 +240,7 @@ func (q *queue) step(ctx context.Context) {
 		first := need
 		first.Unfit = maps.Clone(need.Unfit)
 		for name, l := range looks {
-			if t, _ := told(l); !t.X86Sim {
+			if t, _ := told(l); !t.X86Sim && !android {
 				first.Unfit[name] = cmp.Or(first.Unfit[name], "is a Mac")
 			}
 		}
@@ -247,7 +251,7 @@ func (q *queue) step(ctx context.Context) {
 		if err != nil {
 			var why []string
 			for _, o := range choice.Others {
-				if t, _ := told(looks[o.Machine]); len(t.Systems) > 0 && (e.On == "" || e.On == o.Machine) {
+				if t, _ := told(looks[o.Machine]); len(t.has(e.Ask)) > 0 && (e.On == "" || e.On == o.Machine) {
 					why = append(why, o.Machine+": "+o.Why)
 				}
 			}
@@ -259,7 +263,7 @@ func (q *queue) step(ctx context.Context) {
 		}
 		e.Machine, e.Why = choice.Machine, choice.Why
 		e.tell()
-		p := &promise{machine: choice.Machine}
+		p := &promise{machine: choice.Machine, memory: k.takes}
 		q.promised = append(q.promised, p)
 		ctx, stop := context.WithTimeout(ctx, 10*time.Minute)
 		e.stop = stop

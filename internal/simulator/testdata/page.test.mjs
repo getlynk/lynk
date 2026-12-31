@@ -563,7 +563,7 @@ test('the picture has as many pixels as the screen shows, up to a limit', () => 
   assert.equal(pixels(1830, 1740), 2034);
 });
 
-function finger() {
+function finger(android = false) {
   const sent = [],
     screen = {
       getBoundingClientRect: () => ({
@@ -585,7 +585,8 @@ function finger() {
     screen,
     () => true,
     points => sent.push(...points),
-    () => homes++
+    () => homes++,
+    () => android
   );
   const event = (type, x, y, more) =>
     area['on' + type]({
@@ -670,4 +671,12 @@ test('a swipe up from the bottom edge goes home, a tap there does not', () => {
   event('pointerup', 100, 100);
   assert.equal(homes(), 1);
   assert.equal(sent.length, 0);
+});
+
+test('Android gets touches up to its edges, for its own gestures', () => {
+  const { sent, event, homes } = finger(true);
+  event('pointerdown', 50, 199);
+  event('pointerup', 50, 20);
+  assert.equal(homes(), 0);
+  assert.deepEqual([sent.length, sent[0].x, sent[0].y], [2, 0, 0.995]);
 });

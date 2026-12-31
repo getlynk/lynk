@@ -15,13 +15,14 @@ document.title = name;
 document.querySelector('[name=apple-mobile-web-app-title]').content = name;
 
 // `pacer` is unset while the worker shows the pictures itself, in the video.
-let worker, pacer, touch, request, size, asked, since, slow;
+let worker, pacer, touch, request, size, asked, since, slow, android;
 const release = pointers(
   document.querySelector('main'),
   $('screen'),
   () => touch && size,
   points => worker.postMessage({ points }),
-  () => control({ pose: 'home' })
+  () => control({ pose: 'home' }),
+  () => android
 );
 const control = message => worker?.postMessage({ control: message });
 
@@ -58,7 +59,8 @@ function place() {
   document.body.dataset.mode = at.mode;
   // A picture as large as the page has the phone's own corners.
   const whole = at.width >= width - 1 && at.height >= height - 1;
-  const corner = whole ? 0 : at.width * (ratio > 0.6 && ratio < 1.6 ? 0.1 : 0.137) * Math.min(1, 1 / ratio);
+  const round = android ? 0.07 : ratio > 0.6 && ratio < 1.6 ? 0.1 : 0.137; // Android's clock is closer to the corner
+  const corner = whole ? 0 : at.width * round * Math.min(1, 1 / ratio);
   put($('screen'), {
     width: at.width,
     height: at.height,
@@ -146,6 +148,7 @@ function start() {
       if (!touch) release();
     } else if (data.folds != null) {
       strip.querySelector('[data-pose=fold]').hidden = !data.folds;
+      strip.querySelector('[data-pose=back]').hidden = !(android = data.back);
       place();
     }
   };

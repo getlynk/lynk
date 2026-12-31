@@ -1037,15 +1037,17 @@ function keys([machine, name]) {
 
 const hours = n => field('Hours from now', 'hours', n, 'type="number" min="1" max="72" required');
 function simulator() {
-  const devices = new Set(macs().flatMap(m => Object.values(m.parts.simulators.systems).flat()));
+  const devices = kind => [...new Set(macs().flatMap(m => Object.values(m.parts.simulators[kind] || {}).flat()))];
+  const iphones = devices('systems'),
+    androids = devices('android');
   const taken = [...waiting(), ...Object.values(s.resources).filter(x => x.type === 'simulator')].map(x => x.name);
   let free = 'phone';
   for (let i = 2; taken.includes(free); i++) free = 'phone-' + i;
-  const build = v => order('simulator', 'add', v.name, '--hours', v.hours, ...(v.device ? ['--device', v.device] : []), ...(v.on ? ['--on', v.on] : []));
+  const build = v => order('simulator', 'add', v.name, '--hours', v.hours, ...(v.device === 'android' ? ['--android'] : v.device ? ['--device', v.device] : []), ...(androids.includes(v.device) ? ['--android'] : []), ...(v.on ? ['--on', v.on] : []));
   const form = editor(
     'Add a simulator',
     nameField(free) +
-      select('Device', 'device', [['', 'The newest iPhone'], ...devices]) +
+      select('Device', 'device', [...(iphones.length ? [['', 'The newest iPhone']] : []), ...(androids.length ? [['android', 'The newest Android phone']] : []), ...iphones, ...androids]) +
       select('Machine', 'on', [['', 'The one with the most room'], ...macs().map(m => m.name)]) +
       hours(2) +
       '<p>Then it is removed with everything on it. If no machine has room now, it waits for its turn.</p>',

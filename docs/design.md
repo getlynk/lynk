@@ -34,8 +34,8 @@ Both are user services: systemd user units with lingering, LaunchAgents on macOS
   One exception keeps containers out: a request that comes from a machine which hosts sites or runs GitHub jobs needs the network key or the cookie that `lynk admin open` sets.
   Writes need the header `X-Lynk: 1` and an Origin of the page itself.
 - **The small picture** of a simulator on its card is a JPEG through the hub, `GET /api/simulator/MACHINE/NAME`, a new one two seconds after the last while somebody looks. The hub takes only names of its machines there, because it sends the network key.
-- **A simulator's picture** goes from the Mac to the browser itself, by WebTransport on a random UDP port of the Mac's tailnet address. The page asks for a pass with `simulator pass`: a token for one
-  connection within 30 seconds, and the hash of the certificate the Mac made for it. The listener takes only requests with the Origin of the page, and is gone with the connection. For x86Sim on Linux the pass is only a link: its own server shows one iPhone, behind the site `simulators` of that machine. Only `/simulator/` may connect to other machines (its `connect-src`).
+- **A simulator's picture** goes from the Mac, or from the Linux machine with an Android, to the browser itself, by WebTransport on a random UDP port of its tailnet address. The page asks for a pass with `simulator pass`: a token for one
+  connection within 30 seconds, and the hash of the certificate the Mac made for it. The listener takes only requests with the Origin of the page, and is gone with the connection. For x86Sim on Linux the pass is only a link: its own server shows one iPhone, behind the site `simulators` of that machine. For Android the daemon itself translates between the messages of the Mac's engine and scrcpy's server, which it copies into the Android (`scrcpy.go`, `android_linux.go`). Only `/simulator/` may connect to other machines (its `connect-src`).
 - **T3 Code** of each machine is on `https://HOST:8443`, tailnet only, with its own pairing. Browsers send cookies to every port of a machine, so the gateway keeps
   the sign-ins of the page and of T3 away from sites.
 - **Hooks** are answered by the gateway process and by nothing else. The listener says which way in it is, never the request: port 8446 on the hook's machine for the tailnet,
@@ -95,7 +95,7 @@ The vault repository is `~/.local/share/lynk/vault`, the artifact store `~/.loca
 | `internal/work` | tasks for agents, each once: the ledger in the hub's database, receipts on the machine that starts the thread, isolated repositories |
 | `internal/task` | what apps, crons and scripts may ask an agent for: the ledger with the answers, the locked desk, the door for sites |
 | `internal/posthog` | questions to PostHog, without an opinion about the answer |
-| `internal/simulator` | iOS simulators: the queue on the hub, the ones LYNK made on each Mac or with x86Sim on Linux (`mac_linux.go`), the picture and touches for the page. `engine/` is Swift, compiled on the Mac |
+| `internal/simulator` | iOS and Android simulators: the queue on the hub, the ones LYNK made on each Mac, with x86Sim on Linux (`mac_linux.go`) or as Google's emulator on Linux (`android_linux.go`), the picture and touches for the page. `engine/` is Swift, compiled on the Mac |
 | `internal/runner` | GitHub jobs: listening for them on the hub, one runner per job on a machine |
 | `internal/site` | detection, plan, deploy, versions, gateway, domain setup, site data and its backup |
 | `internal/project` | projects, vault and `.env` files, databases, dev servers |
@@ -169,7 +169,7 @@ Every one has `--json`. (on) means `--on MACHINE` runs it there. Reading command
 | env (on) | `list` `set KEY` `share KEY…` `take KEY…` `keep KEY…` `local KEY…` `rm KEY…` `pull`, all with `--file` |
 | db (on) | `list` `add [NAME] [--days]` `reset [NAME]` `start` `rm [NAME]` `refresh [--from] [--to]` |
 | server (on) | `list` `show` `logs` `stop` `start` `move NAME MACHINE [--copy]` `rm` |
-| simulator | `add NAME [--device] [--system] [--hours] [--on] [--mac] [--share] [--wait MINUTES]` `list` `keep NAME --hours N` `rm NAME [--force]` `open NAME` (on); hidden: `pass` |
+| simulator | `add NAME [--android] [--device] [--system] [--hours] [--on] [--mac] [--share] [--wait MINUTES]` `list` `keep NAME --hours N` `rm NAME [--force]` `open NAME` (on); hidden: `pass` |
 | site | `publish NAME [FOLDER\|PORT\|OWNER/REPO[#REF]] [--dir PATH] [--trust] [--drop-data NAME] [--no-backup] [--on] [--dry-run] … [-- COMMAND]` `list` `show` `fix NAME` `logs` `env NAME [FILE\|-] [--ask] [--rm KEY]` `tools NAME [--allow TOOL] [--deny TOOL]` `call NAME TOOL [--data FILE\|-]` `public` `private` `keep` `set NAME [--who on\|off] [--drop-data NAME] [--no-backup] …` `rollback NAME [VERSION] [--drop-data NAME] [--no-backup]` `move NAME MACHINE [--gone] [--copy ID] [--skip-damaged] [--data HOST:INSIDE] [--wait-for MOUNT]` `stop` `start NAME [--drop-data NAME]` `backup NAME [--rm COPY]` `restore NAME [--copy ID] [--undo] [--on MACHINE] [--skip-damaged]` `clean NAME [--on MACHINE]` `rm NAME [--gone]` `domain [BASE] [--route port\|tunnel] [--gateway MACHINE]` |
 | artifact | `publish list show read diff get rollback rename keep asks answer rm restore` |
 | cron | `add NAME --when T --readme FILE [--on] [--zone] [--timeout] [--on-fail] [--missed] -- COMMAND` `set NAME …` `list` `show` `fix NAME` `logs` `run` `stop` `start` `move NAME MACHINE` `rm` |
