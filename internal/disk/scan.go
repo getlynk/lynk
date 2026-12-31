@@ -140,8 +140,15 @@ func stripDataVolume(p string) string {
 func darwinProtected(home, p string) bool {
 	p = stripDataVolume(p)
 	home = stripDataVolume(home)
-	for _, root := range []string{"/Volumes", "/Network", "/System", "/dev", "/cores", "/.Spotlight-V100", "/.fseventsd", "/.Trashes", "/.DocumentRevisions-V100", "/.TemporaryItems", "/.vol", "/private/var/db", "/private/var/folders", "/private/var/protected", "/private/var/root", "/private/var/audit", "/private/var/backups"} {
+	for _, root := range []string{"/Volumes", "/Network", "/System", "/dev", "/cores", "/.Spotlight-V100", "/.fseventsd", "/.Trashes", "/.DocumentRevisions-V100", "/.TemporaryItems", "/.vol", "/private/var/db", "/private/var/protected", "/private/var/root", "/private/var/audit", "/private/var/backups"} {
 		if within(p, root) {
+			return true
+		}
+	}
+	if rest, ok := strings.CutPrefix(p, "/private/var/folders"); ok {
+		// Builds and tests leave their files in xx/yyy/T, the temporary folder of an account. The rest belongs to apps.
+		parts := strings.Split(rest, "/")
+		if len(parts) < 5 || parts[3] != "T" || strings.HasPrefix(parts[4], "com.apple.") {
 			return true
 		}
 	}
