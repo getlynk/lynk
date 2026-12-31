@@ -161,6 +161,9 @@ func discover(ctx context.Context, n *node.Node) []instance {
 		for i, a := range args {
 			if a == "-avd" && i+1 < len(args) {
 				android[pid] = true
+				if strings.HasPrefix(args[i+1], "lynk-android-") { // package simulator tells about its own
+					break
+				}
 				id := "avd-" + args[i+1]
 				all[id] = instance{ID: id, PID: pid, Args: args, Server: Server{Name: args[i+1], Kind: "simulator", Dir: dirs[pid], Command: "Android emulator", Since: x.since, Memory: x.memory}}
 				break
@@ -180,7 +183,7 @@ func discover(ctx context.Context, n *node.Node) []instance {
 			}
 			unit = byPID[parent]
 		}
-		if strings.HasPrefix(unit, "com.apple.CoreSimulator.") { // the simulator it runs in is listed
+		if strings.HasPrefix(unit, "com.apple.CoreSimulator.") || strings.HasPrefix(unit, "lynk-android-") { // the simulator it runs in is listed
 			continue
 		}
 		if unit == "" && (dir == "" || strings.HasPrefix(dir, "/System/") || strings.Contains(dir, "/.t3/runtime/")) {

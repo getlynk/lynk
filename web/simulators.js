@@ -6,7 +6,9 @@ import { button, link, run } from './controls.js';
 import { row } from './network.js';
 import { nothing, overflow, pageHeading, section } from './parts.js';
 
-export const macs = () => s.machines.filter(m => m.parts.simulators?.systems);
+// What a machine can run, iOS and Android, as one list of devices by system.
+export const systems = m => ({ ...m.parts.simulators?.systems, ...m.parts.simulators?.android });
+export const macs = () => s.machines.filter(m => Object.keys(systems(m)).length);
 export const waiting = () => machine('machine:' + s.network.hub)?.parts.simulators?.waiting || [];
 const place = x => new URLSearchParams({ on: x.machine, name: x.name });
 
@@ -61,7 +63,7 @@ function simulator(id) {
   const { held, can = [] } = x;
   const away = !machine('machine:' + x.machine)?.online;
   const usable = opens(x);
-  const start = held ? ['simulator', 'add', x.name, '--share', '--hours', '1'] : ['server', 'start', x.name];
+  const start = held ? ['simulator', 'add', x.name, '--share', '--hours', '1', ...(held.system?.startsWith('Android') ? ['--android'] : [])] : ['server', 'start', x.name];
   return card(
     id,
     usable
@@ -81,13 +83,14 @@ function simulator(id) {
 }
 
 const mac = m => {
-  const { systems } = m.parts.simulators;
   const n = idsOf('simulator', x => x.machine === m.name && !x.stopped).length;
-  const versions = Object.keys(systems).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const newest = (all, word) =>
+    word + Object.keys(all || {}).map(v => v.replace(word, '')).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).join(' and ');
+  const { systems: ios, android } = m.parts.simulators;
   return row(
     m.id,
     m.name,
-    ['iOS ' + versions.join(' and '), m.facts.memory && bytes(m.facts.mem_free) + ' of memory free', m.facts.memory && Math.round(m.facts.busy * 100) + '% busy'].filter(Boolean).join(' · '),
+    [ios && newest(ios, 'iOS '), android && newest(android, 'Android '), m.facts.memory && bytes(m.facts.mem_free) + ' of memory free', m.facts.memory && Math.round(m.facts.busy * 100) + '% busy'].filter(Boolean).join(' · '),
     !m.online ? 'Away' : n ? many(n, 'simulator') : 'Free'
   );
 };
@@ -97,7 +100,7 @@ export function simulators() {
   const cards = [...waiting().map(waits), ...all.map(simulator)].join('');
   return (
     pageHeading('Simulators', macs().length ? button('Add a simulator', 'simulator', '', 'btn k') : '') +
-    (cards ? `<div class="grid">${cards}</div>` : nothing('smartphone', 'No simulators', macs().length ? 'Add one and use it right here. Agents get their own.' : 'They need a Mac with Xcode, or Linux with x86Sim.')) +
+    (cards ? `<div class="grid">${cards}</div>` : nothing('smartphone', 'No simulators', macs().length ? 'Add one and use it right here. Agents get their own.' : 'They need a Mac with Xcode, or Linux with x86Sim or the Android tools.')) +
     section('Machines', macs().map(mac).join(''))
   );
 }

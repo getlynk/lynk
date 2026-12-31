@@ -68,6 +68,7 @@ type touch struct {
 	gesture       uint16
 	last          sample
 	down, discard bool
+	edges         bool // touches at the edge count too: Android has its own gestures there
 	gap, silence  time.Time
 }
 
@@ -121,7 +122,7 @@ func (t *touch) drain(now time.Time) {
 				return
 			}
 			t.gesture = s.gesture
-			t.discard = s.age > 400000 || s.x < .015 || s.x > .985 || s.y < .064 || s.y > .953
+			t.discard = s.age > 400000 || !t.edges && (s.x < .015 || s.x > .985 || s.y < .064 || s.y > .953)
 		} else if s.gesture != t.gesture || (!t.down && !t.discard) {
 			return
 		}

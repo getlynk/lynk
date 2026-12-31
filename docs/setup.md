@@ -49,7 +49,7 @@ lynk machine set studio --about "Use it for iOS builds. Sam works on it too"
 | `sites`, `databases`, `runners` | always-on computers with Docker |
 | `crons`, `heavy`, `backup` | always-on computers |
 | `ios` | Macs with Xcode |
-| `android` | computers with the Android tools |
+| `android` | computers with the Android tools, for builds and [simulators](simulators.md#android) |
 
 Work goes to a computer in the group that has the most room. `prefer` wins when it is close. `--on NAME` in a command always wins.
 

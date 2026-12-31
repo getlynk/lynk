@@ -20,7 +20,7 @@ import (
 type Ask struct {
 	Name   string    `json:"name"`
 	Device string    `json:"device,omitempty"` // "iPhone Duo", or "iPad" for any
-	System string    `json:"system,omitempty"` // "27" or "27.3"
+	System string    `json:"system,omitempty"` // "27" or "27.3", or "Android" for any, or "Android 17"
 	Hours  int       `json:"hours"`
 	On     string    `json:"on,omitempty"`  // only this machine
 	Mac    bool      `json:"mac,omitempty"` // not x86Sim
@@ -60,6 +60,8 @@ type Held struct {
 	Until   time.Time `json:"until"`          // none when it is about to be deleted
 	Kept    bool      `json:"kept,omitempty"` // somebody chose how long, so it does not go with its thread
 	X86Sim  bool      `json:"x86sim,omitempty"`
+	ADB     string    `json:"adb,omitempty"` // for Android: the command that reaches it on its machine
+	Off     bool      `json:"off,omitempty"` // the same: it stopped by itself. Asking for it again starts it
 }
 
 // leave gives a simulator back.
@@ -84,17 +86,18 @@ func (l *leave) UnmarshalJSON(b []byte) error {
 // Told is what a Mac can make and has made, and on the hub who waits.
 type Told struct {
 	Systems map[string][]string `json:"systems,omitempty"` // a version of iOS and its devices, the usual one first
+	Android map[string][]string `json:"android,omitempty"` // the same for Android
 	Held    []Held              `json:"held,omitempty"`
 	Waiting []Waiting           `json:"waiting,omitempty"`
 	X86Sim  bool                `json:"x86sim,omitempty"` // Linux, without the tools of Xcode
 	Full    bool                `json:"full,omitempty"`   // runs as many as it may
 }
 
-// pick finds the newest system with that device.
+// pick finds the newest system with that device. Without a system it is iOS.
 func pick(systems map[string][]string, device, system string) (string, string, error) {
 	var versions []string
 	for v := range systems {
-		if system == "" || v == system || strings.HasPrefix(v, system+".") {
+		if isAndroid(v) == isAndroid(system) && (system == "" || system == droid || v == system || strings.HasPrefix(v, system+".")) {
 			versions = append(versions, v)
 		}
 	}
@@ -108,7 +111,7 @@ func pick(systems map[string][]string, device, system string) (string, string, e
 	}
 	want := cmp.Or(device, "a simulator")
 	if system != "" {
-		want += " with iOS " + system
+		want += " with " + label(system)
 	}
 	return "", "", errors.New("has no " + strings.TrimPrefix(want, "a "))
 }
@@ -220,7 +223,7 @@ func (s *shelf) get(ctx context.Context, a Ask) (h Held, made bool, err error) {
 			return h, false, err
 		}
 		if _, _, err := pick(map[string][]string{h.System: {h.Device}}, a.Device, a.System); err != nil || a.On != "" && a.On != s.name {
-			return h, false, node.Fix("already_exists", fmt.Sprintf("%s is there already, as %s with iOS %s on %s", h.Name, h.Device, h.System, h.Machine), "lynk simulator list", false)
+			return h, false, node.Fix("already_exists", fmt.Sprintf("%s is there already, as %s with %s on %s", h.Name, h.Device, label(h.System), h.Machine), "lynk simulator list", false)
 		}
 		h, err = s.keep(a.Name, func(h *Held) {
 			if until.After(h.Until) {
@@ -242,7 +245,10 @@ func (s *shelf) get(ctx context.Context, a Ask) (h Held, made bool, err error) {
 	if err != nil {
 		return h, false, err
 	}
-	h = Held{ID: id, Name: a.Name, Machine: s.name, Device: device, System: system, By: a.By, Thread: a.Thread, Since: a.Since, Asked: time.Now(), Until: until, X86Sim: s.x86sim}
+	h = Held{ID: id, Name: a.Name, Machine: s.name, Device: device, System: system, By: a.By, Thread: a.Thread, Since: a.Since, Asked: time.Now(), Until: until, X86Sim: s.x86sim && !isAndroid(system)}
+	if isAndroid(system) {
+		h.ADB = s.adb(id)
+	}
 	if err := s.change(func(all []Held) []Held { return append(all, h) }); err != nil {
 		return h, false, errors.Join(err, s.remove(ctx, id))
 	}
@@ -317,12 +323,13 @@ func (s *shelf) tidy(ctx context.Context) error {
 	if len(all) == 0 {
 		return nil
 	}
-	there, err := s.exists(ctx)
-	if err != nil {
-		return err
-	}
+	there, err := s.exists(ctx) // with an error it may have only some
 	var failed []error
 	for _, h := range all {
+		if !there[h.ID] && err != nil {
+			failed = append(failed, err)
+			continue
+		}
 		if !there[h.ID] {
 			if !h.Until.IsZero() {
 				slog.Info("simulator removed", "name", h.Name, "id", h.ID, "why", "somebody deleted it without LYNK")

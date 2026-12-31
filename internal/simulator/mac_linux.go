@@ -1,14 +1,11 @@
 package simulator
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/jpeg"
-	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +20,7 @@ import (
 
 // On Linux the simulators are those of x86Sim, if somebody installed it with a version of iOS. It limits by itself how
 // many run and shows them in a page of its own.
-var local = mac{x86sim: true, find: find, create: create, boot: boot, remove: remove, exists: exists, systems: systems, still: still, full: full, link: link}
+var local = both(mac{x86sim: true, find: find, create: create, boot: boot, remove: remove, exists: exists, systems: systems, still: still, full: full, link: link}, androids)
 
 const hub = "7380" // the port of its page
 const serve = "x86sim serve --require-token"
@@ -209,13 +206,7 @@ func still(ctx context.Context, x device) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	picture, err := png.Decode(bytes.NewReader(b))
-	if err != nil {
-		return nil, err
-	}
-	var out bytes.Buffer
-	err = jpeg.Encode(&out, picture, &jpeg.Options{Quality: 80})
-	return out.Bytes(), err
+	return asJPEG(b)
 }
 
 // link lets a browser use one phone for some hours, in x86Sim's page. That page has no HTTPS of its own, and without it

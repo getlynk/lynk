@@ -40,7 +40,7 @@ func find(ctx context.Context, name string) (device, error) {
 		}
 		for _, x := range all {
 			if x.Name == name || x.UDID == name {
-				found = append(found, device{x.UDID, x.Name, strings.HasSuffix(x.DeviceTypeIdentifier, ".iPhone-Duo")})
+				found = append(found, device{ID: x.UDID, Name: x.Name, Folds: strings.HasSuffix(x.DeviceTypeIdentifier, ".iPhone-Duo")})
 			}
 		}
 	}

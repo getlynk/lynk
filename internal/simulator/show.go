@@ -2,12 +2,9 @@ package simulator
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
-	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/quic-go/webtransport-go"
@@ -19,6 +16,7 @@ type wish struct {
 	Key     bool   `json:"key,omitempty"` // the next picture must not need an earlier one
 	Size    int    `json:"maxDimension,omitempty"`
 	Codec   string `json:"codec,omitempty"`
+	Pose    string `json:"pose,omitempty"` // only for Android
 }
 
 type message struct {
@@ -27,27 +25,17 @@ type message struct {
 }
 
 // show runs the engine for one page until the page leaves, or returns what to tell it.
-func (s *service) show(ctx context.Context, x device, engine *exec.Cmd, c *webtransport.Session, lines *bufio.Scanner, over <-chan struct{}) string {
+func (s *service) show(ctx context.Context, x device, begin func() (*stream, error), c *webtransport.Session, lines *bufio.Scanner, over <-chan struct{}) string {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stdin, err := engine.StdinPipe()
+	engine, err := begin()
 	if err != nil {
-		return err.Error()
-	}
-	stdout, err := engine.StdoutPipe()
-	if err != nil {
-		return err.Error()
-	}
-	var said bytes.Buffer
-	engine.Stderr = &said
-	if err := engine.Start(); err != nil {
 		return err.Error()
 	}
 	defer func() {
 		cancel()
-		err := finish(engine, stdin) // the engine lifts the finger and leaves
-		if text := strings.TrimSpace(said.String()); err != nil {
-			s.d.Log.Error("simulator", "error", err, "engine", text)
+		if err := engine.stop(); err != nil { // it lifts the finger and leaves
+			s.d.Log.Error("simulator", "error", err)
 		}
 	}()
 
@@ -55,14 +43,14 @@ func (s *service) show(ctx context.Context, x device, engine *exec.Cmd, c *webtr
 	go func() {
 		defer close(pictures)
 		for {
-			p, err := readMessage(stdout)
+			p, err := readMessage(engine.out)
 			if err != nil {
 				return
 			}
 			select {
 			case pictures <- message{p, time.Now()}:
 			case <-ctx.Done():
-				_, _ = io.Copy(io.Discard, stdout)
+				_, _ = io.Copy(io.Discard, engine.out)
 				return
 			}
 		}
@@ -92,11 +80,11 @@ func (s *service) show(ctx context.Context, x device, engine *exec.Cmd, c *webtr
 	}()
 
 	write := func(p []byte) {
-		if writeMessage(stdin, p) != nil {
+		if writeMessage(engine.in, p) != nil {
 			cancel()
 		}
 	}
-	finger := touch{emit: write}
+	finger := touch{emit: write, edges: x.Android}
 	defer finger.lift()
 	rate := rateControl{bitrate: 6000000}
 	want := func(w wish) {
@@ -220,7 +208,15 @@ func (s *service) show(ctx context.Context, x device, engine *exec.Cmd, c *webtr
 
 // controls reads what the page asks for, one JSON object per line.
 func (s *service) controls(ctx context.Context, x device, lines *bufio.Scanner, out chan<- wish) {
-	move := s.mover(ctx, x)
+	move := func(pose string) {
+		select {
+		case out <- wish{Pose: pose}:
+		case <-ctx.Done():
+		}
+	}
+	if !x.Android {
+		move = s.mover(ctx, x)
+	}
 	for lines.Scan() {
 		var m struct {
 			Pose, Codec string

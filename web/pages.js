@@ -216,7 +216,7 @@ export function drawSidebar() {
           ${nav('work', 'message-square', 'Work')}
           ${nav('runners', 'workflow', 'Runners')}
           ${nav('projects', 'app-window', 'Projects')}
-          ${snapshot.machines.some(host => host.parts.simulators?.systems) ? nav('simulators', 'smartphone', 'Simulators') : ''}
+          ${snapshot.machines.some(host => host.parts.simulators?.systems || host.parts.simulators?.android) ? nav('simulators', 'smartphone', 'Simulators') : ''}
           ${nav('servers', 'server', 'Servers')}
           ${nav('disks', 'hard-drive', 'Disks')}
           ${nav('commands', 'history', 'Commands')}

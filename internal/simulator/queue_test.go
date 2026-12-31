@@ -33,6 +33,7 @@ type rack struct {
 
 func (r *rack) mac() mac {
 	return mac{
+		adb:     func(id string) string { return "adb -s " + id },
 		find:    func(_ context.Context, name string) (device, error) { return device{}, errors.New("not here") },
 		systems: func(context.Context) (map[string][]string, error) { return r.systems, nil },
 		create: func(_ context.Context, name, device, system string) (string, error) {
@@ -99,7 +100,7 @@ func newFarm(t *testing.T) *farm {
 	t.Cleanup(func() { pause = last })
 	f := &farm{Net: testnet.New(t, "hub", "air", "book"), capacity: map[string]int{"air": 2, "book": 1}, macs: map[string]*rack{
 		"air":  {booted: map[string]string{"X": "Somebody's own"}, systems: map[string][]string{"26.5": {"iPhone 17 Pro", "iPad mini"}, "27.3": {"iPhone 18 Pro", "iPhone Duo"}}},
-		"book": {booted: map[string]string{}, systems: map[string][]string{"26.5": {"iPhone 17 Pro"}}},
+		"book": {booted: map[string]string{}, systems: map[string][]string{"26.5": {"iPhone 17 Pro"}, "Android 17.2": {"Pixel 10"}}},
 	}}
 	// The numbers of this computer do not matter here, only what the queue asks for.
 	choose := func(_ []settings.Machine, _ map[string]node.Look, need machine.Need) (c machine.Choice, err error) {
@@ -183,6 +184,16 @@ func TestQueue(t *testing.T) {
 	if h := f.add("first"); h.Machine != "air" || h.Device != "iPhone 18 Pro" || h.System != "27.3" || h.By != "somebody" {
 		t.Fatalf("%+v", h)
 	}
+	// Android only for who asks for it.
+	if h := f.add("robot", "--android"); h.Machine != "book" || h.Device != "Pixel 10" || h.System != "Android 17.2" || h.ADB == "" {
+		t.Fatalf("%+v", h)
+	}
+	if _, text, err := f.lynk("hub", "add", "robot"); err == nil || !strings.Contains(text, "already_exists") {
+		t.Fatal(text)
+	}
+	if _, text, err := f.lynk("air", "rm", "robot"); err != nil {
+		t.Fatal(text)
+	}
 	if h := f.add("second", "--device", "iphone 17 pro", "--on", "book"); h.Machine != "book" || h.System != "26.5" {
 		t.Fatalf("%+v", h)
 	}
@@ -192,7 +203,7 @@ func TestQueue(t *testing.T) {
 	if h := f.add("first"); h.ID != "ID-1" {
 		t.Fatalf("asking again made another one: %+v", h)
 	}
-	for _, other := range [][]string{{"--device", "iPad"}, {"--on", "book"}} {
+	for _, other := range [][]string{{"--device", "iPad"}, {"--on", "book"}, {"--android"}} {
 		if _, text, err := f.lynk("hub", append([]string{"add", "first"}, other...)...); err == nil || !strings.Contains(text, "already_exists") {
 			t.Fatal(text)
 		}
@@ -218,7 +229,7 @@ func TestQueue(t *testing.T) {
 	if _, text, err := f.lynk("hub", "keep", "first", "--hours", "72"); err != nil {
 		t.Fatal(text)
 	}
-	for _, args := range [][]string{{"--device", "iPhone 4"}, {"--system", "12"}, {"--device", "iPhone Duo", "--on", "book"}} {
+	for _, args := range [][]string{{"--device", "iPhone 4"}, {"--system", "12"}, {"--android", "--system", "12"}, {"--android", "--on", "air"}, {"--device", "iPhone Duo", "--on", "book"}} {
 		if _, text, err := f.lynk("hub", append([]string{"add", "never"}, args...)...); err == nil || !strings.Contains(text, "simulator_unfit") {
 			t.Fatal(args, text)
 		}
@@ -232,7 +243,8 @@ func TestQueue(t *testing.T) {
 	go func() { got <- f.add("fourth") }()
 	f.Wait("the fourth in the queue", waits(1))
 	f.mu.Lock()
-	if f.taken["air"] != 2*room || f.taken["book"] != room { // the reports of the Macs may not show the new ones yet
+	one, robot := Ask{}.kind().takes, Ask{System: droid}.kind().takes
+	if f.taken["air"] != 2*one || f.taken["book"] != one+robot { // the reports of the machines may not show yet who came and went
 		t.Error(f.taken)
 	}
 	f.mu.Unlock()
@@ -376,6 +388,14 @@ func TestTidy(t *testing.T) {
 		t.Fatal(err, r.names())
 	}
 
+	// If iOS cannot say what is there, Androids still go, and no iPhone is forgotten.
+	exists := s.exists
+	s.exists = func(context.Context) (map[string]bool, error) { return map[string]bool{}, errors.New("no answer") }
+	if err := s.tidy(t.Context()); err == nil || len(s.list()) != 1 {
+		t.Fatal(err, s.list())
+	}
+	s.exists = exists
+
 	// An agent takes neither one of another thread nor one that somebody watches, and a failed ask only what it made.
 	mine, ask := Thread{ID: "mine"}, time.Now()
 	h, err := s.make(t.Context(), Ask{Name: "shown", Hours: 1, Thread: mine, Since: ask})
@@ -429,9 +449,10 @@ func TestTidy(t *testing.T) {
 }
 
 func TestPick(t *testing.T) {
-	systems := map[string][]string{"9.3": {"iPhone 6"}, "26.5": {"iPhone 17 Pro", "iPad mini"}, "27.3": {"iPhone 18 Pro", "iPhone 18"}}
+	systems := map[string][]string{"9.3": {"iPhone 6"}, "26.5": {"iPhone 17 Pro", "iPad mini"}, "27.3": {"iPhone 18 Pro", "iPhone 18"}, "Android 16": {"Pixel 10"}, "Android 17.2": {"Pixel 10", "Pixel Tablet"}}
 	for _, x := range []struct{ device, system, want string }{
 		{"", "", "27.3 iPhone 18 Pro"}, {"", "26", "26.5 iPhone 17 Pro"}, {"ipad", "", "26.5 iPad mini"}, {"iPhone 18", "", "27.3 iPhone 18"},
+		{"", "Android", "Android 17.2 Pixel 10"}, {"pixel", "Android 16", "Android 16 Pixel 10"}, {"pixel tablet", "Android", "Android 17.2 Pixel Tablet"}, {"pixel", "", "has no pixel"},
 		{"iPhone 17", "", "has no iPhone 17"}, {"iPhone", "2", "has no iPhone with iOS 2"},
 	} {
 		v, d, err := pick(systems, x.device, x.system)

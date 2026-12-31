@@ -16,7 +16,7 @@ var Nouns = [][2]string{
 	{"env", "the .env keys of this project, shared between machines"},
 	{"db", "a database for each worktree, copied from production"},
 	{"server", "dev servers, services, containers and simulators that run"},
-	{"simulator", "iOS simulators of your own, on the machine with the most room"},
+	{"simulator", "iOS and Android simulators of your own, on the machine with the most room"},
 	{"site", "web pages and apps with an address, private unless you say so"},
 	{"artifact", "what you made for a person: a private link with every version"},
 	{"cron", "commands that run on a schedule"},
@@ -208,7 +208,7 @@ var otherNouns = map[string]string{
 	"ready": "project ready", "setup": "machine setup", "join": "machine join", "doctor": "machine doctor", "update": "admin update",
 	"open": "admin open", "key": "env", "secret": "env", "database": "db", "doc": "artifact",
 	"file": "artifact", "report": "artifact", "preview": "site publish", "temp": "site publish", "deploy": "site publish",
-	"host": "machine", "repo": "project", "process": "server", "port": "server", "container": "server", "emulator": "server", "sim": "simulator", "ios": "simulator", "iphone": "simulator",
+	"host": "machine", "repo": "project", "process": "server", "port": "server", "container": "server", "emulator": "simulator", "android": "simulator", "sim": "simulator", "ios": "simulator", "iphone": "simulator",
 }
 
 func (t Commands) noNoun(word string, rest []string) error {

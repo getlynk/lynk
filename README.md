@@ -54,7 +54,7 @@ lynk disk list                                # free space on each machine
 lynk artifact publish summary.html             # a private link that keeps every version
 ```
 
-More: [set up](docs/setup.md), [sites](docs/sites.md), [crons](docs/crons.md), [hooks](docs/hooks.md), [work for agents](docs/work.md), [PostHog](docs/posthog.md), [GitHub Actions](docs/runners.md), [iOS simulators](docs/simulators.md), [projects, keys and databases](docs/projects.md), [artifacts](docs/store.md), [running LYNK](docs/operations.md).
+More: [set up](docs/setup.md), [sites](docs/sites.md), [crons](docs/crons.md), [hooks](docs/hooks.md), [work for agents](docs/work.md), [PostHog](docs/posthog.md), [GitHub Actions](docs/runners.md), [iOS and Android simulators](docs/simulators.md), [projects, keys and databases](docs/projects.md), [artifacts](docs/store.md), [running LYNK](docs/operations.md).
 
 ## Who can do what
 

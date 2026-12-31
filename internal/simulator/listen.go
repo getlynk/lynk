@@ -42,6 +42,7 @@ type pass struct {
 	Hash  string `json:"hash"`
 	Token string `json:"token"`
 	Folds bool   `json:"folds,omitempty"`
+	Back  bool   `json:"back,omitempty"` // Android, which has such a button and gestures at the edge
 	Link  string `json:"link,omitempty"` // instead of the rest: the page of x86Sim, which shows it
 }
 
@@ -50,13 +51,17 @@ func (s *service) pass(ctx context.Context, name string) (pass, error) {
 	if err != nil {
 		return pass{}, err
 	}
-	if s.link != nil {
+	begin := func() (*stream, error) { return s.stream(s.ctx, x.ID) }
+	if s.link != nil && !x.Android {
 		at, err := s.link(ctx, s.d.Settings(), s.d.Name, x)
 		return pass{Link: at}, err
 	}
-	engine, err := s.engine(ctx, x.ID)
-	if err != nil {
-		return pass{}, err
+	if !x.Android {
+		engine, err := s.engine(ctx, x.ID)
+		if err != nil {
+			return pass{}, err
+		}
+		begin = func() (*stream, error) { return run(engine) }
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -80,7 +85,7 @@ func (s *service) pass(ctx context.Context, name string) (pass, error) {
 		return pass{}, err
 	}
 	hash := sha256.Sum256(der)
-	p := pass{URL: "https://" + udp.LocalAddr().String() + "/", Hash: base64.StdEncoding.EncodeToString(hash[:]), Token: rand.Text(), Folds: x.Folds}
+	p := pass{URL: "https://" + udp.LocalAddr().String() + "/", Hash: base64.StdEncoding.EncodeToString(hash[:]), Token: rand.Text(), Folds: x.Folds, Back: x.Android}
 
 	ctx, cancel := context.WithCancel(s.ctx)
 	unused := time.AfterFunc(30*time.Second, cancel)
@@ -111,7 +116,7 @@ func (s *service) pass(ctx context.Context, name string) (pass, error) {
 		t := s.begin(x.ID)
 		last := func() string {
 			defer s.end(x.ID, t)
-			return s.show(ctx, x, engine, c, lines, t.over)
+			return s.show(ctx, x, begin, c, lines, t.over)
 		}()
 		if last != "" {
 			_ = json.NewEncoder(stream).Encode(map[string]string{"bye": last})

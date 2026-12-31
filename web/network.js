@@ -405,7 +405,7 @@ const groups = {
   runners: 'GitHub jobs',
   heavy: 'Heavy work',
   ios: 'iOS builds',
-  android: 'Android builds',
+  android: 'Android builds and simulators',
   backup: 'Backup',
 };
 // Short description for each use. Automatic rules are explained once above the list.
@@ -416,7 +416,7 @@ const purposes = {
   runners: 'GitHub Actions jobs',
   heavy: 'Long builds, installs and tests',
   ios: 'Macs with Xcode',
-  android: 'Android build tools',
+  android: 'The Android tools',
   backup: 'Second copy of hub data',
 };
 const policies = { auto: 'Automatic', allow: 'Allow', prefer: 'Prefer', deny: 'Never' };
