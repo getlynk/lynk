@@ -83,6 +83,7 @@ type Told struct {
 	Daily     []int64    `json:"daily,omitempty"`
 	Growers   []Grower   `json:"growers,omitempty"`
 	Growth    Growth     `json:"growth"`
+	Looked    time.Time  `json:"looked,omitempty"`
 	Last      time.Time  `json:"last"`
 	Next      time.Time  `json:"next"`
 	Warning   string     `json:"warning,omitempty"`

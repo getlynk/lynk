@@ -167,8 +167,35 @@ func needsFast(ds []DiskInfo) bool {
 	}
 	return false
 }
+func overdue(st State, now time.Time) string {
+	last := st.Looked
+	if last.IsZero() {
+		last = st.Poll
+	}
+	limit := slowInterval + 2*time.Hour
+	if st.Fast {
+		limit = 2 * time.Hour
+	}
+	if !last.IsZero() && now.Sub(last) > limit {
+		return "Background disk checks are overdue (last check " + last.Format(time.RFC3339) + ")"
+	}
+	if scanBusy.Load() && !last.IsZero() && now.Sub(last) > scanTimeout {
+		return "Background disk checks are overdue (a folder scan is blocked)"
+	}
+	if last.IsZero() && !st.Next.IsZero() && now.Sub(st.Next) > 2*time.Hour && !frozen(st.Freeze, now) {
+		return "Background disk checks are overdue (scheduled check was due " + st.Next.Format(time.RFC3339) + ")"
+	}
+	return ""
+}
+func overdueTold(t Told, freeze []string, now time.Time) string {
+	return overdue(State{Looked: t.Looked, Next: t.Next, Fast: needsFast(t.Disks), Freeze: freeze}, now)
+}
 func summarize(n *node.Node, st State, now time.Time, ds []DiskInfo) Told {
-	t := Told{Disks: ds, Last: st.Last, Next: st.Next, Warning: st.Warning}
+	looked := st.Looked
+	if looked.IsZero() {
+		looked = st.Poll
+	}
+	t := Told{Disks: ds, Looked: looked, Last: st.Last, Next: st.Next, Warning: st.Warning}
 	if len(ds) == 0 {
 		return t
 	}
@@ -271,8 +298,8 @@ func (w *watcher) check(ctx context.Context, d *node.Daemon) error {
 	if st.Level != "emergency" {
 		ensureReserve(n)
 	}
-	t := summarize(n, st, now, ds)
 	st.Looked = now
+	t := summarize(n, st, now, ds)
 	st.Fast = needsFast(ds)
 	homePressure := st.Level
 	if days := t.Growth.DaysLeft; days != nil && *days < 7 && homePressure != "emergency" {
@@ -354,17 +381,39 @@ func (w *watcher) check(ctx context.Context, d *node.Daemon) error {
 				}
 			}
 		}
+		ds = inventory(n, mounts())
 		if night && !frozen(st.Freeze, time.Now()) {
-			ds = Scan(ctx, n)
-			if len(ds) > 0 && !ds[0].Partial {
-				snap := ScanSnapshot{At: now, Breakdown: ds[0].Breakdown}
+			applyLevels(m, &st, ds)
+			if len(warnings) > 0 {
+				st.Warning = warnings[0]
+			}
+			t = summarize(n, st, now, ds)
+			st.Fast = needsFast(ds)
+			_ = save()
+			_ = d.Tell("disk", RoundTold(t))
+			w.st = st
+			w.rev = s.Rev
+			w.ready = true
+			scanDS := Scan(ctx, n)
+			if len(scanDS) > 0 && !scanDS[0].Partial {
+				snap := ScanSnapshot{At: now, Breakdown: scanDS[0].Breakdown}
 				if prev := load[ScanSnapshot](n, "scan.json"); !prev.At.IsZero() {
 					_ = node.WriteJSON(n.State("disk", "growers.json"), TopGrowers(prev, snap))
 				}
 				_ = node.WriteJSON(n.State("disk", "scan.json"), snap)
+				ds = scanDS
+			} else {
+				for _, note := range func() []string {
+					if len(scanDS) > 0 {
+						return scanDS[0].Notes
+					}
+					return nil
+				}() {
+					if note == "Scan timed out" || note == "Previous scan is still blocked" {
+						addWarn(note)
+					}
+				}
 			}
-		} else {
-			ds = inventory(n, mounts())
 		}
 		applyLevels(m, &st, ds)
 		if len(warnings) > 0 {

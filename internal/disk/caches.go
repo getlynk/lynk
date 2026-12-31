@@ -193,6 +193,9 @@ func (b *planner) caches() {
 					if !filepath.IsAbs(path) {
 						return false
 					}
+					if runtime.GOOS == "darwin" && darwinProtected(b.n.Home, path) {
+						return false
+					}
 					raw, e := os.ReadFile(filepath.Join(path, "browsers.json"))
 					if os.IsNotExist(e) {
 						continue
@@ -444,7 +447,7 @@ func dockerSize(s string) int64 {
 }
 func (b *planner) ask() {
 	for target, pattern := range map[string]string{"simulators": "Library/Developer/CoreSimulator/Devices", "simulator-runtimes": "/Library/Developer/CoreSimulator/Volumes", "android-emulators": ".android/avd", "android-sdk": "Library/Android/sdk", "codex-sessions": ".codex/sessions", "journal": "/var/log/journal", "trash": ".Trash", "project-data": "code/*/data", "vscode-extensions": ".vscode/extensions", "t3-logs": ".t3/userdata/logs"} {
-		if !b.wants(target, "ask") {
+		if !b.wants(target, "ask") || target == "trash" && runtime.GOOS == "darwin" {
 			continue
 		}
 		base := b.n.Home
