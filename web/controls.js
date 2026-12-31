@@ -1048,7 +1048,7 @@ function simulator() {
       select('Device', 'device', [['', 'The newest iPhone'], ...devices]) +
       select('Machine', 'on', [['', 'The one with the most room'], ...macs().map(m => m.name)]) +
       hours(2) +
-      '<p>Then it is removed with everything on it. If no Mac has room now, it waits for its turn.</p>',
+      '<p>Then it is removed with everything on it. If no machine has room now, it waits for its turn.</p>',
     build,
     'Add'
   );

@@ -1,4 +1,4 @@
-// The simulators of every Mac: what each one shows now, for whom it is and until when.
+// The simulators of every machine: what each one shows now, for whom it is and until when.
 import { bytes, idsOf, machine, many, snapshot as s, thing } from './data.js';
 import { $$, esc as e } from './dom.js';
 import { icon } from './icons.js';
@@ -49,7 +49,7 @@ const blank = (...says) => `<span class="none">${says.join('')}</span>`;
 const waits = w =>
   card(
     'waits:' + w.name,
-    blank('<i class="pulse"></i>', w.machine ? `Starts on ${e(w.machine)}` : 'Waits for a Mac'),
+    blank('<i class="pulse"></i>', w.machine ? `Starts on ${e(w.machine)}` : 'Waits for a machine'),
     w.name,
     [w.thread?.title, w.machine ? w.device : w.why],
     [link(w.thread?.link, 'Open its thread'), run('Stop waiting', ['simulator', 'rm', w.name], s.network.hub)]
@@ -97,7 +97,7 @@ export function simulators() {
   const cards = [...waiting().map(waits), ...all.map(simulator)].join('');
   return (
     pageHeading('Simulators', macs().length ? button('Add a simulator', 'simulator', '', 'btn k') : '') +
-    (cards ? `<div class="grid">${cards}</div>` : nothing('smartphone', 'No simulators', macs().length ? 'Add one and use it right here. Agents get their own.' : 'They need a Mac with Xcode.')) +
-    section('Macs', macs().map(mac).join(''))
+    (cards ? `<div class="grid">${cards}</div>` : nothing('smartphone', 'No simulators', macs().length ? 'Add one and use it right here. Agents get their own.' : 'They need a Mac with Xcode, or Linux with x86Sim.')) +
+    section('Machines', macs().map(mac).join(''))
   );
 }

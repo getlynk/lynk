@@ -29,10 +29,10 @@ func Commands() []cli.Command {
 		return cli.Count("--hours", fmt.Sprintf("how long you need it from now on, at most 72, or %d for an agent", agent))
 	}
 	return []cli.Command{
-		{Noun: "simulator", Verb: "add", Summary: "get an iOS simulator of your own on the Mac with the most room, or wait for one",
+		{Noun: "simulator", Verb: "add", Summary: "get an iOS simulator of your own on the machine with the most room, or wait for one",
 			Args: []cli.Arg{cli.Name, cli.Option("--device", "DEVICE", `such as "iPhone Duo" or iPad. Without it, the newest iPhone`),
 				cli.Option("--system", "VERSION", "of iOS, such as 27 or 26.5. Without it, the newest"), hours(agentAdds).Or("2"),
-				cli.Option("--on", "MACHINE", "only this Mac"), cli.Yes("--share", "use the one that is there with this name, also when it is for another thread"), cli.Count("--wait", "minutes to wait for room").Or("30")}, Run: add},
+				cli.Option("--on", "MACHINE", "only this machine"), cli.Yes("--mac", "only a Mac, for work that needs Xcode there, such as xcodebuild test"), cli.Yes("--share", "use the one that is there with this name, also when it is for another thread"), cli.Count("--wait", "minutes to wait for room").Or("30")}, Run: add},
 		{Noun: "simulator", Verb: "list", Summary: "show who has which simulator until when, and who waits", Run: list},
 		{Noun: "simulator", Verb: "keep", Summary: "keep a simulator longer", Args: []cli.Arg{cli.Name, hours(agentKeeps).Must()}, Run: func(c *cli.Ctx) error {
 			h, err := mine(c)
@@ -134,7 +134,7 @@ func add(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	a := Ask{Name: name, Device: c.Text("--device"), System: c.Text("--system"), Hours: hours, On: c.Text("--on"), By: c.By, Thread: me, Share: c.Has("--share")}
+	a := Ask{Name: name, Device: c.Text("--device"), System: c.Text("--system"), Hours: hours, On: c.Text("--on"), By: c.By, Thread: me, Share: c.Has("--share"), Mac: c.Has("--mac")}
 	hub := c.Node.Settings().Network().Hub
 	leave := func() {
 		ctx, stop := context.WithTimeout(context.WithoutCancel(c), 5*time.Second)
@@ -168,6 +168,11 @@ func add(c *cli.Ctx) error {
 			c.Say("%s runs on %s until %s", h.Name, h.Machine, h.Until.Local().Format("Mon 15:04"))
 			c.Say("%s, iOS %s, ID %s", h.Device, h.System, h.ID)
 			c.Say("Use it in a browser: %s", at)
+			if h.X86Sim {
+				c.Say("It runs on Linux with x86Sim, so Xcode and simctl do not know it. Build the .app for the iOS simulator on a Mac and copy it to %s. There, use:", h.Machine)
+				c.Say("  x86sim --phone %s install PATH.app | launch BUNDLE_ID | snapshot | tap @e3 | screenshot FILE.png", h.Name)
+				c.Say("For work that needs Xcode on the same machine, give it back and add one with --mac")
+			}
 			if h.Thread.ID == a.Thread.ID {
 				c.Next("lynk simulator rm "+h.Name, "give it back right after the last check that needs it, before you report or wait", false)
 			}
@@ -194,7 +199,7 @@ func add(c *cli.Ctx) error {
 		}
 		if got.Start == "" && time.Now().After(end) {
 			leave()
-			return &node.Problem{Code: "simulator_waiting", Later: true, Text: "no Mac has room yet. " + got.Why,
+			return &node.Problem{Code: "simulator_waiting", Later: true, Text: "no machine has room yet. " + got.Why,
 				Next: []node.Next{{Command: "lynk simulator list", Why: "see who has one"}}}
 		}
 	}

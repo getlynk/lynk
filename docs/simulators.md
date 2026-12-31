@@ -1,13 +1,14 @@
 # iOS simulators
 
-Several people and agents need simulators at the same time, and each one takes memory. LYNK makes one for whoever asks, on the Mac with the most room.
+Several people and agents need simulators at the same time, and each one takes memory. LYNK makes one for whoever asks, on the machine with the most room. A Linux machine with x86Sim comes first, so that the Macs stay free.
 
 ```sh
 lynk simulator add checkout                      # the newest iPhone, for 2 hours
 lynk simulator add checkout --device "iPhone Duo" --system 27 --hours 8
+lynk simulator add checkout --mac                # only a Mac will do
 ```
 
-Or **Add a simulator** under Simulators on the page. The answer has the Mac, the simulator's ID and an address where you use it in a browser. If no Mac has room, you wait in line: whoever asked first gets the next one, and the command says who has to go first and what is missing. After half an hour it gives up, or after `--wait MINUTES`.
+Or **Add a simulator** under Simulators on the page. The answer has the machine, the simulator's ID and an address where you use it in a browser. If no machine has room, you wait in line: whoever asked first gets the next one, and the command says who has to go first and what is missing. After half an hour it gives up, or after `--wait MINUTES`.
 
 You can have several at once. There is no fixed number: a Mac takes another one as long as it has 3 GB of memory, 10 GB of disk and one core free. They start one after the other on a Mac, because a new one sets itself up for about a minute with all the power the Mac has left. What you watch stays smooth meanwhile.
 
@@ -27,6 +28,15 @@ One that an agent asked for belongs to its T3 thread, together with the subagent
 - Three minutes after the thread is settled, archived or deleted, or its work is merged, the simulator goes too. Merged means: every pull request of the thread is closed, one of them merged, and neither the thread nor a subagent works or went on since. It stays if somebody asked for it after that or watches it. One that somebody kept with `simulator keep` stays until that time is over. If the machine of the thread is away, it stays until its time is over.
 
 A Mac takes part when it has Xcode with an iOS runtime and may do iOS work: `lynk machine set NAME --group ios=allow`, or `ios=deny` to keep it out.
+
+## On Linux, with x86Sim
+
+A Linux machine with a graphics card can run iOS too, with [x86Sim](https://github.com/x86sim/x86sim) and an iOS runtime in `~/.local/share/x86sim`. LYNK sees it and gives out its iPhones like those of a Mac. The differences:
+
+- It runs an app that was built for the simulator (`-sdk iphonesimulator`, arm64), but builds none. Build on a Mac, copy the `.app` there and use `x86sim --phone NAME install PATH.app`, `launch BUNDLE_ID`, `snapshot`, `tap @e3` and `screenshot FILE.png` there. `xcrun simctl`, Xcode and XCUITest need `--mac`.
+- It takes as many at once as `~/.config/x86sim/limits.env` says.
+- The first one of a device and system takes a few minutes. LYNK saves it, and the next ones start from there in about 20 seconds.
+- Its picture comes from the page of x86Sim. That needs a site once: `lynk site publish simulators 7380 --on MACHINE --keep -- x86sim serve --require-token`. The address holds a key for one iPhone, for 12 hours.
 
 ## Use one in the browser
 

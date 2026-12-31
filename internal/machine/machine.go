@@ -108,6 +108,9 @@ func groups(m settings.Machine, f Facts) map[string]Fits {
 		if g == "runners" && f.OS == "darwin" {
 			need = nil // Mac jobs need no Docker
 		}
+		if g == "ios" && f.OS == "linux" {
+			need = []string{"simulators"} // of x86Sim
+		}
 		for _, k := range need {
 			if !f.Tools[k].OK {
 				a.Can = false
