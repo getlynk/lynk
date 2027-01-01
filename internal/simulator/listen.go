@@ -44,6 +44,8 @@ type pass struct {
 	Folds bool   `json:"folds,omitempty"`
 	Back  bool   `json:"back,omitempty"` // Android, which has such a button and gestures at the edge
 	Link  string `json:"link,omitempty"` // instead of the rest: the page of x86Sim, which shows it
+
+	Starting bool `json:"starting,omitempty"` // instead of the rest: ask again in a moment
 }
 
 func (s *service) pass(ctx context.Context, name string) (pass, error) {

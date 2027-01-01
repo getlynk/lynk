@@ -491,6 +491,7 @@ async function walk(browser, width) {
     await nav('Simulators');
     const sim = name => page.locator('.sim').filter({ hasText: name });
     await sim('basket').getByText('studio: too little free memory').waitFor();
+    await sim('orders').getByText('Starting on studio').waitFor(); // one card, though the hub and the machine both tell of it
     const screen = sim('checkout').locator('img');
     const shown = await screen.getAttribute('src');
     await page.waitForFunction(was => document.querySelector('[data-live$=checkout]').getAttribute('src') !== was, shown);

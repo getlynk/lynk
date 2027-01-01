@@ -333,7 +333,7 @@ function prepare(data) {
     });
     // Those that LYNK made are there also when they are off.
     for (const held of parts.simulators?.held || []) {
-      const on = held.x86sim || (held.adb && !held.off); // a Mac tells about its own below
+      const on = held.starting || held.x86sim || (held.adb && !held.off); // a Mac tells about its own below
       resources[`simulator:${m.name}:${held.name}`] = { name: held.name, type: 'simulator', machine: m.name, stopped: !on, can: on ? ['open'] : [], held };
     }
     for (const kind of ['running', 'stopped'])

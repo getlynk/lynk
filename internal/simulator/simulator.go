@@ -71,6 +71,7 @@ func start(d *node.Daemon, m mac, choose func([]settings.Machine, map[string]nod
 	}
 	ready := make(chan struct{})
 	changed := make(chan struct{}, 1)
+	own.news = func() { signal(changed) }
 	handle := func(path string, f func(ctx context.Context, body *json.Decoder) (any, error)) {
 		d.Mux.HandleFunc("POST /simulator/"+path, func(w http.ResponseWriter, r *http.Request) {
 			<-ready
@@ -87,6 +88,9 @@ func start(d *node.Daemon, m mac, choose func([]settings.Machine, map[string]nod
 		var name string
 		if err := body.Decode(&name); err != nil {
 			return nil, err
+		}
+		if own.isStarting(name) {
+			return pass{Starting: true}, nil
 		}
 		return s.pass(ctx, name)
 	})
@@ -156,7 +160,7 @@ func start(d *node.Daemon, m mac, choose func([]settings.Machine, map[string]nod
 			}
 			t := Told{Held: own.list()}
 			for i, h := range t.Held {
-				if h.ADB != "" {
+				if t.Held[i].Starting = own.isStarting(h.Name); h.ADB != "" && !t.Held[i].Starting {
 					_, err := m.find(ctx, h.ID)
 					t.Held[i].Off = err != nil
 				}

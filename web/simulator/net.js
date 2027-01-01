@@ -30,9 +30,22 @@ async function ask(machine, name) {
     .split('\n')
     .map(line => (line && JSON.parse(line).out) || '')
     .join('');
-  const { pass, error } = answer ? JSON.parse(answer) : { error: machine + ' does not answer.' };
-  if (!pass) throw Error(sentence(error));
+  const { pass, error, code } = answer ? JSON.parse(answer) : { error: machine + ' does not answer.' };
+  if (!pass) throw Object.assign(Error(sentence(error)), { code });
   return pass;
+}
+
+// A new simulator takes a while until it can be used.
+async function ready(machine, name) {
+  for (let starting; !stopped; starting = true)
+    try {
+      const pass = await ask(machine, name);
+      if (!pass.starting) return pass;
+      postMessage({ starting: true });
+      await new Promise(done => setTimeout(done, 1000));
+    } catch (error) {
+      throw starting && error.code === 'server_missing' ? Error('It did not start.') : error;
+    }
 }
 
 async function connect({ url, hash, token }) {
@@ -193,7 +206,7 @@ onmessage = async ({ data }) => {
       if (!globalThis.WebTransport || !globalThis.VideoDecoder)
         throw Error('This browser is too old. It needs Safari 26.4, Chrome or Edge.');
       if (globalThis.VideoTrackGenerator) direct();
-      const pass = await ask(data.machine, data.name);
+      const pass = await ready(data.machine, data.name);
       if (stopped) return;
       if (pass.link) return postMessage({ link: pass.link });
       postMessage({ folds: !!pass.folds, back: !!pass.back });

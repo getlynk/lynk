@@ -62,6 +62,8 @@ type Held struct {
 	X86Sim  bool      `json:"x86sim,omitempty"`
 	ADB     string    `json:"adb,omitempty"` // for Android: the command that reaches it on its machine
 	Off     bool      `json:"off,omitempty"` // the same: it stopped by itself. Asking for it again starts it
+
+	Starting bool `json:"starting,omitempty"` // nobody can use it yet
 }
 
 // leave gives a simulator back.
@@ -137,13 +139,16 @@ type shelf struct {
 	used func(id string) bool
 	over func(context.Context, Thread) time.Time // when it was finished
 
-	making sync.Mutex // so that two asks for a name get the same one
-	mu     sync.Mutex
-	held   []Held
+	news func() // something starts
+
+	making   sync.Mutex // so that two asks for a name get the same one
+	mu       sync.Mutex
+	held     []Held
+	starting map[string]int // how many asks wait until the one with this name can be used
 }
 
 func openShelf(n *node.Node, m mac, used func(string) bool, over func(context.Context, Thread) time.Time) (*shelf, error) {
-	s := &shelf{mac: m, path: n.State("simulators.json"), name: n.Name, used: used, over: over}
+	s := &shelf{mac: m, path: n.State("simulators.json"), name: n.Name, used: used, over: over, news: func() {}, starting: map[string]int{}}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -199,7 +204,36 @@ func (s *shelf) keep(name string, change func(*Held)) (h Held, err error) {
 	return h, err
 }
 
+// starts says that a simulator cannot be used yet, until the returned function is called.
+func (s *shelf) starts(name string) (ready func()) {
+	add := func(n int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.starting[name] += n; s.starting[name] == 0 {
+			delete(s.starting, name)
+		}
+	}
+	add(1)
+	s.news()
+	return func() { add(-1) }
+}
+
+func (s *shelf) isStarting(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.starting[name] > 0
+}
+
 func (s *shelf) make(ctx context.Context, a Ask) (Held, error) {
+	// One that runs already stays in use while somebody asks for it again.
+	there, ok := s.find(a.Name)
+	if ok {
+		_, err := s.mac.find(ctx, there.ID)
+		ok = err == nil
+	}
+	if !ok {
+		defer s.starts(a.Name)()
+	}
 	h, made, err := s.get(ctx, a)
 	if err != nil {
 		return Held{}, err

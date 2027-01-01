@@ -4,7 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>Simulator</title>
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
     <!-- From the home screen it opens without the browser around it. -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -19,13 +20,20 @@
     <script type="module" src="touch.js"></script>
     <script type="module" src="wire.js"></script>
   </head>
-  <body>
+  <body data-mode="wait">
     <main aria-label="Simulator">
       <div id="screen">
         <canvas id="canvas" width="402" height="874"></canvas>
         <video id="video" muted playsinline disablepictureinpicture disableremoteplayback hidden></video>
       </div>
       <button id="notice" disabled></button>
+      <!-- Until the first picture. Its colours are those of x86Sim's page, which takes over from here. -->
+      <section id="wait">
+        <div class="dark"><i></i></div>
+        <h1></h1>
+        <p role="status"></p>
+        <button hidden>Try again</button>
+      </section>
     </main>
     <button id="grip" aria-label="Show the controls" aria-controls="strip" aria-expanded="false"></button>
     <nav id="strip" aria-label="Controls">

@@ -316,6 +316,10 @@ func TestTakenBackWhileItStarts(t *testing.T) {
 		go func() { _, text, _ := f.lynk("book", "add", "app"); gone <- text }()
 	}
 	f.Wait("it to start", func() bool { return len(air.names()) == 2 })
+	f.Wait("the page to show that it starts", func() bool { h, _ := held(f.hub.Looks(), "app"); return h.Starting })
+	if data, text, err := f.lynk("air", "pass", "app"); err != nil || data["pass"].(map[string]any)["starting"] != true {
+		t.Fatal(text)
+	}
 	if _, text, err := f.lynk("hub", "add", "app", "--device", "iPhone Duo"); err == nil || !strings.Contains(text, "already_exists") {
 		t.Fatal(text)
 	}
@@ -332,6 +336,7 @@ func TestTakenBackWhileItStarts(t *testing.T) {
 	if h := f.add("app"); h.Machine == "" {
 		t.Fatal(h)
 	}
+	f.Wait("the page to show that it runs", func() bool { h, ok := held(f.hub.Looks(), "app"); return ok && !h.Starting })
 	air.mu.Lock()
 	defer air.mu.Unlock()
 	if all := air.made + f.macs["book"].made; all != 2 {
