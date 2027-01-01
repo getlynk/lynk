@@ -47,7 +47,7 @@ async function walk(browser, width) {
   };
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready.then(() => Promise.allSettled(
-      document.getAnimations().filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished)
+      document.getAnimations().filter(a => a.timeline === document.timeline && a.effect.getTiming().iterations !== Infinity).map(a => a.finished)
     )));
     if (process.env.PAGE_SHOTS)
       await page.screenshot({ path: process.env.PAGE_SHOTS + '/' + tag + '-' + name + '.png' });

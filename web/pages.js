@@ -16,6 +16,7 @@ import {
 } from './data.js';
 import { LOGO, icon } from './icons.js';
 import { $, TICK, esc, morph } from './dom.js';
+import { mark } from './rail.js';
 import {
   KINDS,
   asks,
@@ -278,10 +279,11 @@ export function drawSidebar() {
     tab('artifacts', 'file-text', 'Artifacts', waiting.news.length ? 'fresh' : ''),
     shows('systems') || shows('android') ? tab('simulators', 'smartphone', 'Simulators') : tab('crons', 'calendar-clock', 'Crons'),
     tab('machines', 'server', 'Machines', trouble ? 'bad' : ''),
-    tab('find', 'search', 'Search'),
   ];
   const known = sections.some(x => x.includes('aria-current'));
-  morph($('.rail'), sections.join('') + tab('more', 'menu', 'More').replace('data-drawer', known ? 'data-drawer' : 'data-drawer aria-current="page"'));
+  const more = tab('more', 'menu', 'More').replace('data-drawer', known ? 'data-drawer' : 'data-drawer aria-current="page"');
+  morph($('.rail'), `<div class="dock"><i></i>${sections.join('')}${more}</div>` + tab('find', 'search', 'Search'));
+  mark();
   morph(
     $('.bar'),
     `<button class="ib" data-drawer aria-label="Menu">

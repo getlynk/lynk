@@ -18,8 +18,11 @@ const finishMovement = () => {
     render();
   }
 };
+// What moves with the scrolling never finishes.
 export const afterAnimations = (el, subtree = true) =>
-  Promise.allSettled(el.getAnimations({ subtree }).map(animation => animation.finished));
+  Promise.allSettled(
+    el.getAnimations({ subtree }).flatMap(animation => (animation.timeline === document.timeline ? animation.finished : []))
+  );
 export const hide = (els, visibility = 'hidden') => els.forEach(x => x && (x.style.visibility = visibility));
 
 /** How a picture is shown: where, the proportions of one that is cut to fit, and its looks. */
