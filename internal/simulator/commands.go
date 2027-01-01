@@ -182,6 +182,10 @@ func add(c *cli.Ctx) error {
 			if h.X86Sim {
 				c.Say("It runs on Linux with x86Sim, so Xcode and simctl do not know it. Build the .app for the iOS simulator on a Mac and copy it to %s. There, use:", h.Machine)
 				c.Say("  x86sim --phone %s install PATH.app | launch BUNDLE_ID | snapshot | tap @e3 | screenshot FILE.png", h.Name)
+				if h.Device == "iPhone Duo" {
+					c.Say("Unfold it, or use closed, half-portrait or half-landscape instead of open. Then snapshot says which screen is on:")
+					c.Say(`  echo '{"steps":[{"sim_fold":{"pose":"open"}}]}' | x86sim --phone %s flow run /dev/stdin`, h.Name)
+				}
 				c.Say("For work that needs Xcode on the same machine, give it back and add one with --mac")
 			}
 			if h.Thread.ID == a.Thread.ID {
