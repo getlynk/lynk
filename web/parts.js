@@ -11,7 +11,7 @@ import {
   ui,
   waiting,
 } from './data.js';
-import { $, app, esc, phone } from './dom.js';
+import { $, TICK, app, esc, phone } from './dom.js';
 import { icon } from './icons.js';
 
 export const pictureUrl = (id, k) => {
@@ -233,7 +233,7 @@ export function menu(btn, items, side, id) {
             : `<button role="menuitem" data-n="${n}">
                 ${x.icon ? icon(x.icon) : ''}
                 <span>${esc(x.label)}</span>
-                ${x.detail ? `<small>${esc(x.detail)}</small>` : ''}
+                ${x.detail ? `<small>${esc(x.detail)}</small>` : ''}${TICK}
               </button>`
       )
       .join('');

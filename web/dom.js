@@ -8,6 +8,26 @@ export const main = $('main');
 export const box = $('#box');
 export const reducedMotion = matchMedia('(prefers-reduced-motion:reduce)');
 export const phone = matchMedia('(max-width:720px)');
+// Wider than a phone and used with fingers, such as an open iPhone Duo: a rail of sections instead of the sidebar, and
+// with enough room a list beside what it opens. The same as in style.css.
+export const rail = matchMedia('(pointer:coarse) and (min-width:721px)');
+export const split = matchMedia('(pointer:coarse) and (min-width:900px)');
+
+// Safari lets no page vibrate. Only its own switch ticks, and only when a finger presses it or its label: what a script
+// presses stays silent. So the label lies over a button that does something, and the press goes on to the button.
+export const TICK =
+  navigator.maxTouchPoints && 'switch' in HTMLInputElement.prototype
+    ? '<label class="tick" aria-hidden="true"><input type="checkbox" switch tabindex="-1"></label>'
+    : '';
+if (TICK) {
+  for (const type of ['click', 'input', 'change'])
+    document.addEventListener(type, e => e.target.matches?.('.tick input') && e.stopImmediatePropagation(), true);
+  // The label takes the press from the button, and with it the sending of a form.
+  document.addEventListener('click', e => {
+    const button = e.target.matches('.tick') && e.target.closest('button[type=submit], form button:not([type])');
+    if (button) button.form?.requestSubmit(button);
+  });
+}
 
 const keyOf = n => (n.nodeType === 1 ? n.dataset.k || n.id || '' : '');
 
@@ -83,13 +103,17 @@ export const dialogHeader = (title, id) => `<header><h2 id="${id}-title">${esc(t
 // A phone keyboard can shrink the visual viewport without changing dvh.
 function fitDialogs() {
   const view = window.visualViewport;
-  document.documentElement.style.setProperty('--visible', view.height + 'px');
-  document.documentElement.style.setProperty('--view-top', view.offsetTop + 'px');
+  const root = document.documentElement;
+  root.style.setProperty('--visible', view.height + 'px');
+  root.style.setProperty('--view-top', view.offsetTop + 'px');
+  root.classList.toggle('low', view.height < 420);
+  root.classList.toggle('beside-clock', parseFloat(getComputedStyle(root).getPropertyValue('--right')) >= 72);
 }
 if (window.visualViewport) {
   fitDialogs();
   visualViewport.addEventListener('resize', fitDialogs);
   visualViewport.addEventListener('scroll', fitDialogs);
+  new ResizeObserver(fitDialogs).observe(main); // after a turn iOS tells the place of the clock late
 }
 
 export function setupDialog(modal) {
@@ -107,7 +131,7 @@ export function setupDialog(modal) {
     const r = modal.getBoundingClientRect();
     if (event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom) return;
     if ($('form[data-dirty]', modal)) return;
-    if (modal.id === 'sure' && $$('textarea,input', modal).some(x => x.value !== x.defaultValue)) return;
+    if (modal.id === 'sure' && $$('textarea,input:not(.tick *)', modal).some(x => x.value !== x.defaultValue)) return;
     modal.close();
   });
 }
@@ -116,7 +140,7 @@ setupDialog($('#sure'));
 export function dialog(title, body, buttons) {
   const modal = $('#sure');
   const footer = buttons.some(b => b[2]) ? `<footer class="btns">
-    ${buttons.map(([label, k], n) => `<button class="btn ${k ? 'k' : ''}" data-b="${n}">${esc(label)}</button>`).join('')}
+    ${buttons.map(([label, k], n) => `<button class="btn ${k ? 'k' : ''}" data-b="${n}">${esc(label)}${TICK}</button>`).join('')}
   </footer>` : '';
   modal.innerHTML = dialogHeader(title, modal.id) + `<div class="say">${body}</div>` + footer;
   modal.onclick = e => {

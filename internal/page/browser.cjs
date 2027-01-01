@@ -1,5 +1,5 @@
 // Run with LYNK_PAGE_DEMO=browser go test -v -count=1 ./internal/page
-const { chromium, firefox } = require('playwright');
+const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const url = process.argv[2];
 async function walk(browser, width) {
@@ -268,7 +268,7 @@ async function walk(browser, width) {
       assert(await page.locator('aside').evaluate(el => el.inert));
       await click('Menu');
       await page.keyboard.press('Escape');
-      assert(await page.locator('[data-drawer]').evaluate(el => el === document.activeElement));
+      assert(await page.locator('.bar [data-drawer]').evaluate(el => el === document.activeElement));
     }
     await page.locator('.mt.away').first().click();
     await shot('away');
@@ -587,13 +587,184 @@ async function walk(browser, width) {
     await page.close();
   }
 }
+// An open iPhone Duo on its side, by touch: what stands beside what, the way back, and folding with work half done.
+async function touch(browser) {
+  const name = browser.browserType().name() + '-951';
+  const context = await browser.newContext({ viewport: { width: 951, height: 537 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => m.type() === 'error' && errors.push(m.text()));
+  const title = () => page.locator('.detail h1').textContent();
+  const row = text => page.locator('.list .resource').filter({ hasText: text }).first();
+  const tab = text => page.locator('.rail').getByRole('button', { name: text, exact: true }).tap();
+  const top = where => page.locator(where).evaluate(el => Math.round(el.scrollTop));
+  const scroll = async (where, by) => {
+    await page.locator(where).evaluate((el, by) => (el.scrollTop = by), by);
+    await page.waitForTimeout(200);
+  };
+  const near = (a, b, what) => assert(Math.abs(a - b) <= 2, `${name} ${what}: ${a}, not ${b}`);
+  const shot = async what => {
+    if (process.env.PAGE_SHOTS) {
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${process.env.PAGE_SHOTS}/${name}-${what}.png` });
+    }
+  };
+  // Nothing is cut at the side, and everything in sight can be hit: its own box, or what its ::before or ::after adds.
+  const fits = async what => {
+    const bad = await page.evaluate(() => {
+      const wide = [...document.querySelectorAll('main,.pane,dialog[open]')].filter(x => x.scrollWidth > x.clientWidth + 1);
+      const small = [...document.querySelectorAll('.rail button,main button,main summary')].filter(x => {
+        const r = x.getBoundingClientRect();
+        if (!r.width || r.bottom <= 0 || r.top >= innerHeight) return false;
+        const more = ['::before', '::after'].map(p => getComputedStyle(x, p)).filter(c => c.position === 'absolute' && c.content !== 'none');
+        return Math.max(r.height, ...more.map(c => parseFloat(c.height) || 0)) < 39.5;
+      });
+      return [...wide.map(x => 'wide ' + x.className), ...small.map(x => 'small ' + x.textContent.trim().slice(0, 30))];
+    });
+    assert.deepEqual(bad, [], name + ' ' + what);
+    await shot(what);
+  };
+  try {
+    await page.goto(url);
+    await page.locator('.rail [aria-current]').waitFor();
+    await fits('home');
+    // A section shows its first problem, and the list stays while one goes through it.
+    await page.locator('.rail').getByRole('button', { name: 'More' }).tap();
+    await page.locator('aside').getByRole('button', { name: 'Crons', exact: true }).tap();
+    assert.equal(await title(), 'orchard-monthly-production-report-01');
+    await fits('crons');
+    await scroll('.list', 400);
+    const chosen = page.locator('.list .resource').nth(8);
+    const want = await chosen.locator('b').textContent();
+    await chosen.tap();
+    assert.equal(await title(), want);
+    near(await top('.list'), 400, 'the list after a choice');
+    assert.equal(await page.locator('.list [aria-current] b').textContent(), want);
+    assert.equal(await page.locator('.detail .back').count(), 0);
+    // Folded, what was chosen has the page and its way back leads to the list. Unfolded, all is as it was.
+    await page.setViewportSize({ width: 382, height: 580 });
+    await page.locator('.pane').first().waitFor({ state: 'detached' });
+    assert.equal(await page.locator('main h1').textContent(), want);
+    assert.equal((await page.locator('.back').textContent()).trim(), 'Crons');
+    await shot('folded');
+    await page.setViewportSize({ width: 951, height: 585 });
+    await page.locator('.list').waitFor();
+    await page.waitForTimeout(200);
+    near(await top('.list'), 400, 'the list after folding');
+    assert.equal(await title(), want);
+    // Back leaves the section, and forward finds the same place again.
+    await page.goBack();
+    await page.locator('.issues').waitFor();
+    await page.goForward();
+    await page.locator('.list').waitFor();
+    near(await top('.list'), 400, 'the list after going forward');
+    // The section one is in goes to the top. From Home a problem opens beside its list, with the way back.
+    await tab('Home');
+    await scroll('main', 300);
+    const told = page.locator('.told[data-go^="cron:"]').first();
+    await told.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(200);
+    const was = await top('main');
+    await told.tap();
+    await page.locator('.detail .back', { hasText: 'Home' }).tap();
+    await page.locator('.issues').waitFor();
+    near(await top('main'), was, 'Home after going back');
+    await tab('Home');
+    await page.waitForFunction(() => document.querySelector('main').scrollTop === 0);
+    // A search takes the place of its dialog: one step back is the page before.
+    await tab('Search');
+    await page.getByRole('combobox').fill('orchard notes');
+    await page.locator('.sr li').first().tap();
+    await page.locator('.view iframe').first().waitFor();
+    await fits('viewer');
+    await page.locator('.view [data-close]').tap();
+    await page.locator('.view').waitFor({ state: 'detached' });
+    assert.equal(new URL(page.url()).hash.slice(1) || 'home', 'home');
+    await page.waitForFunction(() => !history.state.dialog);
+    // A link inside an artifact makes an entry of its own. Closing still takes one press and leaves the address right.
+    await tab('Artifacts');
+    await page.locator('main [data-open^="art:"]').first().tap();
+    const frame = await (await page.locator('.view iframe').first().elementHandle()).contentFrame();
+    await frame.locator('h1').waitFor();
+    await frame.evaluate(() => void (location.hash = 'part'));
+    await page.locator('.view [data-close]').tap();
+    await page.locator('.view').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => location.hash === '#artifacts');
+    await page.waitForTimeout(900);
+    assert.equal(await page.locator('.view').count(), 0);
+    await tab('Home');
+    // A search for another one of the same section takes its place: back leaves the section. So it does after a reload
+    // with a dialog open.
+    await told.tap();
+    await page.locator('.list').waitFor();
+    await tab('Search');
+    await page.getByRole('combobox').fill('production-report-07');
+    await page.locator('.sr li').first().tap();
+    await page.locator('.detail h1', { hasText: '-07' }).waitFor();
+    await page.waitForFunction(() => !history.state.dialog && history.state.chosen);
+    await page.locator('.detail').getByRole('button', { name: 'Edit', exact: true }).tap();
+    await page.locator('#edit[open]').waitFor();
+    await page.reload();
+    await page.locator('.detail h1', { hasText: '-07' }).waitFor();
+    await page.waitForFunction(() => !history.state.dialog);
+    await page.goBack();
+    await page.locator('.issues').waitFor();
+    // A form half written survives folding, and every step back is one step.
+    await tab('Sites');
+    await page.locator('.list').getByRole('button', { name: 'Create a site' }).tap();
+    await page.locator('#edit [name=name]').fill('half-written');
+    for (const [width, height] of [[669, 867], [382, 580], [951, 537]]) {
+      await page.setViewportSize({ width, height });
+      assert.equal(await page.locator('#edit [name=name]').inputValue(), 'half-written');
+    }
+    await shot('form');
+    await page.goBack();
+    await page.locator('#edit').waitFor({ state: 'hidden' });
+    await page.locator('.list').waitFor();
+    await page.goBack();
+    await page.locator('.issues').waitFor();
+    for (const section of ['Artifacts', 'Simulators', 'Machines']) {
+      await tab(section);
+      await fits(section);
+    }
+    await page.reload();
+    await page.locator('.rail [aria-current]', { hasText: 'Machines' }).waitFor();
+    if (browser.browserType().name() === 'chromium') {
+      // On the Home Screen the clock has a strip on the right. The rail and its drawer go there, below it.
+      const cdp = await page.context().newCDPSession(page);
+      await page.setViewportSize({ width: 951, height: 669 });
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 83, left: 0, bottom: 34, right: 84 } });
+      await page.locator('.beside-clock').waitFor();
+      await fits('clock');
+      for (const b of await page.locator('.rail button').all()) {
+        const at = await b.boundingBox();
+        assert(at.x >= 951 - 84 && at.y >= 112 && at.y + at.height <= 669 - 34, 'under the clock: ' + (await b.textContent()));
+      }
+      await page.locator('.rail').getByRole('button', { name: 'More' }).tap();
+      await page.waitForTimeout(400);
+      const at = await page.locator('.side .nav').first().boundingBox();
+      assert(at.x > 500 && at.x + at.width <= 951 - 84, 'the drawer beside the clock');
+      await shot('clock-drawer');
+    }
+    assert.deepEqual(errors, []);
+    console.log(name, 'passed');
+  } catch (e) {
+    process.env.PAGE_SHOTS && (await page.screenshot({ path: `${process.env.PAGE_SHOTS}/${name}-failure.png` }).catch(() => {}));
+    throw e;
+  } finally {
+    await context.close();
+  }
+}
 (async () => {
-  // PAGE_ONLY=chromium-390 walks one browser at one width.
+  // PAGE_ONLY=chromium-390 walks one browser at one width, 951 by touch. WebKit, Safari's engine, only when asked for.
   const only = (process.env.PAGE_ONLY || '').split('-');
-  for (const engine of [chromium, firefox].filter(b => !only[0] || b.name() === only[0])) {
+  for (const engine of only[0] ? [{ chromium, firefox, webkit }[only[0]]] : [chromium, firefox]) {
     const browser = await engine.launch();
     try {
-      for (const width of only[1] ? [+only[1]] : [1280, 390]) await walk(browser, width);
+      for (const width of only[1] ? [+only[1]] : engine === chromium ? [1280, 390, 951] : [1280, 390])
+        await (width === 951 ? touch(browser) : walk(browser, width));
     } finally {
       await browser.close();
     }

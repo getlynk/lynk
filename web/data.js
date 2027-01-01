@@ -21,6 +21,7 @@ export const ui = {
   tab: { sites: 'All', artifacts: 'All', servers: 'All' },
   view: readSetting('view', { sites: 'list', artifacts: 'grid' }),
 
+  shown: {}, // what stands beside each list
   recent: readSetting('recent', []),
   busy: {},
 
@@ -175,13 +176,43 @@ export const brief = at => {
 };
 
 // Navigation
-export const writeAddress = (same, fromHistory) => {
+// One entry for each page. Its state has a key, under which places.js keeps how far down one was, the page one came
+// from, and how many steps back that is. A dialog has an entry of its own, which the next page takes over.
+let made = 0;
+const entry = more => ({ key: Date.now().toString(36) + '-' + ++made, ...more });
+export const ensureEntry = () => history.state?.key || history.replaceState(entry(), '');
+// Going back takes a moment. What is to be done then waits in `ui.closing`, and a new address takes its place. What runs
+// in a frame can have made entries of its own, which use the steps up without a word: then it goes on by itself.
+let arriving;
+export function stepBack(steps, then) {
+  ui.closing = then;
+  history.go(-steps);
+  arriving = setTimeout(arrive, 700);
+}
+export function arrive() {
+  clearTimeout(arriving);
+  const then = ui.closing;
+  ui.closing = null;
+  then?.();
+}
+/** Puts what is shown into the address. `same` changes the entry instead of making one. With `from` null the new entry
+ * has nothing to go back to. */
+export const writeAddress = (same, fromHistory, from) => {
+  if (ui.closing) return void (ui.closing = () => writeAddress(same, fromHistory, from));
   const to = isArtifact(ui.open)
     ? artifactLink(viewer.artifact && viewer.version === viewer.artifact.latest ? 0 : viewer.version, viewer.file)
     : '/#' + (ui.open ? 'open=' + encodeURIComponent(ui.open) : ui.at);
   document.title = ui.open ? `${thing(ui.open).name} – LYNK` : 'LYNK';
-  if (!fromHistory && location.pathname + location.search + location.hash !== to)
-    history[same ? 'replaceState' : 'pushState'](null, '', to);
+  if (fromHistory || location.pathname + location.search + location.hash === to) return;
+  const { dialog, ...state } = history.state || {};
+  if (same && dialog) stepBack(1, () => writeAddress(same, fromHistory, from));
+  else if (same) history.replaceState({ ...state, ...same }, '', to);
+  else
+    history[dialog ? 'replaceState' : 'pushState'](
+      entry(from ? { from, steps: 1 } : from !== null && state.from && { from: state.from, steps: state.steps + 1 }),
+      '',
+      to
+    );
 };
 export function readAddress() {
   const path = /^\/a\/([^/]+)(?:\/v\/(\d+))?\/?$/.exec(location.pathname);

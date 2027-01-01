@@ -1,7 +1,7 @@
 import { snapshot as s, ui, machine, thing, idsOf, sorted, ago, bytes, diskSize, many, newsFor, cap } from './data.js';
-import { awake, tile, meter, usageMeters } from './pages.js';
+import { activity, awake, tile, meter, usageMeters } from './pages.js';
 import { section, pageHeading, card, asks, nothing, overflow, tabs } from './parts.js';
-import { esc as e, toast, trouble, copyBox } from './dom.js';
+import { $, $$, TICK, esc as e, split, toast, trouble, copyBox } from './dom.js';
 import { icon } from './icons.js';
 import { badDisk, hubCopy, issues, issueMarkup, failureAgent, failure, lasted, lastWords, stopped } from './issues.js';
 import { simulators } from './simulators.js';
@@ -135,9 +135,16 @@ const restMenu = (normal, destructive = []) => {
 };
 const remove = (noun, x) =>
   run('Remove', [noun, 'rm', x.name, ...(['cron', 'hook', 'site'].includes(noun) && !owner(x.on)?.online ? ['--gone'] : [])]);
+/** The way back: to where one came from, or after a direct link to `page`. */
+const back = page => {
+  const { from, chosen } = history.state || {};
+  if (split.matches && (!from || chosen || from === page || ui.at === page)) return ''; // the list is beside it
+  const to = (!chosen && from) || page;
+  return `<button class="back" data-back="${e(page)}">${icon('arrow-left')}<span class="cut">${e(thing(to)?.name || cap(to.split(':').pop()))}</span></button>`;
+};
 /** The top of every detail page: the way back, the name, at most two main actions, and the rest behind one button. */
 const detail = (type, x, main = '', rest = []) =>
-  `<button class="back" data-go="${type}">${icon('arrow-left')}${cap(type)}</button>` +
+  back(type) +
   head(x.name, main + (rest.some(Boolean) ? overflow(...rest.filter(Boolean)) : ''));
 const status = (state, text = '', warn = false) =>
   `<p class="status"><b class="${warn ? 'warn' : ''}">${e(state)}</b>${text ? `<span>${e(text)}</span>` : ''}</p>`;
@@ -146,12 +153,12 @@ const agentLine = x => {
   return agent ? line(agent.title, agent.why || [], agent.act) : '';
 };
 const toggle = (label, on, onArgv, offArgv) =>
-  `<button type="button" class="sw" role="switch" aria-checked="${!!on}" aria-label="${e(label)}" data-toggle="${e(JSON.stringify({ on: onArgv, off: offArgv }))}"></button>`;
+  `<button type="button" class="sw" role="switch" aria-checked="${!!on}" aria-label="${e(label)}" data-toggle="${e(JSON.stringify({ on: onArgv, off: offArgv }))}">${TICK}</button>`;
 const runRow = (outputArgs, state, bad, meta, more = '', end = '', actions = '') => {
   const body = `<button type="button" class="resource" data-action="output" data-value="${e(JSON.stringify(outputArgs))}"><span><b class="${bad ? 'warn' : ''}">${e(state)}</b><small>${e(meta)}</small>${more ? `<small>${e(more)}</small>` : ''}</span><span class="end">${e(end)}</span>${icon('chevron-right')}</button>`;
   return actions ? `<div class="run">${body}${actions}</div>` : body;
 };
-const history = look => button('Change history', 'history', '', look);
+const changes = look => button('Change history', 'history', '', look);
 
 document.addEventListener('click', async event => {
   const b = event.target.closest('button.sw[data-toggle]');
@@ -324,7 +331,7 @@ function setup() {
 function settings() {
   const n = s.network;
   return (
-    head('Settings', history('btn')) +
+    head('Settings', changes('btn')) +
     section(
       'Network',
       line('Network name', n.name + ' · ' + (n.zone || 'Local time'), run('Network status', ['admin', 'status'])) +
@@ -361,6 +368,10 @@ function settings() {
         line('Connect a project', 'Ask PostHog from any machine in this network.', button('Add connection', 'posthog'))
     ) +
     section('Privacy', telemetryRow(n)) +
+    // Only Safari on an iPhone or iPad has `standalone`, and it is true in the app itself.
+    (navigator.maxTouchPoints && navigator.standalone === false
+      ? section('This device', line('LYNK on the Home Screen', 'In Safari, open the menu beside the address, tap Share, then Add to Home Screen. LYNK then opens without Safari’s bars.'))
+      : '') +
     section(
       'Updates',
       line(
@@ -522,7 +533,7 @@ function diskPage(m) {
       run('Moderate preview', ['disk', 'clean', '--tier', 'moderate', '--dry-run'], m.name),
       run('Send an agent', ['disk', 'fix', m.name])
     );
-  const top = `<button class="back" data-go="disks">${icon('arrow-left')}Disks</button>` +
+  const top = back('disks') +
     head(m.name + ' · Disk', d ? actions : '') +
     status(diskStatus(m), d?.warning, m.diskHot || !!d?.warning);
   if (!d) return top + line(diskSummary(m), 'Update LYNK on ' + m.name + ' to see the disk report.', go('Machine', m.id));
@@ -606,7 +617,7 @@ function machinePage(m) {
     [m.name !== s.network.hub ? remove('machine', m) : '']
   );
   return (
-    `<button class="back" data-go="home">${icon('arrow-left')}Home</button>` +
+    back('machines') +
     head(m.name, mainActions + (moreActions.length ? overflow(...moreActions) : '')) +
     state +
     facts({
@@ -693,7 +704,7 @@ function runnerPage(x) {
         [
           c(x.paused ? 'Resume' : 'Pause', x.paused ? 'start' : 'stop'),
           link('https://github.com/' + x.repo, 'Open on GitHub'),
-          history(),
+          changes(),
         ],
         [c('Remove', 'rm')]
       )
@@ -781,7 +792,7 @@ function cronPage(x) {
           c(x.paused ? 'Resume' : 'Pause', x.paused ? 'start' : 'stop'),
           button('Duplicate', 'duplicate', x.name),
           move(x),
-          history(),
+          changes(),
         ],
         [remove('cron', x)]
       )
@@ -874,7 +885,7 @@ function hookPage(x) {
           x.via === 'funnel' && s.network.domain ? c('Use domain', 'public') : '',
           move(x),
           button('New secret', 'hookSecret', x.name),
-          history(),
+          changes(),
         ],
         [remove('hook', x)]
       )
@@ -1365,6 +1376,9 @@ const pages = {
     join(items('project').map(x => row('project:' + x.name, x.name, x.repo, brokenOn(x.name) ? 'Needs a look' : x.live ? 'Live' : 'Ready', !!brokenOn(x.name)))) +
     (s.projects.length ? '' : empty('app-window', 'No projects', 'Add a Git repository to get started.')),
   simulators,
+  machines: () =>
+    head('Machines', `<button class="btn k" data-go="add">Add a machine</button>`) +
+    join(s.machines.map(m => row(m.id, m.name, activity(m), awake(m), !!m.flag))),
   servers,
   sites: () =>
     head('Sites', create('Create a site', 'site')) +
@@ -1393,9 +1407,35 @@ const details = { cron: cronPage, hook: hookPage, task: taskPage, work: workPage
 const diskMachine = k => k.startsWith('disk:') && machine('machine:' + k.slice(5));
 export const validPage = k =>
   Object.hasOwn(pages, k) || !!machine(k) || !!diskMachine(k) || Object.hasOwn(details, s.resources[k]?.type);
+// The lists that stand beside what they open when there is room. The others have nothing to open, or need all of it.
+const PAIRED = ['sites', 'crons', 'hooks', 'tasks', 'work', 'runners', 'projects', 'servers', 'disks', 'machines'];
+/** The list that `k` is in, or `k` itself. */
+export const listOf = k => {
+  if (Object.hasOwn(pages, k)) return k;
+  const type = machine(k) ? 'machine' : k.split(':')[0];
+  return PAIRED.find(list => list === type || list === type + 's') || k;
+};
+export const paired = k => split.matches && PAIRED.includes(listOf(k));
+const pane = (kind, k, html) =>
+  `<section class="pane ${kind}" data-k="${kind}-${e(k)}" data-page="${e(k)}">${html}</section>`;
+
 export function networkPage() {
   const k = ui.at;
   if (k === 'artifacts') return '';
+  if (!paired(k)) return page(k);
+  const list = listOf(k);
+  const left = document.createElement('template');
+  left.innerHTML = page(list);
+  // Nothing chosen yet: show the first with a problem, or else the first, and stay with it.
+  const rows = $$('.resource[data-go]', left.content).filter(x => listOf(x.dataset.go) === list);
+  const at = id => rows.find(x => x.dataset.go === id);
+  const row = at(k) || (k === list && (at(ui.shown[list]) || rows.find(x => $('.end.warn', x)) || rows[0]));
+  if (k === list && !row) return page(k);
+  ui.shown[list] = row ? row.dataset.go : k;
+  row?.setAttribute('aria-current', 'true');
+  return pane('list', list, left.innerHTML) + pane('detail', ui.shown[list], page(ui.shown[list]));
+}
+function page(k) {
   const disk = diskMachine(k),
     m = machine(k),
     x = thing(k);

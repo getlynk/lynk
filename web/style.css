@@ -29,6 +29,8 @@
   /* What a phone draws over the sides of the page: the clock of an iPhone Duo, the camera of others. 0 elsewhere. */
   --left: env(safe-area-inset-left, 0px);
   --right: env(safe-area-inset-right, 0px);
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px); /* the bar to go home with */
   --side: calc(256px + var(--left));
   --slim: calc(64px + var(--left));
   /* Sizes. Everything uses these: controls, corners and icons have no others. */
@@ -46,8 +48,8 @@
 @media (pointer: coarse), (max-width: 720px) {
   :root {
     --h: 44px;
-    --hs: 40px;
-    --row: 40px; /* The least height of small things to press */
+    --hs: 44px;
+    --row: 44px; /* The least height of small things to press */
     --field: 16px; /* Safari zooms into a field with smaller text */
   }
 }
@@ -78,6 +80,8 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 button,
@@ -94,6 +98,16 @@ textarea {
 button {
   cursor: pointer;
   text-align: left;
+}
+/* A finger that rests on a control means the control, not its text. */
+button,
+summary,
+.side,
+.rail,
+.it a {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 b,
 strong,
@@ -216,8 +230,10 @@ h2 {
   white-space: nowrap;
   overflow: hidden;
 }
-.nav:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .nav:hover {
+    background: var(--hover);
+  }
 }
 .nav[aria-current] {
   background: var(--sel);
@@ -246,7 +262,7 @@ h2 {
   white-space: nowrap;
 }
 .side .foot {
-  padding: 8px 12px;
+  padding: 8px 12px max(8px, var(--bottom));
   border-top: 1px solid var(--line);
 }
 .ib {
@@ -261,10 +277,15 @@ h2 {
     color 0.12s;
   flex: none;
 }
-.ib:hover,
 .ib[aria-expanded='true'] {
   background: var(--hover);
   color: var(--ink);
+}
+@media (hover: hover) {
+  .ib:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
 }
 .nav.only {
   position: absolute;
@@ -288,7 +309,7 @@ h2 {
   left: 28px;
   box-shadow: 0 0 0 2px var(--bg);
 }
-@media (min-width: 721px) {
+@media (min-width: 721px) and (not (pointer: coarse)) {
   .slim .side {
     width: var(--slim);
   }
@@ -355,6 +376,7 @@ main {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   height: var(--hs);
   margin: 0 0 4px -4px;
   padding: 0 8px 0 4px;
@@ -362,8 +384,10 @@ main {
   color: var(--ink2);
   transition: color 0.12s;
 }
-.back:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .back:hover {
+    color: var(--ink);
+  }
 }
 .back svg.i,
 .sb svg.i,
@@ -406,8 +430,10 @@ main {
     background 0.12s,
     color 0.12s;
 }
-.tab:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .tab:hover {
+    color: var(--ink);
+  }
 }
 .tab[aria-pressed='true'] {
   background: var(--sel);
@@ -457,8 +483,10 @@ main {
   line-height: 18px;
   border-radius: var(--r1);
 }
-.more:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .more:hover {
+    color: var(--ink);
+  }
 }
 
 /* previews */
@@ -514,11 +542,15 @@ main {
   width: 28px;
   height: 28px;
 }
-.it:hover .tray {
-  background: var(--sel);
+@media (hover: hover) {
+  .it:hover .tray {
+    background: var(--sel);
+  }
 }
-.it:hover .tray .pg {
-  transform: translateY(-4px);
+@media (hover: hover) {
+  .it:hover .tray .pg {
+    transform: translateY(-4px);
+  }
 }
 .cap {
   display: flex;
@@ -540,10 +572,14 @@ main {
   margin: -4px -4px 0 0;
   opacity: 0;
 }
-.it:hover .cap .ib,
 .cap .ib:focus-visible,
 .cap .ib[aria-expanded='true'] {
   opacity: 1;
+}
+@media (hover: hover) {
+  .it:hover .cap .ib {
+    opacity: 1;
+  }
 }
 /* A simulator shows its screen as a phone on the tray. */
 .sim .tray {
@@ -606,11 +642,15 @@ main {
 .row:last-child::after {
   opacity: 0;
 }
-.row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .row:hover {
+    background: var(--hover);
+  }
 }
-.row:hover::after {
-  opacity: 0;
+@media (hover: hover) {
+  .row:hover::after {
+    opacity: 0;
+  }
 }
 .line {
   display: flex;
@@ -684,8 +724,10 @@ main {
 .row .ib[title] {
   color: var(--ink3);
 }
-.row .ib[title]:hover {
-  background: none;
+@media (hover: hover) {
+  .row .ib[title]:hover {
+    background: none;
+  }
 }
 .sb {
   display: inline-flex;
@@ -703,8 +745,10 @@ main {
   flex: none;
   white-space: nowrap;
 }
-.sb:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .sb:hover {
+    background: var(--hover);
+  }
 }
 .sb[disabled] {
   color: var(--ink3);
@@ -819,8 +863,10 @@ pre {
   overflow-wrap: anywhere;
   color: var(--ink);
 }
-.row:hover pre {
-  background: #fff;
+@media (hover: hover) {
+  .row:hover pre {
+    background: #fff;
+  }
 }
 .state {
   margin-top: 16px;
@@ -990,8 +1036,10 @@ pre {
   transition: background 0.16s;
   min-width: 0;
 }
-.mt:hover {
-  background: var(--sel);
+@media (hover: hover) {
+  .mt:hover {
+    background: var(--sel);
+  }
 }
 .top {
   display: flex;
@@ -1113,10 +1161,15 @@ pre {
   width: 16px;
   height: 16px;
 }
-.menu button:hover,
 .menu button:focus-visible {
   background: var(--hover);
   outline: 0;
+}
+@media (hover: hover) {
+  .menu button:hover {
+    background: var(--hover);
+    outline: 0;
+  }
 }
 .menu header {
   display: none;
@@ -1240,6 +1293,14 @@ dialog h2 {
     padding: 16px;
   }
 }
+/* A keyboard leaves little height on an open iPhone Duo. The fields get it. */
+.low :is(#edit, #sure) {
+  padding: 8px 16px;
+  gap: 8px;
+}
+.low .say + .btns {
+  padding-top: 8px;
+}
 .btn {
   display: inline-flex;
   align-items: center;
@@ -1254,16 +1315,20 @@ dialog h2 {
   transition: background 0.12s;
   white-space: nowrap;
 }
-.btn:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .btn:hover {
+    background: var(--hover);
+  }
 }
 .btn.k {
   background: var(--ink);
   color: #fff;
   box-shadow: none;
 }
-.btn.k:hover {
-  background: #333;
+@media (hover: hover) {
+  .btn.k:hover {
+    background: #333;
+  }
 }
 .btn[disabled] {
   color: var(--ink3);
@@ -1294,8 +1359,10 @@ a {
   white-space: pre-wrap;
   text-align: left;
 }
-.copyline button:hover {
-  background-color: var(--sel);
+@media (hover: hover) {
+  .copyline button:hover {
+    background-color: var(--sel);
+  }
 }
 .copyline [data-feedback] svg {
   display: none;
@@ -1346,8 +1413,13 @@ a {
   cursor: pointer;
   font-weight: 500;
 }
-.sr li[aria-selected='true'], .sr li[role=option]:hover {
+.sr li[aria-selected='true'] {
   background: var(--hover);
+}
+@media (hover: hover) {
+  .sr li[role=option]:hover {
+    background: var(--hover);
+  }
 }
 .sr li > svg {
   color: var(--ink2);
@@ -1380,7 +1452,7 @@ a {
   position: fixed;
   z-index: 60;
   left: 50%;
-  bottom: 24px;
+  bottom: calc(24px + var(--bottom));
   translate: -50% 0;
   display: flex;
   align-items: center;
@@ -1415,8 +1487,10 @@ a {
   font-weight: 500;
   background: rgb(255 255 255/0.14);
 }
-.toast button:hover {
-  background: rgb(255 255 255/0.22);
+@media (hover: hover) {
+  .toast button:hover {
+    background: rgb(255 255 255/0.22);
+  }
 }
 
 /* Viewer and sliding panel */
@@ -1750,8 +1824,10 @@ a {
   text-decoration-color: var(--faint);
   text-underline-offset: 3px;
 }
-.pc dd a:hover {
-  text-decoration-color: currentColor;
+@media (hover: hover) {
+  .pc dd a:hover {
+    text-decoration-color: currentColor;
+  }
 }
 .pc > .btn {
   width: 100%;
@@ -1783,11 +1859,13 @@ a {
 .fl .cut {
   flex: 1;
 }
-.fl button.cut:hover,
-.fl a.cut:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  text-decoration-color: var(--faint);
+@media (hover: hover) {
+  .fl button.cut:hover,
+  .fl a.cut:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: var(--faint);
+  }
 }
 .fl [aria-current] {
   font-weight: 600;
@@ -2029,8 +2107,10 @@ details p {
   border-radius: var(--r1);
   transition: background 0.1s;
 }
-.what li > button:not(.u):hover {
-  background: rgb(0 0 0/0.045);
+@media (hover: hover) {
+  .what li > button:not(.u):hover {
+    background: rgb(0 0 0/0.045);
+  }
 }
 .what li > button[aria-current] {
   background: rgb(0 0 0/0.07);
@@ -2074,8 +2154,10 @@ details p {
   color: var(--ink2);
   border-radius: var(--r1);
 }
-.cmp:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .cmp:hover {
+    color: var(--ink);
+  }
 }
 .cmp svg {
   width: 16px;
@@ -2125,8 +2207,10 @@ details p {
   padding: 8px;
   border-radius: var(--pill);
 }
-.pill button:hover {
-  background: var(--rim);
+@media (hover: hover) {
+  .pill button:hover {
+    background: var(--rim);
+  }
 }
 .pulse {
   width: 8px;
@@ -2272,6 +2356,65 @@ details p {
 .scrim {
   display: none;
 }
+/* Under a finger the sidebar comes over the page when asked for */
+@media (max-width: 720px), (pointer: coarse) {
+  .side {
+    z-index: 20;
+    width: calc(292px + var(--left));
+    transform: translateX(-102%);
+    transition: transform var(--move) var(--e);
+    border: 0;
+  }
+  .drawer .side {
+    transform: none;
+    box-shadow: var(--float);
+  }
+  .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    background: rgb(0 0 0/0.22);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--move);
+  }
+  .drawer .scrim,
+  .sheet .scrim {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .wide {
+    display: none !important;
+  }
+  .side header .ib {
+    display: none;
+  }
+}
+.rail {
+  display: none;
+}
+.tick {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+.sw .tick {
+  inset: -9px 0;
+}
+.tick input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  clip-path: inset(50%);
+}
+button:has(> .tick) {
+  position: relative;
+}
+:disabled > .tick {
+  display: none;
+}
 /* Narrow windows and touch screens */
 @media (max-width: 900px) and (min-width: 721px) {
   .btn.ico em,
@@ -2283,7 +2426,7 @@ details p {
     text-decoration: none;
   }
 }
-@media (max-width: 1100px) and (min-width: 721px) {
+@media (max-width: 1100px) and (min-width: 721px) and (not (pointer: coarse)) {
   .grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2340,40 +2483,8 @@ details p {
     left: 0;
     padding-left: var(--left);
   }
-  .side {
-    z-index: 20;
-    width: calc(292px + var(--left));
-    transform: translateX(-102%);
-    transition: transform var(--move) var(--e);
-    border: 0;
-  }
-  .drawer .side {
-    transform: none;
-    box-shadow: var(--float);
-  }
-  .scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 19;
-    background: rgb(0 0 0/0.22);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--move);
-  }
-  .drawer .scrim,
-  .sheet .scrim {
-    opacity: 1;
-    pointer-events: auto;
-  }
   .sheet .scrim {
     z-index: 29;
-  }
-  .wide {
-    display: none !important;
-  }
-  .side header .ib {
-    display: none;
   }
   :root {
     --pad: 16px;
@@ -2388,44 +2499,6 @@ details p {
   .tabs {
     margin: -8px -16px 12px;
     padding: 4px 16px;
-  }
-  .issue li:not(:has(> button)) {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .issue li:not(:has(> button)) span {
-    grid-column: 1/-1;
-    grid-row: 2;
-  }
-  .tiles {
-    grid-template-columns: 1fr;
-    gap: 8px;
-    margin-top: 20px;
-  }
-  .mt {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px 16px;
-    padding: 12px 16px;
-  }
-  .mt .top,
-  .mt > .sub {
-    grid-column: 1/-1;
-    margin: 0;
-  }
-  .mb {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
-  }
-  .mb small {
-    width: auto;
-  }
-  .mb .bar-t {
-    flex: none;
-  }
-  .meters {
-    grid-template-columns: 1fr;
-    gap: 16px;
   }
   .grid {
     grid-template-columns: 1fr 1fr;
@@ -2478,7 +2551,7 @@ details p {
   }
   .menu {
     inset: auto calc(8px + var(--right)) 8px calc(8px + var(--left)) !important;
-    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    padding-bottom: max(8px, var(--bottom));
     animation: up var(--move) var(--e);
   }
   @keyframes up {
@@ -2619,7 +2692,7 @@ details p {
     padding-right: 4px;
   }
   .pc {
-    padding-bottom: max(28px, env(safe-area-inset-bottom));
+    padding-bottom: max(28px, var(--bottom));
   }
   .steps {
     left: 50%;
@@ -2630,7 +2703,7 @@ details p {
     transition: bottom var(--move) var(--e);
   }
   .toast {
-    bottom: 20px;
+    bottom: calc(20px + var(--bottom));
     max-width: calc(100vw - 24px);
   }
 }
@@ -2729,14 +2802,27 @@ details p {
     opacity: 0;
   }
 }
-.resource:active,
-.nav:active,
-.mt:active {
+/* Pressed: at once under the finger, and it fades when the finger leaves. What is small gives way a little too. */
+:is(.resource, .nav, .mt, .sb, .btn, .ib, .tab, .more, .back, .go, .rail button, .menu button, .told):active,
+.sr li[role='option']:active {
+  background: var(--sel);
+  transition-duration: 0s;
+}
+:is(.sb, .btn, .ib, .tab, .mt, .it) {
+  transition:
+    background 0.18s,
+    color 0.18s,
+    scale 0.18s;
+}
+.it:active:not(:has(.ib:active)) .tray {
   background: var(--sel);
 }
-.sb:active,
-.btn:active {
-  background: var(--sel);
+@media (pointer: coarse) {
+  :is(.sb, .btn, .ib, .tab, .mt, .rail button):active,
+  .it:active:not(:has(.ib:active)) {
+    scale: 0.97;
+    transition-duration: 0s;
+  }
 }
 .btn.k:active {
   background: var(--ink2);
@@ -2922,7 +3008,52 @@ dialog:not(.sr) :is(input:not([type=checkbox]), select, textarea) {
   font-weight: 600;
   margin-bottom: 4px;
 }
-@media (max-width: 720px) {
+/* Narrow: the page of a phone, and under a finger also one side of a pair or a problem beside another. */
+@media (max-width: 720px), (pointer: coarse) {
+  #box,
+  .pane,
+  .issue {
+    container-type: inline-size;
+  }
+}
+@container (max-width: 720px) {
+  .issue li:not(:has(> button)) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .issue li:not(:has(> button)) span {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+  .tiles {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    margin-top: 20px;
+  }
+  .mt {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px 16px;
+    padding: 12px 16px;
+  }
+  .mt .top,
+  .mt > .sub {
+    grid-column: 1/-1;
+    margin: 0;
+  }
+  .mb {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .mb small {
+    width: auto;
+  }
+  .mb .bar-t {
+    flex: none;
+  }
+  .meters {
+    grid-template-columns: 1fr;
+  }
   .head {
     flex-wrap: wrap;
   }
@@ -3074,7 +3205,7 @@ select[data-group] {
   font: 400 var(--field)/calc(var(--field) + 6px) Inter, sans-serif;
   flex: none;
 }
-@media (max-width: 720px) {
+@container (max-width: 720px) {
   .meters {
     gap: 16px;
   }
@@ -3087,4 +3218,184 @@ body:has(.menu) :is(#connection, #updated, .toast) {visibility:hidden} /* a menu
 @media(max-width:720px){
   button, summary {min-height:40px}
   .sw {min-height:0}
+}
+
+/* An open iPhone Duo or a tablet: a rail for the thumb, and beside a list what it opens */
+@media (pointer: coarse) and (min-width: 721px) {
+  :root {
+    --side: calc(76px + var(--left));
+    --slim: var(--side);
+    --pad: 24px;
+  }
+  .rail {
+    position: fixed;
+    z-index: 6;
+    inset: 0 auto 0 0;
+    width: var(--side);
+    padding: max(8px, var(--top)) 4px max(8px, var(--bottom)) calc(4px + var(--left));
+    display: flex;
+    flex-direction: column;
+    justify-content: safe center;
+    overflow-y: auto;
+    scrollbar-width: none;
+    gap: 4px;
+    border-right: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .rail button {
+    position: relative;
+    flex: 0 1 60px;
+    min-height: 44px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: var(--r2);
+    font-size: 12px;
+    line-height: 16px;
+    letter-spacing: -0.02em;
+    color: var(--ink2);
+    transition:
+      background 0.18s,
+      scale 0.18s;
+  }
+  .rail button svg.i {
+    width: 22px;
+    height: 22px;
+  }
+  .rail [aria-current] {
+    background: var(--sel);
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .rail :is(.fresh, .bad)::after {
+    content: '';
+    position: absolute;
+    top: 8px;
+    left: calc(50% + 8px);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--focus);
+    box-shadow: 0 0 0 2px var(--bg);
+  }
+  .rail .bad::after {
+    background: var(--warn);
+  }
+  /* On the Home Screen of an open iPhone Duo the clock has a strip on the right for itself: the rail goes
+     under it. After a turn iOS still tells the height of the clock that was on top. */
+  .beside-clock {
+    --side: var(--left);
+    --top: 0px;
+  }
+  .beside-clock .rail {
+    inset: 0 0 0 auto;
+    width: var(--right);
+    padding: 112px 4px max(8px, var(--bottom));
+    border: 0;
+    border-left: 1px solid var(--line);
+  }
+  .beside-clock .side {
+    inset: 0 0 0 auto;
+    padding: 0 var(--right) 0 0;
+    width: calc(292px + var(--right));
+    transform: translateX(102%);
+  }
+  .beside-clock .drawer .side {
+    transform: none;
+  }
+  main {
+    padding-top: var(--top);
+  }
+  .page {
+    max-width: 1040px;
+    padding: 0 var(--pad) calc(32px + var(--bottom));
+  }
+  /* The name and what one can do stay in sight on a page this low. */
+  .head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    min-height: 64px;
+    margin: 0 calc(-1 * var(--pad)) 8px;
+    padding: 8px var(--pad);
+    background: var(--bg);
+  }
+  .tabs {
+    margin-top: 0;
+  }
+  .back {
+    margin-top: 8px;
+  }
+  h1 {
+    font-size: 22px;
+    line-height: 28px;
+  }
+  .grid {
+    gap: 20px 16px;
+  }
+  .issues {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 32px;
+  }
+  .issue:nth-child(2) {
+    padding-top: 0;
+  }
+  .issue:nth-child(2)::before {
+    content: none;
+  }
+  .grid:has(> .sim) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .pair main {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .pair #box {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .pane {
+    min-width: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .list {
+    --pad: 16px;
+    flex: 0 0 clamp(312px, 36%, 420px);
+    border-right: 1px solid var(--line);
+  }
+  .list h1 {
+    flex: 1 0 auto;
+  }
+  .detail {
+    flex: 1;
+  }
+  .pane .head {
+    flex-wrap: nowrap;
+  }
+  .pane h1 {
+    font-size: 20px;
+    line-height: 24px;
+  }
+  .list .resource[aria-current] {
+    background: var(--sel);
+  }
+  .list .resource svg.i {
+    display: none; /* what it opens is beside it */
+  }
+  .list .resource {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .list .resource:has(.end.long) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .list :is([aria-current]::before, [aria-current] + .resource::before) {
+    opacity: 0;
+  }
 }

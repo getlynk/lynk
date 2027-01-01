@@ -15,7 +15,7 @@ import {
   waiting,
 } from './data.js';
 import { LOGO, icon } from './icons.js';
-import { $, esc, morph } from './dom.js';
+import { $, TICK, esc, morph } from './dom.js';
 import {
   KINDS,
   asks,
@@ -63,7 +63,7 @@ export const meter = (fraction, w, minimum = 2) =>
       <i class="${w ? 'hot' : ''}" style="width:${Math.max(minimum, Math.min(100, fraction * 100)).toFixed(2)}%"></i>
     </span>`;
 export const awake = host => (host.online ? host.flag?.[0] || 'Ready' : 'Away');
-function activity(host) {
+export function activity(host) {
   if (!host.online) return host.seen ? `Last seen ${ago(host.seen * 1e3)}` : 'Not heard from yet';
   const agents = host.threads.length ? `${many(host.threads.length, 'agent')} working` : 'No agents working';
   const running = type => idsOf(type, item => item.machine === host.name && !item.stopped).length;
@@ -267,6 +267,21 @@ export function drawSidebar() {
         ${nav('settings', 'sliders', 'Settings')}
       </div>`
   );
+  const shows = name => snapshot.machines.some(host => host.parts.simulators?.[name]);
+  const tab = (key, i, label, more = '') =>
+    `<button class="${more}" ${key === 'find' ? 'data-find' : key === 'more' ? 'data-drawer' : `data-go="${key}" ${cur(key)}`}>
+        ${icon(i)}<span>${label}</span>${TICK}
+      </button>`;
+  const sections = [
+    tab('home', 'house', 'Home'),
+    tab('sites', 'globe', 'Sites'),
+    tab('artifacts', 'file-text', 'Artifacts', waiting.news.length ? 'fresh' : ''),
+    shows('systems') || shows('android') ? tab('simulators', 'smartphone', 'Simulators') : tab('crons', 'calendar-clock', 'Crons'),
+    tab('machines', 'server', 'Machines', trouble ? 'bad' : ''),
+    tab('find', 'search', 'Search'),
+  ];
+  const known = sections.some(x => x.includes('aria-current'));
+  morph($('.rail'), sections.join('') + tab('more', 'menu', 'More').replace('data-drawer', known ? 'data-drawer' : 'data-drawer aria-current="page"'));
   morph(
     $('.bar'),
     `<button class="ib" data-drawer aria-label="Menu">
