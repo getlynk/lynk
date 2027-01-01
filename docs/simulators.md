@@ -35,6 +35,7 @@ A Mac takes part when it has Xcode with an iOS runtime and may do iOS work: `lyn
 A Linux machine with a graphics card can run iOS too, with [x86Sim](https://github.com/x86sim/x86sim) and an iOS runtime in `~/.local/share/x86sim`. LYNK sees it and gives out its iPhones like those of a Mac. The differences:
 
 - It runs an app that was built for the simulator (`-sdk iphonesimulator`, arm64), but builds none. Build on a Mac, copy the `.app` there and use `x86sim --phone NAME install PATH.app`, `launch BUNDLE_ID`, `snapshot`, `tap @e3` and `screenshot FILE.png` there. `xcrun simctl`, Xcode and XCUITest need `--mac`.
+- An iPhone Duo starts folded. Unfold it with the hinge beside its picture, or there with `echo '{"steps":[{"sim_fold":{"pose":"open"}}]}' | x86sim --phone NAME flow run /dev/stdin`. The other poses are `closed`, `half-portrait` and `half-landscape`.
 - It takes as many at once as `~/.config/x86sim/limits.env` says.
 - The first one of a device and system takes a few minutes. LYNK saves it, and the next ones start from there in about 20 seconds.
 - Its picture comes from the page of x86Sim. That needs a site once: `lynk site publish simulators 7380 --on MACHINE --keep -- x86sim serve --require-token`. The address holds a key for one iPhone, for 12 hours.
