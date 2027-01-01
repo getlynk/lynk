@@ -607,9 +607,53 @@ main {
     0 0 0 4px var(--ink),
     0 8px 24px rgb(0 0 0/0.16);
 }
+.sim img,
+.sim .dark {
+  transition: opacity 0.4s;
+}
 .sim img:not(.seen),
-.sim .none:has(+ .seen) {
+.sim .none:has(+ .seen) .dark {
+  opacity: 0;
+}
+/* Until the picture comes: the same phone with its screen off. */
+.sim .dark {
+  height: calc(100% - 48px);
+  position: absolute;
+  top: 24px;
+  aspect-ratio: 402/874;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 12px;
+  border-radius: var(--r3);
+  background: #17181b;
+  color: #c9cacd;
+  box-shadow:
+    0 0 0 4px var(--ink),
+    0 8px 24px rgb(0 0 0/0.16);
+}
+.sim .dark.wide {
+  aspect-ratio: 3/4;
+}
+.sim .dark > span {
   visibility: hidden;
+}
+.sim .none:has(+ .failed) .dark > span {
+  visibility: visible;
+}
+.turning {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255/0.2);
+  border-top-color: #fff;
+  animation: turning 0.9s linear infinite;
+}
+@keyframes turning {
+  to {
+    transform: rotate(1turn);
+  }
 }
 .sim .cap a {
   color: inherit;

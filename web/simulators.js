@@ -14,7 +14,7 @@ const place = x => new URLSearchParams({ on: x.machine, name: x.name });
 
 // Each picture asks for the next one a while after it came, as long as somebody looks.
 const asked = {}; // how many of each simulator
-const seen = new Set(); // whose picture came
+const came = {}; // whether the last picture of each came
 const timers = {};
 const source = id => `/api/simulator/${encodeURIComponent(thing(id).machine)}/${encodeURIComponent(thing(id).name)}?${asked[id] || 0}`;
 function again(img) {
@@ -27,11 +27,12 @@ for (const [event, pause] of [['load', 2000], ['error', 10000]])
   document.addEventListener(event, ({ target: img }) => {
     const id = img.dataset?.live;
     if (!id) return;
-    seen[event === 'load' ? 'add' : 'delete'](id);
-    img.classList.toggle('seen', event === 'load');
+    came[id] = event === 'load';
+    img.className = look(id);
     clearTimeout(timers[id]);
     timers[id] = setTimeout(again, pause, img);
   }, true);
+const look = id => ({ true: 'seen', false: 'failed' })[came[id]] || '';
 document.addEventListener('visibilitychange', () => $$('img[data-live]').forEach(again));
 
 const left = until => {
@@ -47,27 +48,43 @@ const card = (key, screen, name, facts, actions, at) => {
   </div>`;
 };
 const blank = (...says) => `<span class="none">${says.join('')}</span>`;
+// A phone whose screen is still dark, where its picture will be.
+const dark = (device, ...says) => blank(`<span class="dark${device?.startsWith('iPad') ? ' wide' : ''}">${says.join('')}</span>`);
+const turning = '<i class="turning"></i>';
 
 const waits = w =>
   card(
     'waits:' + w.name,
-    blank('<i class="pulse"></i>', w.machine ? `Starts on ${e(w.machine)}` : 'Waits for a machine'),
+    dark(w.device, turning),
     w.name,
-    [w.thread?.title, w.machine ? w.device : w.why],
+    [w.thread?.title, 'Waits for a machine', w.why],
     [link(w.thread?.link, 'Open its thread'), run('Stop waiting', ['simulator', 'rm', w.name], s.network.hub)]
   );
 
+// From the moment it has a machine it is one card, first with what the hub knows and then with what the machine tells.
+const starting = () => Object.fromEntries(waiting().filter(w => w.machine).map(w => [`simulator:${w.machine}:${w.name}`, w]));
+const starts = x => !!x.held?.starting;
 const opens = x => machine('machine:' + x.machine)?.online && !x.stopped && !!x.can?.includes('open');
-function simulator(id) {
-  const x = thing(id);
+function simulator(id, ask) {
+  const known = thing(id);
+  const x = ask ? { name: ask.name, machine: ask.machine, ...known, held: { ...ask, ...known?.held, starting: true } } : known;
   const { held, can = [] } = x;
   const away = !machine('machine:' + x.machine)?.online;
+  if (starts(x) && !away)
+    return card(
+      id,
+      dark(held.device, turning),
+      x.name,
+      [held.thread?.title || 'Added by hand', `Starting on ${x.machine}`],
+      [link(held.thread?.link, 'Open its thread'), ask ? run('Stop waiting', ['simulator', 'rm', x.name], s.network.hub) : run('Remove', ['simulator', 'rm', x.name])],
+      place(x)
+    );
   const usable = opens(x);
   const start = held ? ['simulator', 'add', x.name, '--share', '--hours', '1', ...(held.system?.startsWith('Android') ? ['--android'] : [])] : ['server', 'start', x.name];
   return card(
     id,
     usable
-      ? blank(icon('smartphone'), 'No picture yet') + `<img src="${e(source(id))}" data-live="${e(id)}" class="${seen.has(id) ? 'seen' : ''}" alt="" loading="lazy">`
+      ? dark(held?.device, '<span>No picture yet</span>') + `<img src="${e(source(id))}" data-live="${e(id)}" class="${look(id)}" alt="" loading="lazy">`
       : blank(icon('smartphone'), away ? 'Away' : x.stopped ? 'Off' : x.note === 'protected' ? 'Protected' : 'Android emulator', !away && x.stopped ? run('Turn on', start, held ? undefined : x.machine) : ''),
     x.name,
     [held ? held.thread?.title || 'Added by hand' : 'Not from LYNK', [held?.device, x.machine, held && left(held.until)].filter(Boolean).join(' · ')],
@@ -96,8 +113,11 @@ const mac = m => {
 };
 
 export function simulators() {
-  const all = idsOf('simulator').sort((a, b) => opens(thing(b)) - opens(thing(a)) || thing(a).name.localeCompare(thing(b).name));
-  const cards = [...waiting().map(waits), ...all.map(simulator)].join('');
+  const asks = starting();
+  const first = id => !!asks[id] || starts(thing(id)) || !!opens(thing(id)); // it keeps its place once it runs
+  const name = id => (asks[id] || thing(id)).name;
+  const all = [...new Set([...Object.keys(asks), ...idsOf('simulator')])].sort((a, b) => first(b) - first(a) || name(a).localeCompare(name(b)));
+  const cards = [...waiting().filter(w => !w.machine).map(waits), ...all.map(id => simulator(id, asks[id]))].join('');
   return (
     pageHeading('Simulators', macs().length ? button('Add a simulator', 'simulator', '', 'btn k') : '') +
     (cards ? `<div class="grid">${cards}</div>` : nothing('smartphone', 'No simulators', macs().length ? 'Add one and use it right here. Agents get their own.' : 'They need a Mac with Xcode, or Linux with x86Sim or the Android tools.')) +

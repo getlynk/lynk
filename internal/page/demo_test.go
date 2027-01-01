@@ -183,7 +183,8 @@ func demoData(p *page, setup bool) *demo {
 			held := simulator.Held{ID: "A1", Name: "checkout", Machine: name, Device: "iPhone Duo", System: "27.3", By: "studio", Until: now.Add(3 * time.Hour),
 				Thread: simulator.Thread{ID: "t1", Title: "Pay with one tap", Link: "t3-thread://v1/t1", Machine: name}}
 			off := simulator.Held{ID: "A2", Name: "tasting", Machine: name, Device: "iPhone 18 Pro", System: "27.3", By: "page", Until: now.Add(25 * time.Minute)}
-			add("simulators", simulator.Told{Systems: map[string][]string{"27.3": {"iPhone 18 Pro", "iPhone Duo"}, "26.5": {"iPhone 17"}}, Held: []simulator.Held{held, off}})
+			starts := simulator.Held{ID: "A3", Name: "orders", Machine: name, Device: "iPhone 18 Pro", System: "27.3", By: "page", Until: now.Add(2 * time.Hour), X86Sim: true, Starting: true}
+			add("simulators", simulator.Told{Systems: map[string][]string{"27.3": {"iPhone 18 Pro", "iPhone Duo"}, "26.5": {"iPhone 17"}}, Held: []simulator.Held{held, off, starts}})
 			ios := "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
 			add("servers", project.Servers{Running: []project.Server{
 				{Name: "checkout", Kind: "simulator", Command: ios, Can: []string{"stop", "open"}},
@@ -196,7 +197,7 @@ func demoData(p *page, setup bool) *demo {
 			}})
 		}
 		if i == 0 {
-			add("simulators", simulator.Told{Waiting: []simulator.Waiting{{Ask: simulator.Ask{Name: "basket", Device: "iPhone Duo"}, Why: "studio: too little free memory"}}})
+			add("simulators", simulator.Told{Waiting: []simulator.Waiting{{Ask: simulator.Ask{Name: "basket", Device: "iPhone Duo"}, Why: "studio: too little free memory"}, {Ask: simulator.Ask{Name: "orders"}, Machine: "studio"}}})
 			add("servers", project.Servers{Running: []project.Server{
 				{Name: "orchard", Kind: "dev", Project: "orchard", Command: "go run .", Ports: []int{3030}, Memory: 64 << 20, Can: []string{"stop", "move", "logs"}},
 				{Name: "irrigation.service", Kind: "service", Command: "irrigation.service", Ports: []int{4317, 4318}, Memory: 120 << 20, Can: []string{"stop", "logs"}},

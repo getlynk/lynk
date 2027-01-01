@@ -6,16 +6,18 @@ const $ = id => document.getElementById(id);
 const canvas = $('canvas'),
   video = $('video'),
   strip = $('strip'),
-  notice = $('notice');
+  notice = $('notice'),
+  wait = $('wait');
 const context = canvas.getContext('2d', { alpha: false });
 const query = new URLSearchParams(location.search);
 const machine = query.get('on') ?? '',
   name = query.get('name') ?? '';
 document.title = name;
 document.querySelector('[name=apple-mobile-web-app-title]').content = name;
+wait.querySelector('h1').textContent = name;
 
 // `pacer` is unset while the worker shows the pictures itself, in the video.
-let worker, pacer, touch, request, size, asked, since, slow, android;
+let worker, pacer, touch, request, size, asked, since, slow, android, starting, live;
 const release = pointers(
   document.querySelector('main'),
   $('screen'),
@@ -31,6 +33,9 @@ function say(text, retry) {
   notice.disabled = !retry;
   notice.textContent = text + (retry ? ' Tap to try again.' : '');
   $('shot').disabled = !!text;
+  wait.querySelector('p').textContent = text;
+  wait.querySelector('button').hidden = !retry;
+  wait.toggleAttribute('data-still', !!retry);
 }
 
 function put(element, styles) {
@@ -56,7 +61,7 @@ function place() {
     ratio,
     strip.querySelectorAll(':scope > :not([hidden])').length
   );
-  document.body.dataset.mode = at.mode;
+  document.body.dataset.mode = live ? at.mode : 'wait';
   // A picture as large as the page has the phone's own corners.
   const whole = at.width >= width - 1 && at.height >= height - 1;
   const round = android ? 0.07 : ratio > 0.6 && ratio < 1.6 ? 0.1 : 0.137; // Android's clock is closer to the corner
@@ -68,7 +73,7 @@ function place() {
     borderRadius: corner,
   });
   put(notice, { left: at.x + at.width / 2, top: at.y + at.height / 2 });
-  put(strip, { transform: `translate(${at.strip.x}px,${at.strip.y}px)` });
+  if (live) put(strip, { transform: `translate(${at.strip.x}px,${at.strip.y}px)` });
   put($('grip'), { top: at.strip.y + strip.offsetHeight / 2 - 44 });
   const sharp = pixels(Math.max(at.width, at.height) * devicePixelRatio, asked);
   if (size && sharp !== asked) control({ size: (asked = sharp) });
@@ -80,6 +85,8 @@ function shown({ width, height }) {
   size = { width, height };
   since ??= performance.now();
   clearTimeout(slow);
+  if (!live) for (const meta of document.querySelectorAll('[name=theme-color]')) meta.content = '#000000';
+  live = true; // also when the connection is lost later
   place();
   say('');
 }
@@ -126,14 +133,14 @@ function stop(why) {
   pacer?.reset();
   // A phone changes networks now and then. Only what fails at once needs a person.
   const again = why === '' && performance.now() - since > 5000;
-  size = asked = since = undefined;
+  size = asked = since = starting = undefined;
   if (again && !document.hidden) start();
   else say(why || 'The connection was lost.', true);
 }
 
 function start() {
   if (worker || document.hidden) return;
-  say(`Connecting to ${name}…`);
+  say('Connecting…');
   slow = setTimeout(say, 4000, `${machine} gets ready. The first time takes a little longer.`);
   touch = false;
   worker = new Worker('./net.js', { type: 'module' });
@@ -142,7 +149,17 @@ function start() {
     else if (data.track) show(data.track);
     else if (data.width) shown(data);
     else if (data.stopped != null) stop(data.stopped);
-    else if (data.link) location.replace(data.link);
+    else if (data.starting) {
+      if (starting) return;
+      starting = true;
+      clearTimeout(slow);
+      say(`Starting on ${machine}…`);
+      slow = setTimeout(say, 45_000, `Still starting on ${machine}. The first one of a kind takes a few minutes.`);
+    } else if (data.link) {
+      clearTimeout(slow);
+      say('Opening…');
+      location.replace(data.link);
+    }
     else if (data.touch != null) {
       touch = data.touch;
       if (!touch) release();
@@ -198,7 +215,7 @@ $('shot').onclick = async () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
 };
-notice.onclick = start;
+notice.onclick = wait.querySelector('button').onclick = start;
 addEventListener('resize', place);
 document.addEventListener('visibilitychange', () => (document.hidden ? stop('Paused.') : start()));
 addEventListener('pagehide', () => stop('Paused.'));
