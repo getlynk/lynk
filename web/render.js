@@ -48,7 +48,7 @@ export function draw(fresh) {
       reconcile(view, nextView);
       for (const x of nextView.attributes) view.setAttribute(x.name, x.value);
       view.style.left = '';
-      view.inert = false;
+      view.inert = app.classList.contains('drawer');
     }
     box.inert = true;
     flights.forEach(retarget);
@@ -58,11 +58,18 @@ export function draw(fresh) {
   }
   leave();
   const html = networkPage() || pages[ui.at]();
-  if (fresh) {
+  const pair = html.startsWith('<section class="pane');
+  app.classList.toggle('pair', pair);
+  if (fresh && pair && $('.pane', box)) {
+    // The list stays as it is. Only what stands beside it is new.
+    morph(box, html);
+    $('.detail', box).firstElementChild.classList.add('in');
+  } else if (fresh) {
     box.innerHTML = html;
     box.firstElementChild.classList.add('in');
     main.scrollTop = 0;
   } else morph(box, html);
+  if (fresh && pair) $('.list [aria-current]', box)?.scrollIntoView({ block: 'nearest' });
   flights.forEach(retarget);
 }
 

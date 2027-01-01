@@ -2,12 +2,14 @@ import {
   brief,
   cap,
   comparisonFor,
+  ensureEntry,
   isArtifact,
   readAddress,
   readSetting,
   resetViewer,
   saveSetting,
   snapshot,
+  stepBack,
   storeRequest,
   thing,
   ui,
@@ -41,6 +43,8 @@ import {
 } from './versions.js';
 import { draw, renderStage } from './render.js';
 import { menu } from './parts.js';
+import { listOf, paired } from './network.js';
+import { restorePlaces, savePlaces } from './places.js';
 
 let openedFrom = null;
 
@@ -63,6 +67,7 @@ export function openItem(id, el, version = 0, file = '', fromHistory, instant) {
         : null;
     const start = picture && shape(picture);
     openedFrom = picture && { id, card: picture.closest('.it,.row') };
+    if (!was) savePlaces();
     resetViewer();
     viewer.top = 0;
     if (thing(id).type !== 'art' && !phone.matches && readSetting('details', true))
@@ -74,7 +79,7 @@ export function openItem(id, el, version = 0, file = '', fromHistory, instant) {
     if (isArtifact(id)) loadArtifact(version, file);
     app.classList.toggle('still', instant);
     draw();
-    writeAddress(0, fromHistory);
+    writeAddress(0, fromHistory, !was && ui.at);
     const view = $('.view');
     const here = () => mine === ui.turn && loadContent();
     if (!was) view.classList.toggle('plain', !picture);
@@ -93,16 +98,28 @@ export function openItem(id, el, version = 0, file = '', fromHistory, instant) {
   });
 }
 
+/** Back to the page one came from, or false when this is the first one. */
+export function goBack() {
+  const { from, steps } = history.state || {};
+  if (!from) return false;
+  history.go(-steps);
+  return true;
+}
+
 export function closeItem(byKeyboard, fromHistory) {
   ui.turn++;
   if (!ui.open) return;
+  const { from, steps } = (!fromHistory && history.state) || {};
+  if (from && !isArtifact(from)) ui.at = from;
   const id = ui.open;
   const at = openedFrom?.id === id && openedFrom.card;
   const start = shape(viewerContent());
   viewer.turn++;
   ui.open = null;
   draw();
-  writeAddress(0, fromHistory);
+  restorePlaces(true);
+  if (from && !ui.closing) stepBack(steps, () => writeAddress(0, 0, null));
+  else writeAddress(0, fromHistory);
   const picture = !reducedMotion.matches && at && visiblePicture(id, at);
   if (picture) {
     fly(id, start, () => !ui.open && visiblePicture(id, at));
@@ -120,19 +137,32 @@ export function showPage(k, fromHistory) {
   ui.turn++;
   app.classList.remove('drawer');
   finishLayout();
+  savePlaces();
+  const from = ui.open || ui.at;
+  const list = listOf(k);
+  // Beside its list something else is shown in the same entry of the history, so that going back leaves the section.
+  // On a phone that was folded meanwhile, the way back is the list.
+  const beside = !ui.open && listOf(ui.at) === list;
+  const same =
+    beside && paired(k) && k !== list
+      ? { chosen: true }
+      : beside && k === list && history.state?.chosen && { chosen: undefined };
+  if (k === list && !fromHistory) delete ui.shown[list];
   ui.open = null;
   ui.at = k;
+  writeAddress(same, fromHistory, from !== k && from);
   draw(1);
-  const heading = $('h1', box);
+  if (fromHistory) restorePlaces();
+  const heading = $('.detail h1', box) || $('h1', box);
   if (heading) {
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
   }
-  writeAddress(0, fromHistory);
 }
 
 export function followAddress(now) {
   const route = readAddress();
+  ensureEntry();
   if (!route.open) return route.at === ui.at ? closeItem(0, 1) : showPage(route.at, 1);
   if (snapshot.resources[route.open]) {
     const version = route.version || viewer.artifact?.latest;

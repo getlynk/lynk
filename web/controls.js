@@ -1,4 +1,4 @@
-import { $, esc as e, toast, trouble, dialogHeader, setupDialog, copyBox } from './dom.js';
+import { $, TICK, esc as e, toast, trouble, dialogHeader, setupDialog, copyBox } from './dom.js';
 import { snapshot as s, thing, bytes } from './data.js';
 import { macs, waiting } from './simulators.js';
 const capital = text => text.replace(/^./, c => c.toUpperCase());
@@ -36,7 +36,7 @@ export const link = (url, label = 'Open') =>
 export const line = (title, text, actions = '', bad = false) =>
   `<div class="entry"><div><b>${e(title)}</b>${[text].flat().map((x, i) => `<small class="${bad && !i ? 'warn' : ''}">${e(x)}</small>`).join('')}</div>${actions ? group(actions) : ''}</div>`;
 export const button = (label, action, value, look = 'sb') =>
-  `<button type="button" class="${look}" data-action="${action}" data-value="${e(JSON.stringify(value ?? ''))}">${e(label)}</button>`;
+  `<button type="button" class="${look}" data-action="${action}" data-value="${e(JSON.stringify(value ?? ''))}">${e(label)}${TICK}</button>`;
 export const run = (label, argv, machine, project, look) => button(label, 'run', { argv, machine, project }, look);
 // Only offer complete, single commands. Never interpret shell syntax or copy
 // the input, password or delivery of the previous request into a new one.
@@ -145,7 +145,7 @@ function box(title, html, footer = '', risky = false) {
   modal.innerHTML = dialogHeader(title, modal.id) + (footer ? `<form>${body}${footer}</form>` : body);
   if (!modal.open) modal.showModal();
   const cancel = $('[data-cancel]', modal);
-  const field = $('input:not([readonly]),textarea,select', modal);
+  const field = $('input:not([readonly], .tick *),textarea,select', modal);
   (risky ? cancel : field || $('[data-dismiss]', modal)).focus();
 }
 
@@ -154,7 +154,7 @@ function editor(title, html, build, submit = 'Save', success, risky = false) {
     title,
     `<div class="fields">${html}</div><details class="command"><summary>Show command</summary><pre></pre></details>
      <p role="status"></p><pre class="output"></pre>`,
-    `<footer class="btns"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn k">${e(submit)}</button></footer>`,
+    `<footer class="btns"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn k">${e(submit)}${TICK}</button></footer>`,
     risky
   );
   const form = $('form', modal);
