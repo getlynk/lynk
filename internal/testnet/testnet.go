@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -98,17 +99,29 @@ func Address(t *testing.T) string {
 			t.Fatal(err)
 		}
 		if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-			at := fmt.Sprintf("127.0.0.1:%d", port)
-			if l, err := net.Listen("tcp", at); err == nil {
-				l.Close()
+			if free(port) {
 				t.Cleanup(func() { lock.Close() })
-				return at
+				return fmt.Sprintf("127.0.0.1:%d", port)
 			}
 		}
 		lock.Close()
 	}
 	t.Fatal("no free port")
 	return ""
+}
+
+// free says whether a daemon can listen on a port. A program that starts has a copy of every open port until it really
+// runs, so a port can stay taken a little longer. The lock keeps programs from starting while this one is open.
+func free(port int) bool {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		return false
+	}
+	defer syscall.Close(s)
+	return syscall.SetsockoptInt(s, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1) == nil &&
+		syscall.Bind(s, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}) == nil
 }
 
 // reopen reads a machine from its folder again, as a new process would.
@@ -186,6 +199,13 @@ func (w *Net) Stop(name string) {
 	if err := <-done; err != nil {
 		w.T.Errorf("%s: %v", name, err)
 	}
+	m, err := w.Node[name].Settings().Machine(name)
+	if err != nil { // it left the network
+		return
+	}
+	_, port, _ := net.SplitHostPort(m.Address)
+	n, _ := strconv.Atoi(port)
+	w.Wait("the port of "+name, func() bool { return free(n) })
 }
 
 // Wait fails the test when something does not come true within ten seconds.
